@@ -119,7 +119,7 @@ fn token_for(session: &mut Session) -> Result<String, String> {
 /// one of those is a reason to try again and the other is a reason to stop
 /// keeping a copy of a plan nobody can sync. So the error comes back as
 /// itself rather than as a sentence about itself.
-pub fn sync(mut pass: Pass, offer: Offer) -> (Pass, Result<Pushed, collab::CollabError>) {
+pub async fn sync(mut pass: Pass, offer: Offer) -> (Pass, Result<Pushed, collab::CollabError>) {
     let token = match pass.token() {
         Ok(token) => token,
         Err(why) => return (pass, Err(collab::CollabError::Refused(why))),
@@ -132,7 +132,7 @@ pub fn sync(mut pass: Pass, offer: Offer) -> (Pass, Result<Pushed, collab::Colla
         offer.after,
         &offer.changes,
         offer.connection,
-    );
+    ).await;
 
     // The server asking for a fresh whole plan is housekeeping: it stores
     // commands and has no engine to replay them with, so it cannot fold its
@@ -144,7 +144,7 @@ pub fn sync(mut pass: Pass, offer: Offer) -> (Pass, Result<Pushed, collab::Colla
         ..
     }) = &pushed
     {
-        let _ = collab::put_snapshot(&offer.server, &token, &offer.project, *head, &offer.plan);
+        let _ = collab::put_snapshot(&offer.server, &token, &offer.project, *head, &offer.plan).await;
     }
 
     (pass, pushed)
@@ -155,7 +155,7 @@ pub fn sync(mut pass: Pass, offer: Offer) -> (Pass, Result<Pushed, collab::Colla
 /// Housekeeping with no decision in it: the server stores commands and has no
 /// engine to replay them with, so it cannot fold its own log into a plan and
 /// asks whoever it is talking to. Nothing waits on the answer.
-pub fn snapshot(
+pub async fn snapshot(
     mut pass: Pass,
     server: String,
     project: String,
@@ -166,19 +166,19 @@ pub fn snapshot(
         Ok(token) => token,
         Err(why) => return (pass, Err(why)),
     };
-    let outcome = collab::put_snapshot(&server, &token, &project, head, &plan)
+    let outcome = collab::put_snapshot(&server, &token, &project, head, &plan).await
         .map(|_| ())
         .map_err(|error| error.to_string());
     (pass, outcome)
 }
 
 /// Fetch a whole plan, for when replaying is no longer possible.
-pub fn fetch(mut pass: Pass, server: String, project: String) -> Carried<Fetched> {
+pub async fn fetch(mut pass: Pass, server: String, project: String) -> Carried<Fetched> {
     let token = match pass.token() {
         Ok(token) => token,
         Err(why) => return (pass, Err(why)),
     };
-    let outcome = collab::snapshot(&server, &token, &project).map_err(|error| error.to_string());
+    let outcome = collab::snapshot(&server, &token, &project).await.map_err(|error| error.to_string());
     (pass, outcome)
 }
 
@@ -210,7 +210,7 @@ pub fn fetch(mut pass: Pass, server: String, project: String) -> Carried<Fetched
 /// there, and that is on purpose: telling them apart would confirm which ids
 /// are real to anybody who tried a few. So the message covers both, because
 /// both are true as far as anybody here can tell.
-pub fn open(mut pass: Pass, server: String, project: String) -> Carried<Opened> {
+pub async fn open(mut pass: Pass, server: String, project: String) -> Carried<Opened> {
     let token = match pass.token() {
         Ok(token) => token,
         Err(why) => return (pass, Err(why)),
@@ -221,12 +221,12 @@ pub fn open(mut pass: Pass, server: String, project: String) -> Carried<Opened> 
     // on without a second conversation.
     let signs_in_as = pass.signs_in_as();
 
-    let fetched = match (collab::snapshot(&server, &token, &project), signs_in_as) {
+    let fetched = match (collab::snapshot(&server, &token, &project).await, signs_in_as) {
         (Ok(plan), _) => Ok(plan),
         (
             Err(collab::CollabError::NoSuchProject | collab::CollabError::NotAllowed),
             Some(signs_in_as),
-        ) => claim_then_open(&server, &token, &project, &signs_in_as),
+        ) => claim_then_open(&server, &token, &project, &signs_in_as).await,
         // DuneSpan has no invitations to claim: who is in a project is
         // arranged on DuneSpan's own page, so that is where to send somebody.
         (Err(collab::CollabError::NoSuchProject | collab::CollabError::NotAllowed), None) => {
@@ -243,13 +243,17 @@ pub fn open(mut pass: Pass, server: String, project: String) -> Carried<Opened> 
     // theirs. Read only is not something the snapshot says, and finding it
     // out from the first refused push would have a viewer's edits offered and
     // refused on a loop. A server that does not answer is no news.
-    let outcome = fetched.map(|fetched| Opened {
-        fetched,
-        role: collab::about(&server, &token, &project)
-            .ok()
-            .map(|standing| standing.role)
-            .filter(|role| !role.is_empty()),
-    });
+    let outcome = match fetched {
+        Ok(fetched) => Ok(Opened {
+            fetched,
+            role: collab::about(&server, &token, &project)
+                .await
+                .ok()
+                .map(|standing| standing.role)
+                .filter(|role| !role.is_empty()),
+        }),
+        Err(why) => Err(why),
+    };
     (pass, outcome)
 }
 
@@ -263,7 +267,7 @@ pub struct Opened {
 
 /// Present this account for a plan it could not open, and try again if that
 /// changed anything.
-fn claim_then_open(
+async fn claim_then_open(
     server: &str,
     token: &str,
     project: &str,
@@ -274,9 +278,9 @@ fn claim_then_open(
         address => address.to_string(),
     };
 
-    match collab::claim(server, token, project) {
+    match collab::claim(server, token, project).await {
         Ok(collab::Claimed::Joined(_) | collab::Claimed::Already(_)) => {
-            collab::snapshot(server, token, project).map_err(|error| error.to_string())
+            collab::snapshot(server, token, project).await.map_err(|error| error.to_string())
         }
         Ok(collab::Claimed::NoInvitation) => Err(format!(
             "The server would not give you that plan, and there is no invitation waiting \
@@ -302,12 +306,12 @@ fn claim_then_open(
 }
 
 /// Who a plan is shared with.
-pub fn sharing(mut pass: Pass, server: String, project: String) -> Carried<collab::Sharing> {
+pub async fn sharing(mut pass: Pass, server: String, project: String) -> Carried<collab::Sharing> {
     let token = match pass.token() {
         Ok(token) => token,
         Err(why) => return (pass, Err(why)),
     };
-    let outcome = collab::sharing(&server, &token, &project).map_err(|error| error.to_string());
+    let outcome = collab::sharing(&server, &token, &project).await.map_err(|error| error.to_string());
     (pass, outcome)
 }
 
@@ -331,7 +335,7 @@ pub enum Adjust {
 /// list that shows the change this copy asked for, rather than the change the
 /// server made, is one that disagrees with the server the first time two
 /// people manage a plan at once.
-pub fn adjust(
+pub async fn adjust(
     mut pass: Pass,
     server: String,
     project: String,
@@ -343,20 +347,20 @@ pub fn adjust(
     };
 
     let made = match &adjust {
-        Adjust::Invite { email, role } => collab::invite(&server, &token, &project, email, role),
-        Adjust::CancelInvite { email } => collab::cancel_invite(&server, &token, &project, email),
-        Adjust::Remove { subject } => collab::remove_member(&server, &token, &project, subject),
+        Adjust::Invite { email, role } => collab::invite(&server, &token, &project, email, role).await,
+        Adjust::CancelInvite { email } => collab::cancel_invite(&server, &token, &project, email).await,
+        Adjust::Remove { subject } => collab::remove_member(&server, &token, &project, subject).await,
     };
     if let Err(error) = made {
         return (pass, Err(error.to_string()));
     }
 
-    let outcome = collab::sharing(&server, &token, &project).map_err(|error| error.to_string());
+    let outcome = collab::sharing(&server, &token, &project).await.map_err(|error| error.to_string());
     (pass, outcome)
 }
 
 /// Put this plan on the server for the first time.
-pub fn publish(
+pub async fn publish(
     mut pass: Pass,
     server: String,
     name: String,
@@ -366,7 +370,7 @@ pub fn publish(
         Ok(token) => token,
         Err(why) => return (pass, Err(why)),
     };
-    let outcome = collab::create(&server, &token, &name, &plan).map_err(|error| error.to_string());
+    let outcome = collab::create(&server, &token, &name, &plan).await.map_err(|error| error.to_string());
     (pass, outcome)
 }
 
@@ -375,12 +379,12 @@ pub fn publish(
 /// Asked rather than assumed: "nothing has changed here since I last pushed"
 /// is a different claim from "the server agrees this is the latest version",
 /// and only one of them is worth showing a planner.
-pub fn standing(mut pass: Pass, server: String, project: String) -> Carried<Standing> {
+pub async fn standing(mut pass: Pass, server: String, project: String) -> Carried<Standing> {
     let token = match pass.token() {
         Ok(token) => token,
         Err(why) => return (pass, Err(why)),
     };
-    let outcome = collab::about(&server, &token, &project).map_err(|error| error.to_string());
+    let outcome = collab::about(&server, &token, &project).await.map_err(|error| error.to_string());
     (pass, outcome)
 }
 
@@ -402,22 +406,24 @@ pub fn standing(mut pass: Pass, server: String, project: String) -> Carried<Stan
 /// socket is welcome to watch, and the work it would offer is refused every
 /// time. Knowing before the socket opens is what keeps this copy from offering
 /// it on a loop.
-pub fn live_token(
+pub async fn live_token(
     mut pass: Pass,
     server: String,
     project: String,
 ) -> Carried<(String, crate::cloud::health::Speaks, Option<String>)> {
     // The token first, so a session that cannot be renewed fails on the thing
     // that actually stopped it rather than on a health check.
-    let outcome = pass.token().map(|token| {
-        let speaks = crate::cloud::health::speaks_streaming(&server);
-        let role = collab::about(&server, &token, &project)
-            .ok()
-            .map(|standing| standing.role)
-            .filter(|role| !role.is_empty());
-        (token, speaks, role)
-    });
-    (pass, outcome)
+    let token = match pass.token() {
+        Ok(token) => token,
+        Err(why) => return (pass, Err(why)),
+    };
+    let speaks = crate::cloud::health::speaks_streaming(&server).await;
+    let role = collab::about(&server, &token, &project)
+        .await
+        .ok()
+        .map(|standing| standing.role)
+        .filter(|role| !role.is_empty());
+    (pass, Ok((token, speaks, role)))
 }
 
 /// Read the account's details again, for when they may have been changed.

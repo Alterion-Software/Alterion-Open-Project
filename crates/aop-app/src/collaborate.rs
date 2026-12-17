@@ -62,7 +62,7 @@ pub fn sync(state: &Entity<AppState>, cx: &mut App) {
         return;
     };
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
         move || cloud::work::sync(session, offer),
         move |done, cx| match done {
@@ -97,7 +97,7 @@ pub fn pull(state: &Entity<AppState>, cx: &mut App) {
         return;
     };
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
         move || cloud::work::sync(session, offer),
         move |done, cx| match done {
@@ -124,7 +124,7 @@ pub fn send_snapshot(state: &Entity<AppState>, cx: &mut App) {
         return;
     };
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
         move || cloud::work::snapshot(session, server, project, head, plan),
         move |done, cx| match done {
@@ -152,7 +152,7 @@ pub fn check(state: &Entity<AppState>, cx: &mut App) {
         return;
     };
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
         move || cloud::work::standing(session, server, project),
         move |done, cx| match done {
@@ -184,7 +184,7 @@ pub fn publish(state: &Entity<AppState>, cx: &mut App) {
         return;
     };
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
         move || cloud::work::publish(session, server, name, plan),
         move |done, cx| match done {
@@ -212,7 +212,7 @@ pub fn fresh_copy(state: &Entity<AppState>, cx: &mut App) {
         return;
     };
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
         move || cloud::work::fetch(session, server, project),
         move |done, cx| match done {
@@ -254,7 +254,7 @@ pub fn live(state: &Entity<AppState>, cx: &mut App, on: bool) {
         return;
     };
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
         move || cloud::work::live_token(session, server, project),
         move |done, cx| match done {
@@ -307,7 +307,7 @@ pub fn open_link(state: &Entity<AppState>, cx: &mut App, share: cloud::share::Sh
     let (server, project) = (share.server.clone(), share.project.clone());
     let asked = (server.clone(), project.clone());
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
         move || cloud::work::open(session, server, project),
         move |done, cx| match done {
@@ -447,7 +447,7 @@ pub fn sharing(state: &Entity<AppState>, cx: &mut App) {
         return;
     };
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
         move || cloud::work::sharing(session, server, project),
         move |done, cx| match done {
@@ -473,7 +473,7 @@ fn adjust(state: &Entity<AppState>, cx: &mut App, adjust: cloud::work::Adjust, s
         return;
     };
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
         move || cloud::work::adjust(session, server, project, adjust),
         move |done, cx| match done {
@@ -550,9 +550,9 @@ pub fn health(state: &Entity<AppState>, cx: &mut App) {
         });
     }
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
-        move || cloud::health::run(&server, &issuer),
+        move || async move { cloud::health::run(&server, &issuer).await },
         move |checks, cx| {
             state.edit(cx, |writer| {
                 writer.working = None;
@@ -573,7 +573,7 @@ pub fn connect_dunespan(state: &Entity<AppState>, cx: &mut App, origin: String, 
         return;
     };
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
         move || cloud::dunespan::connect(origin, token),
         move |outcome, cx| match outcome {
@@ -589,7 +589,7 @@ pub fn list_dunespan(state: &Entity<AppState>, cx: &mut App) {
         return;
     };
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
         move || cloud::dunespan::projects(connection),
         move |outcome, cx| match outcome {

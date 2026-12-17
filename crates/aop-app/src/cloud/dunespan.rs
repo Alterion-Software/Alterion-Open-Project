@@ -284,9 +284,10 @@ pub struct Connected {
 /// The projects list is the check: it answers 200 for a good token and 401
 /// for a bad or revoked one, and what it answers with is the first thing the
 /// person will want to see anyway. Blocking, so it runs on a worker.
-pub fn connect(origin: String, token: String) -> Result<Connected, String> {
+pub async fn connect(origin: String, token: String) -> Result<Connected, String> {
     let connection = Connection::new(origin, token);
     let projects = collab::projects(&connection.base(), connection.token())
+        .await
         .map_err(|error| in_dunespan_terms(error, &connection.origin))?;
     let kept = save(&connection);
     Ok(Connected {
@@ -297,8 +298,9 @@ pub fn connect(origin: String, token: String) -> Result<Connected, String> {
 }
 
 /// The projects this connection can open. Blocking, so it runs on a worker.
-pub fn projects(connection: Connection) -> Result<Vec<Listed>, String> {
+pub async fn projects(connection: Connection) -> Result<Vec<Listed>, String> {
     collab::projects(&connection.base(), connection.token())
+        .await
         .map_err(|error| in_dunespan_terms(error, &connection.origin))
 }
 

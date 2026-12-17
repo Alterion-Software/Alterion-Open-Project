@@ -455,6 +455,7 @@ dependencies = [
  "js-sys",
  "log",
  "parley",
+ "pollster 0.4.0",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -472,6 +473,7 @@ dependencies = [
  "js-sys",
  "ureq",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

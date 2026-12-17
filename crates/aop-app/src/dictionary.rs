@@ -308,13 +308,16 @@ fn downloaded() -> Vec<PathBuf> {
 /// written. A word list is only text, but it becomes part of what the
 /// application tells the user is correct, and silently accepting whatever
 /// arrived would make that meaningless.
-pub fn download(entry: &Available) -> Result<usize, String> {
+pub async fn download(entry: &Available) -> Result<usize, String> {
+    use ureq::CallAsync as _;
+
     let Some(path) = entry.local_path() else {
         return Err("No configuration directory to keep it in.".into());
     };
 
     let body = ureq::get(entry.url())
-        .call()
+        .call_async()
+        .await
         .map_err(|error| format!("Could not reach the dictionary server: {error}"))?
         .body_mut()
         .read_to_vec()

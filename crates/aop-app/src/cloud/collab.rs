@@ -26,6 +26,7 @@ use aop_core::history::Change;
 use serde::{Deserialize, Serialize};
 
 use alterion_shell::net::describe;
+use ureq::{CallAsync as _, SendAsync as _};
 
 /// How long to wait on the server before giving up.
 ///
@@ -235,14 +236,15 @@ fn message_in(body: &str) -> Option<String> {
 ///
 /// Status codes are read here rather than turned into errors by the client,
 /// because a push's refusals carry the whole answer in their bodies.
-fn call(request: ureq::RequestBuilder<ureq::typestate::WithoutBody>, server: &str)
+async fn call(request: ureq::RequestBuilder<ureq::typestate::WithoutBody>, server: &str)
 -> Result<(u16, String), CollabError> {
     let mut response = request
         .config()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(REQUEST_TIMEOUT_SECONDS)))
         .build()
-        .call()
+        .call_async()
+        .await
         .map_err(|error| CollabError::NotReached {
             server: server.to_string(),
             why: describe(&error),
@@ -262,7 +264,7 @@ fn call(request: ureq::RequestBuilder<ureq::typestate::WithoutBody>, server: &st
 /// The body is rendered here rather than by the client, because `ureq` is
 /// built without its JSON feature: one serialiser in the tree, and one place
 /// where a value that will not serialise is an error rather than a panic.
-fn send(
+async fn send(
     request: ureq::RequestBuilder<ureq::typestate::WithBody>,
     server: &str,
     payload: &impl Serialize,
@@ -276,7 +278,8 @@ fn send(
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(REQUEST_TIMEOUT_SECONDS)))
         .build()
-        .send(body)
+        .send_async(body.into_bytes())
+        .await
         .map_err(|error| CollabError::NotReached {
             server: server.to_string(),
             why: describe(&error),
@@ -400,7 +403,7 @@ struct PushBody<'a> {
 ///
 /// `connection` is this copy's live socket if it has one, so the append does
 /// not send the work back to the copy that just offered it.
-pub fn push(
+pub async fn push(
     server: &str,
     token: &str,
     project: &str,
@@ -414,7 +417,7 @@ pub fn push(
             .header("Authorization", bearer(token)),
         &base,
         &PushBody { after, changes, connection },
-    )?;
+    ).await?;
     read_push(status, &body)
 }
 
@@ -447,13 +450,13 @@ struct SnapshotAnswer {
 /// The two come together on purpose: a snapshot alone is a plan as of some
 /// seq, and asking for the tail separately leaves a window in which a change
 /// appended between the two calls belongs to neither answer.
-pub fn snapshot(server: &str, token: &str, project: &str) -> Result<Fetched, CollabError> {
+pub async fn snapshot(server: &str, token: &str, project: &str) -> Result<Fetched, CollabError> {
     let base = base(server)?;
     let (status, body) = call(
         ureq::get(format!("{base}/api/projects/{project}/snapshot"))
             .header("Authorization", bearer(token)),
         &base,
-    )?;
+    ).await?;
     read_status(status, &body)?;
 
     let answer: SnapshotAnswer = serde_json::from_str(&body)
@@ -473,7 +476,7 @@ struct SnapshotBody<'a> {
 }
 
 /// Store a fresh whole plan, when the server has asked for one.
-pub fn put_snapshot(
+pub async fn put_snapshot(
     server: &str,
     token: &str,
     project: &str,
@@ -486,7 +489,7 @@ pub fn put_snapshot(
             .header("Authorization", bearer(token)),
         &base,
         &SnapshotBody { seq, plan },
-    )?;
+    ).await?;
     read_status(status, &body)
 }
 
@@ -504,7 +507,7 @@ struct CreateBody<'a> {
 }
 
 /// Put a plan on the server for the first time.
-pub fn create(
+pub async fn create(
     server: &str,
     token: &str,
     name: &str,
@@ -515,7 +518,7 @@ pub fn create(
         ureq::post(format!("{base}/api/projects")).header("Authorization", bearer(token)),
         &base,
         &CreateBody { name, plan },
-    )?;
+    ).await?;
     read_status(status, &body)?;
 
     let answer: CreatedAnswer = serde_json::from_str(&body)
@@ -539,13 +542,13 @@ struct AboutAnswer {
 }
 
 /// Ask the server where a plan has got to.
-pub fn about(server: &str, token: &str, project: &str) -> Result<Standing, CollabError> {
+pub async fn about(server: &str, token: &str, project: &str) -> Result<Standing, CollabError> {
     let base = base(server)?;
     let (status, body) = call(
         ureq::get(format!("{base}/api/projects/{project}"))
             .header("Authorization", bearer(token)),
         &base,
-    )?;
+    ).await?;
     read_status(status, &body)?;
 
     let answer: AboutAnswer = serde_json::from_str(&body)
@@ -582,12 +585,12 @@ struct ProjectRow {
 /// Also the cheapest way to ask whether a token is any good: it answers 200
 /// for one that is and 401 for one that is not, and needs no project id to
 /// ask about.
-pub fn projects(server: &str, token: &str) -> Result<Vec<Listed>, CollabError> {
+pub async fn projects(server: &str, token: &str) -> Result<Vec<Listed>, CollabError> {
     let base = base(server)?;
     let (status, body) = call(
         ureq::get(format!("{base}/api/projects")).header("Authorization", bearer(token)),
         &base,
-    )?;
+    ).await?;
     read_status(status, &body)?;
     read_projects(&body)
 }
@@ -709,13 +712,13 @@ fn day_of(stamp: &str) -> String {
 }
 
 /// Who this plan is shared with.
-pub fn sharing(server: &str, token: &str, project: &str) -> Result<Sharing, CollabError> {
+pub async fn sharing(server: &str, token: &str, project: &str) -> Result<Sharing, CollabError> {
     let base = base(server)?;
     let (status, body) = call(
         ureq::get(format!("{base}/api/projects/{project}/members"))
             .header("Authorization", bearer(token)),
         &base,
-    )?;
+    ).await?;
     read_status(status, &body)?;
     read_sharing(&body)
 }
@@ -762,7 +765,7 @@ struct InviteBody<'a> {
 /// back says nothing about whether anybody holds it, because nothing asked:
 /// an endpoint that answered that would tell whoever called it which addresses
 /// have accounts behind them.
-pub fn invite(
+pub async fn invite(
     server: &str,
     token: &str,
     project: &str,
@@ -775,12 +778,12 @@ pub fn invite(
             .header("Authorization", bearer(token)),
         &base,
         &InviteBody { email, role },
-    )?;
+    ).await?;
     read_status(status, &body)
 }
 
 /// Withdraw an invitation that has not been taken up.
-pub fn cancel_invite(
+pub async fn cancel_invite(
     server: &str,
     token: &str,
     project: &str,
@@ -794,7 +797,7 @@ pub fn cancel_invite(
         ureq::delete(format!("{base}/api/projects/{project}/invites?email={email}"))
             .header("Authorization", bearer(token)),
         &base,
-    )?;
+    ).await?;
     read_status(status, &body)
 }
 
@@ -803,7 +806,7 @@ pub fn cancel_invite(
 /// Nothing happens to the copy on their machine, and nothing could: they hold
 /// a whole plan and there is no reach into it from here. What changes is that
 /// their next sync is answered the way any plan that is not theirs is.
-pub fn remove_member(
+pub async fn remove_member(
     server: &str,
     token: &str,
     project: &str,
@@ -815,7 +818,7 @@ pub fn remove_member(
         ureq::delete(format!("{base}/api/projects/{project}/members?subject={subject}"))
             .header("Authorization", bearer(token)),
         &base,
-    )?;
+    ).await?;
     read_status(status, &body)
 }
 
@@ -857,14 +860,14 @@ struct ClaimAnswer {
 /// identity provider which address the token belongs to, and matches that
 /// against what the owner typed. Whoever holds the token is the only person it
 /// can ever admit.
-pub fn claim(server: &str, token: &str, project: &str) -> Result<Claimed, CollabError> {
+pub async fn claim(server: &str, token: &str, project: &str) -> Result<Claimed, CollabError> {
     let base = base(server)?;
     let (status, body) = send(
         ureq::post(format!("{base}/api/projects/{project}/claim"))
             .header("Authorization", bearer(token)),
         &base,
         &serde_json::json!({}),
-    )?;
+    ).await?;
     read_claim(status, &body)
 }
 

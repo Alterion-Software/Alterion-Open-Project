@@ -24,6 +24,8 @@
 
 use std::time::Duration;
 
+use ureq::CallAsync as _;
+
 use serde::Deserialize;
 
 use crate::cloud::collab::{self, CollabError};
@@ -131,7 +133,7 @@ struct Health {
 
 /// Run the lot. Blocking, so it belongs on a worker like every other call
 /// that touches a network.
-pub fn run(server: &str, issuer: &str) -> Vec<Check> {
+pub async fn run(server: &str, issuer: &str) -> Vec<Check> {
     let mut checks = Vec::with_capacity(5);
 
     let base = match collab::base(server) {
@@ -155,7 +157,7 @@ pub fn run(server: &str, issuer: &str) -> Vec<Check> {
 
     let answered = match &base {
         Some(base) => {
-            let reached = ask(base);
+            let reached = ask(base).await;
             checks.push(match &reached {
                 Ok(_) => Check::new(
                     "Server answers",
@@ -191,13 +193,14 @@ pub fn run(server: &str, issuer: &str) -> Vec<Check> {
 }
 
 /// Ask the health endpoint. No token: it is unauthenticated on purpose.
-fn ask(base: &str) -> Result<Health, CollabError> {
+async fn ask(base: &str) -> Result<Health, CollabError> {
     let mut response = ureq::get(format!("{base}/api/health"))
         .config()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(REQUEST_TIMEOUT_SECONDS)))
         .build()
-        .call()
+        .call_async()
+        .await
         .map_err(|error| CollabError::NotReached {
             server: base.to_string(),
             why: alterion_shell::net::describe(&error),
@@ -234,11 +237,11 @@ fn ask(base: &str) -> Result<Health, CollabError> {
 ///
 /// Unauthenticated, which is what makes it cheap enough to ask at all: it
 /// costs one request that needs no token and no database of its own.
-pub fn speaks_streaming(server: &str) -> Speaks {
+pub async fn speaks_streaming(server: &str) -> Speaks {
     let Ok(base) = collab::base(server) else {
         return Speaks::Unknown;
     };
-    match ask(&base) {
+    match ask(&base).await {
         Ok(health) => health.speaks_streaming(),
         Err(_) => Speaks::Unknown,
     }

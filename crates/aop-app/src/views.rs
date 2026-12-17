@@ -3404,11 +3404,11 @@ impl SpellingPanel {
         self.busy = Some(entry);
         cx.notify();
         let me = cx.entity().downgrade();
-        crate::cloud::off_thread(
+        crate::cloud::off_thread_async(
             cx,
-            move || {
+            move || async move {
                 let item = &crate::dictionary::CATALOGUE[entry];
-                let result = crate::dictionary::download(item);
+                let result = crate::dictionary::download(item).await;
                 let rebuilt = result.is_ok().then(crate::dictionary::rebuild);
                 (result, rebuilt, crate::dictionary::describe_sources())
             },
