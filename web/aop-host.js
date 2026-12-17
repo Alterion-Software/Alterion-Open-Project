@@ -2,7 +2,7 @@
 //
 //   import { boot } from "./aop-host.js";
 //   const aop = await boot({
-//     backend: "webgl",           // "webgl" (default) | "webgpu" | "auto"
+//     backend: "best",            // "best" (default) | "webgl" | "webgpu" | "auto"
 //     planUrl: "/plans/a.aprj",   // optional: a plan to open once ready
 //     onSave: ({ name, path, bytes }) => { ... },  // every file saved or exported
 //     onError: (message) => { ... },  // the application stopped (a panic)
@@ -82,11 +82,10 @@ export async function boot(options = {}) {
   if (options.onError) on("error", options.onError);
 
   const ready = new Promise((resolve) => wasm.onReady(resolve));
-  // WebGL2 by default: WebGPU lost its device in headless testing, so it is
-  // opt in ("webgpu" or "auto") until it is checked on real hardware.
-  wasm.start({ backend: options.backend || "webgl" });
+  const backend = await chooseBackend(options.backend || "best");
+  wasm.start({ backend });
   await ready;
-  console.log(`[aop-host] ready in ${Math.round(performance.now() - started)} ms`);
+  console.log(`[aop-host] ready in ${Math.round(performance.now() - started)} ms on ${backend}`);
 
   const api = {
     openPlan: (name, bytes) =>
@@ -148,4 +147,32 @@ function bridge(api, origin, target) {
   });
   for (const name of EVENTS) api.on(name, (detail) => post({ event: name, detail }));
   post({ event: "ready" });
+}
+
+// Which renderer to ask for. "best" means WebGPU when this browser has a
+// hardware adapter that hands out a device, and WebGL2 otherwise. A software
+// adapter (SwiftShader, which headless browsers and machines without a
+// usable GPU get) is passed over: there WebGPU lost its device after it was
+// created, which gpui cannot fall back from, and the page stayed white. When
+// WebGPU is asked for, gpui itself still falls back to WebGL2 if creating it
+// fails. localStorage "aop/backend" pins a choice for this browser.
+export async function chooseBackend(asked = "best") {
+  const pinned = localStorage.getItem("aop/backend");
+  if (asked === "best" && pinned) asked = pinned;
+  if (asked !== "best") return asked;
+  if (!navigator.gpu) return "webgl";
+  try {
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+    if (!adapter) return "webgl";
+    const info = adapter.info || {};
+    const described = `${info.vendor || ""} ${info.architecture || ""} ${info.description || ""}`;
+    if (adapter.isFallbackAdapter || info.isFallbackAdapter || /swiftshader|llvmpipe|software/i.test(described)) {
+      return "webgl";
+    }
+    const device = await adapter.requestDevice();
+    device.destroy();
+    return "auto";
+  } catch (error) {
+    return "webgl";
+  }
 }
