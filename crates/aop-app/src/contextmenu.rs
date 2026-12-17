@@ -49,11 +49,17 @@ enum Lead {
 /// Whichever right-click menu `state.context_menu` names.
 pub struct ContextMenuHost {
     shared: Shared,
+    /// The menu last drawn, and a count of openings. The scroll box's id
+    /// carries the count: gpui keeps a scroll offset per id, so one id for
+    /// every menu reopened the next menu scrolled to wherever the last one
+    /// was left, with its title cut off under the top edge.
+    last: Option<ContextMenu>,
+    opened: usize,
 }
 
 impl ContextMenuHost {
     pub fn new(shared: &Shared, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        Self { shared: shared.clone() }
+        Self { shared: shared.clone(), last: None, opened: 0 }
     }
 }
 
@@ -61,8 +67,13 @@ impl Render for ContextMenuHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.shared.state.clone();
         let Some(menu) = state.read(cx).context_menu else {
+            self.last = None;
             return div().into_any_element();
         };
+        if self.last != Some(menu) {
+            self.last = Some(menu);
+            self.opened = self.opened.wrapping_add(1);
+        }
         let c = *cx.colours();
         let (x, y) = menu.position();
         let at = point(px(x as f32), px(y as f32));
@@ -79,7 +90,7 @@ impl Render for ContextMenuHost {
         // room there is, never the toolbar above it.
         let room = window.viewport_size().height * 0.8;
         let list = div()
-            .id("ctxmenu")
+            .id(("ctxmenu", self.opened))
             .min_w(px(226.0))
             .max_w(px(360.0))
             .max_h(room)
