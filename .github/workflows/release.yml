@@ -165,13 +165,52 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
 
+  windows-shaders:
+    name: Windows shaders (fxc)
+    # gpui's Direct3D renderer compiles its HLSL with fxc.exe in release
+    # builds, and fxc only runs on Windows, so the Linux cross-build below
+    # cannot make them. A cargo check in release mode runs that build script
+    # here, on a Windows runner, and the compiled .cso files are handed to the
+    # cross-build through GPUI_SHADERS_DIR. Same sources, same crate version:
+    # the shaders are what a native Windows build would have embedded.
+    needs: [version]
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sibling repositories
+        env:
+          ALTERION_SHELL_REPO: ${{ vars.ALTERION_SHELL_REPO }}
+          ALTERION_SHELL_REF: ${{ vars.ALTERION_SHELL_REF }}
+          ALTERION_MPP_PARSER_REPO: ${{ vars.ALTERION_MPP_PARSER_REPO }}
+          ALTERION_MPP_PARSER_REF: ${{ vars.ALTERION_MPP_PARSER_REF }}
+          SIBLINGS_TOKEN: ${{ secrets.SIBLINGS_TOKEN }}
+        run: .github/scripts/siblings.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compile the shaders
+        run: cargo check --release -p gpui_renderer_d3d11
+      - name: Collect
+        run: |
+          mkdir -p dist/shaders
+          out="$(ls -d target/release/build/gpui_renderer_d3d11-*/out | head -1)"
+          cp "$out"/*.cso dist/shaders/
+          ls dist/shaders
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-shaders
+          path: dist/shaders/*.cso
+          if-no-files-found: error
+
   windows:
     name: Windows x64 (setup.exe)
     # Cross-built from Linux, which is how it is built locally too, so this
     # runs the same path as packaging/windows/build-installer.sh on a
     # workstation rather than a second, differently-broken one on a Windows
-    # runner.
-    needs: [version]
+    # runner. The one thing Linux cannot do, compiling the Direct3D shaders,
+    # comes from the windows-shaders job.
+    needs: [version, windows-shaders]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -196,7 +235,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-gnu
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-shaders
+          path: ${{ runner.temp }}/gpui-shaders
       - name: Build the installer
+        env:
+          GPUI_SHADERS_DIR: ${{ runner.temp }}/gpui-shaders
         run: packaging/windows/build-installer.sh
       - name: Collect
         # By name, not by glob, as release.sh does: an installer from another
