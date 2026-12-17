@@ -344,8 +344,11 @@ jobs:
           if [ "$MACOS" != success ]; then
             echo "::warning::the macOS job did not succeed ($MACOS): the draft lacks the .dmg and SHA256SUMS has no macOS line. Rerun the failed jobs to add it."
           fi
+      # Only the platform builds: the windows-shaders artifact is an input to
+      # the Windows job, not a download.
       - uses: actions/download-artifact@v4
         with:
+          pattern: "{linux,linux-compat,windows,macos}"
           path: dist
           merge-multiple: true
       - name: Checksums and the version marker
