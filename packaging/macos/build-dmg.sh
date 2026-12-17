@@ -22,6 +22,10 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
+# The shared app shell the editor is built on, and where the assistant bridge
+# lives. It sits beside this repository, as Cargo.toml expects.
+shell="${ALTERION_SHELL_DIR:-$root/../alterion-open-app-shell}"
+[ -f "$shell/Cargo.toml" ] || { echo "alterion-open-app-shell not found at $shell (set ALTERION_SHELL_DIR)" >&2; exit 1; }
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)"
 # CFBundleVersion has to be numeric, so a pre-release suffix is dropped from it
 # and kept in the version people actually read.
@@ -29,6 +33,13 @@ build_number="${version%%-*}"
 
 app_name="Alterion Open Project"
 bin_name="alterion-open-project"
+# The splash launcher. It goes into Contents/MacOS beside the editor, which is
+# where it looks for it, but it is not the bundle's executable: see Info.plist.
+launcher_name="alterion-launcher"
+# The bridge an AI assistant starts. Beside the launcher, which it starts when
+# the editor is not running; an assistant is pointed at it by its full path,
+# Contents/MacOS/alterion-mcp inside the installed bundle.
+bridge_name="alterion-mcp"
 staging="$here/stage"
 dist="$here/dist"
 app="$staging/$app_name.app"
@@ -43,19 +54,26 @@ command -v cargo    >/dev/null || die "cargo not found; install Rust from https:
 command -v hdiutil  >/dev/null || die "hdiutil not found; install the Xcode command line tools with: xcode-select --install"
 command -v iconutil >/dev/null || die "iconutil not found; install the Xcode command line tools with: xcode-select --install"
 
-step "Building a universal binary"
+step "Building universal binaries"
 # Both architectures, joined with lipo, so one download runs on an Apple
-# silicon Mac and on an Intel one without Rosetta.
+# silicon Mac and on an Intel one without Rosetta. The editor and the launcher
+# come from the one workspace, so the splash always matches the editor.
 targets=(aarch64-apple-darwin x86_64-apple-darwin)
 built=()
+built_launcher=()
+built_bridge=()
 for target in "${targets[@]}"; do
   if ! rustup target list --installed | grep -qx "$target"; then
     echo "  adding $target"
     rustup target add "$target"
   fi
   echo "  building $target"
-  ( cd "$root" && cargo build --release --target "$target" --package aop-app --no-default-features --features native )
+  ( cd "$root" && cargo build --release --target "$target" --package aop-app --package aop-launcher )
+  # The bridge is the shell's, shared by every Alterion application.
+  ( cd "$shell" && cargo build --release --target "$target" --package alterion-mcp )
   built+=("$root/target/$target/release/$bin_name")
+  built_launcher+=("$root/target/$target/release/$launcher_name")
+  built_bridge+=("$shell/target/$target/release/$bridge_name")
 done
 
 step "Assembling the bundle"
@@ -65,6 +83,12 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$dist"
 lipo -create -output "$app/Contents/MacOS/$bin_name" "${built[@]}"
 chmod +x "$app/Contents/MacOS/$bin_name"
 lipo -info "$app/Contents/MacOS/$bin_name" | sed 's/^/  /'
+lipo -create -output "$app/Contents/MacOS/$launcher_name" "${built_launcher[@]}"
+chmod +x "$app/Contents/MacOS/$launcher_name"
+lipo -info "$app/Contents/MacOS/$launcher_name" | sed 's/^/  /'
+lipo -create -output "$app/Contents/MacOS/$bridge_name" "${built_bridge[@]}"
+chmod +x "$app/Contents/MacOS/$bridge_name"
+lipo -info "$app/Contents/MacOS/$bridge_name" | sed 's/^/  /'
 
 sed -e "s/__VERSION__/$version/" -e "s/__BUILD__/$build_number/" \
   "$here/Info.plist" > "$app/Contents/Info.plist"
@@ -136,8 +160,9 @@ make_icns "$doc_src" DocumentIcon
 
 step "Signing"
 if [ -n "${SIGN_ID:-}" ]; then
-  # The hardened runtime is what notarisation requires. WebKit runs its own
-  # processes outside this bundle, so no extra entitlements are needed.
+  # The hardened runtime is what notarisation requires. gpui draws the window
+  # itself and nothing runs outside this bundle, so no extra entitlements are
+  # needed. `--deep` signs the launcher in Contents/MacOS as well.
   codesign --force --deep --options runtime --timestamp \
     --sign "$SIGN_ID" "$app"
   codesign --verify --strict --verbose=2 "$app" 2>&1 | sed 's/^/  /'

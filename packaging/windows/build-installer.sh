@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Cross-build the Windows binary and wrap it in an NSIS installer.
+# Cross-build the Windows binaries (the editor, the launcher that starts it,
+# and the bridge an AI assistant starts) and wrap them in an NSIS installer.
 #
 # Run from anywhere; paths are resolved from the script's own location.
 #
@@ -14,6 +15,10 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
+# The shared app shell the editor is built on, and where the assistant bridge
+# lives. It sits beside this repository, as Cargo.toml expects.
+shell="${ALTERION_SHELL_DIR:-$root/../alterion-open-app-shell}"
+[ -f "$shell/Cargo.toml" ] || { echo "alterion-open-app-shell not found at $shell (set ALTERION_SHELL_DIR)" >&2; exit 1; }
 target="x86_64-pc-windows-gnu"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)"
 # Windows file version resources must be four numbers. A pre-release suffix
@@ -40,14 +45,23 @@ if ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
   exit 1
 fi
 
-step "Building aop-app $version for $target"
+step "Building aop-app, aop-launcher and alterion-mcp $version for $target"
 cd "$root"
-cargo build --release --target "$target" --package aop-app --no-default-features --features native
+# The launcher is what the shortcuts start: it shows the splash, checks for an
+# update, then starts the editor and fades once its window is ready. gpui draws
+# the window itself, so neither binary needs a webview on the machine.
+cargo build --release --target "$target" --package aop-app --package aop-launcher
+# The bridge is the shell's, shared by every Alterion application.
+( cd "$shell" && cargo build --release --target "$target" --package alterion-mcp )
 
 step "Staging"
 rm -rf "$staging"
 mkdir -p "$staging" "$dist"
 cp "$root/target/$target/release/alterion-open-project.exe" "$staging/alterion-open-project.exe"
+# Beside the editor, because that is where the launcher looks for it first.
+cp "$root/target/$target/release/alterion-launcher.exe" "$staging/alterion-launcher.exe"
+# Beside the launcher, which the bridge starts when the editor is not running.
+cp "$shell/target/$target/release/alterion-mcp.exe" "$staging/alterion-mcp.exe"
 cp "$root/LICENSE" "$staging/LICENSE.txt"
 cp "$root/README.md" "$staging/README.md"
 cp "$here/installer.nsi" "$staging/installer.nsi"
@@ -56,12 +70,12 @@ step "Collecting runtime libraries"
 # A binary built against the GNU toolchain can want a few MinGW libraries
 # beside it. Which ones depends on the toolchain, so they are read out of the
 # binary rather than guessed at. Anything the system provides (a Windows DLL)
-# is skipped; only the MinGW ones travel with us.
-exe="$staging/alterion-open-project.exe"
+# is skipped; only the MinGW ones travel with us. Every binary is read, since
+# they all run on the same machine and want the same libraries.
 if command -v x86_64-w64-mingw32-objdump >/dev/null; then
   mingw_bin="$(dirname "$(command -v x86_64-w64-mingw32-gcc)")/../x86_64-w64-mingw32/bin"
-  # Where cargo leaves libraries that ride along with a crate, such as the
-  # WebView2 loader. Newest first, so a rebuilt one wins.
+  # Where cargo leaves libraries that ride along with a crate. Newest first,
+  # so a rebuilt one wins.
   build_out="$root/target/$target/release/build"
   found=0
   while read -r dll; do
@@ -80,32 +94,13 @@ if command -v x86_64-w64-mingw32-objdump >/dev/null; then
     else
       echo "  WARNING: $dll is needed and was not found" >&2
     fi
-  done < <(x86_64-w64-mingw32-objdump -p "$exe" 2>/dev/null \
-            | sed -n 's/^\s*DLL Name: //p' | sort -u \
-            | grep -iE '^(libgcc|libstdc\+\+|libwinpthread|libssp|WebView2Loader)')
+  done < <(for exe in "$staging/alterion-open-project.exe" "$staging/alterion-launcher.exe" "$staging/alterion-mcp.exe"; do
+              x86_64-w64-mingw32-objdump -p "$exe" 2>/dev/null
+            done | sed -n 's/^\s*DLL Name: //p' | sort -u \
+            | grep -iE '^(libgcc|libstdc\+\+|libwinpthread|libssp)' || true)
   [ "$found" -eq 0 ] && echo "  none needed, the binary is self contained"
 else
   echo "  objdump not found, skipping the check" >&2
-fi
-
-step "Fetching the WebView2 bootstrapper"
-# The window is a WebView2 control. Windows 11 ships the runtime and most
-# updated Windows 10 machines have it, but a clean machine may not, and without
-# it the application starts and shows nothing. The bootstrapper is about two
-# megabytes and pulls the runtime down itself.
-wv2="$here/MicrosoftEdgeWebview2Setup.exe"
-if [ ! -f "$wv2" ]; then
-  if command -v curl >/dev/null; then
-    curl -fsSL -o "$wv2" "https://go.microsoft.com/fwlink/p/?LinkId=2124703" || rm -f "$wv2"
-  elif command -v wget >/dev/null; then
-    wget -qO "$wv2" "https://go.microsoft.com/fwlink/p/?LinkId=2124703" || rm -f "$wv2"
-  fi
-fi
-if [ -f "$wv2" ]; then
-  cp "$wv2" "$staging/"
-  echo "  bundled the bootstrapper"
-else
-  echo "  could not fetch it; the installer will tell the user where to get it" >&2
 fi
 
 step "Building the icons"

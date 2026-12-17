@@ -6,6 +6,11 @@
   <key>CFBundleName</key>                 <string>Alterion Open Project</string>
   <key>CFBundleDisplayName</key>          <string>Alterion Open Project</string>
   <key>CFBundleIdentifier</key>           <string>com.alterion.openproject</string>
+  <!-- The editor, not the splash launcher beside it in Contents/MacOS. The
+       Finder hands a double clicked plan or an aop:// link to the bundle's
+       executable as an Apple Event rather than as an argument, and the
+       launcher only passes its argument on, so making it the executable would
+       open the application with the plan dropped on the floor. -->
   <key>CFBundleExecutable</key>           <string>alterion-open-project</string>
   <key>CFBundleIconFile</key>             <string>AppIcon</string>
   <key>CFBundlePackageType</key>          <string>APPL</string>

@@ -1,27 +1,32 @@
-# Build the macOS disk image. Run by hand from the Actions tab.
+# Build a macOS disk image of any branch for testers. Run by hand from the
+# Actions tab. Nothing is released: the .dmg is a workflow artifact that
+# GitHub deletes after a week.
+#
+# Releases no longer come from here. A tag push runs release.yml, which builds
+# the .dmg alongside everything else and writes SHA256SUMS over all of it in
+# one go. Attaching a second .dmg to a release by hand would leave that
+# checksum file, and its signature, describing a file that is no longer there,
+# so this workflow deliberately has no way to do it.
 #
 # This exists because Apple's SDK may not be redistributed, so there is no
-# cross-compile from Linux and no way to produce a .dmg on the machine the rest
-# of the release is built on. A hosted Mac runner is the only route that does
-# not need somebody to own a Mac and remember to use it.
-#
-# Deliberately manual: a release is a decision, and a tag push should not start
-# spending build minutes or attaching files to a release on its own.
-name: macOS installer
+# cross-compile from Linux and no way to produce a .dmg on a Linux box. There
+# is no Windows counterpart because the Windows installer cross-builds:
+# packaging/windows/build-installer.sh on any Linux machine is the test build.
+name: macOS test build
 
 on:
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: "Attach the .dmg to this release (leave blank to just keep the artifact)"
-        required: false
-        default: ""
 
-permissions:
-  contents: write        # only used when release_tag is filled in
+concurrency:
+  group: mac-test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   dmg:
+    name: macOS universal (dmg)
     # Apple silicon runner. The build is universal either way (the script joins
     # both architectures with lipo), so this only affects build speed.
     runs-on: macos-14
@@ -29,12 +34,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Sibling repositories
+        # The app shell and the MPP parser live outside this repository; see
+        # .github/scripts/siblings.sh.
+        env:
+          ALTERION_SHELL_REPO: ${{ vars.ALTERION_SHELL_REPO }}
+          ALTERION_SHELL_REF: ${{ vars.ALTERION_SHELL_REF }}
+          ALTERION_MPP_PARSER_REPO: ${{ vars.ALTERION_MPP_PARSER_REPO }}
+          ALTERION_MPP_PARSER_REF: ${{ vars.ALTERION_MPP_PARSER_REF }}
+          SIBLINGS_TOKEN: ${{ secrets.SIBLINGS_TOKEN }}
+        run: .github/scripts/siblings.sh
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       # Two architectures means two full builds, so the cache earns its keep.
+      # The same key as the release's macOS job, so each warms the other.
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos-universal
@@ -47,8 +64,8 @@ jobs:
         run: |
           dmg="$(ls packaging/macos/dist/*.dmg | head -1)"
           echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
-          echo "name=$(basename "$dmg")" >> "$GITHUB_OUTPUT"
-          # Printed so the checksum is in the log even if nothing is attached.
+          echo "name=$(basename "$dmg" .dmg)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          # Printed so the checksum is in the log for whoever tests it.
           shasum -a 256 "$dmg"
 
       - uses: actions/upload-artifact@v4
@@ -56,9 +73,4 @@ jobs:
           name: ${{ steps.found.outputs.name }}
           path: ${{ steps.found.outputs.dmg }}
           if-no-files-found: error
-
-      - name: Attach to the release
-        if: inputs.release_tag != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ inputs.release_tag }}" "${{ steps.found.outputs.dmg }}" --clobber
+          retention-days: 7

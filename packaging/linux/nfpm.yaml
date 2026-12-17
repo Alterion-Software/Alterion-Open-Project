@@ -1,0 +1,54 @@
+# The .deb and the .rpm (nfpm: https://nfpm.goreleaser.com). package.sh stages
+# the tree, puts its path where ${STAGE} is (nfpm does not expand environment
+# variables in `src`) and exports VERSION and NFPM_ARCH.
+name: alterion-open-project
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+# semver: 1.0.8-beta becomes 1.0.8~beta, so a pre-release sorts before the
+# release it leads up to
+version_schema: semver
+release: 1
+section: misc
+priority: optional
+maintainer: Alterion Software <chaceberry686@gmail.com>
+vendor: Alterion Software
+homepage: https://github.com/Alterion-Software/Alterion-Open-Project
+license: Apache-2.0
+description: |-
+  Project scheduler with a critical path engine and a Gantt chart.
+  Opens and saves .aprj plans, imports Microsoft Project files, and edits a
+  plan live with other people.
+
+# What the binaries link (ldd): glibc, libgcc_s, fontconfig, xcb, xkbcommon
+# and xkbcommon-x11. Wayland and the GPU (Vulkan, through the loader) are
+# opened at run time rather than linked, so they are recommended here, not
+# required: an X11 session without Vulkan drivers still has to install.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+      - libgcc-s1
+      - libfontconfig1
+      - libxcb1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+    recommends:
+      - libwayland-client0
+      - libvulkan1
+      - mesa-vulkan-drivers
+      - xdg-desktop-portal
+  rpm:
+    depends:
+      - fontconfig
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+    recommends:
+      - libwayland-client
+      - vulkan-loader
+
+contents:
+  - src: ${STAGE}/usr/
+    dst: /usr/
+    type: tree

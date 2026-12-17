@@ -1,0 +1,352 @@
+name: Release
+
+# Push a tag like v1.0.9-beta (packaging/release.sh --tag does it), or run this
+# by hand, to build every platform and put the packages on a DRAFT release.
+# Nothing is public until someone opens the draft on GitHub and presses
+# Publish, and nothing reaches the in-app updater until the release is also
+# mirrored to GitLab (packaging/release.sh --mirror), which is where the
+# updater asks first.
+#
+# The tag has to be v<the version in Cargo.toml>. A tag that says one thing
+# over a build that says another is how a release ends up labelled one
+# version and containing another, so a mismatch stops the run before anything
+# is built.
+#
+# Signing: the .rpm and SHA256SUMS are signed with the release key, whose
+# public half is packaging/linux/alterion-open-project-signing-key.asc. Its
+# private half and passphrase are secrets of the release-signing environment
+# (RELEASE_GPG_KEY, RELEASE_GPG_PASSPHRASE), so only the jobs naming it can
+# read them. The key in the secret must match the committed public key, or the
+# run fails. Without the secrets the files go out unsigned, with a warning.
+#
+# The workspace builds against two trees outside this repository (the app
+# shell and the MPP parser, see .github/scripts/siblings.sh). Every build job
+# clones them beside the checkout from the ALTERION_SHELL_REPO and
+# ALTERION_MPP_PARSER_REPO repository variables, with SIBLINGS_TOKEN if they
+# are private.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Version and release notes
+    # Seconds, and it saves the half hour of builds a mistyped tag would
+    # otherwise spend before the release job found out.
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      tag: ${{ steps.read.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read and check
+        id: read
+        run: |
+          # The same line packaging/release.sh reads: the first `version =`,
+          # which is [workspace.package].
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          [ -n "$version" ] || { echo "::error::could not read version from Cargo.toml"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml's version $version (want v$version)"
+            exit 1
+          fi
+          # The release notes are this version's section of the changelog, as
+          # in release.sh, so the two can never drift apart.
+          grep -qx "## $version" CHANGELOG.md || { echo "::error::no '## $version' section in CHANGELOG.md"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux x86_64 (tar.gz, deb, rpm, AppImage)
+    # The current Ubuntu runner: the binaries need its glibc or newer. Older
+    # distros take the compat build below.
+    needs: [version]
+    runs-on: ubuntu-latest
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sibling repositories
+        env:
+          ALTERION_SHELL_REPO: ${{ vars.ALTERION_SHELL_REPO }}
+          ALTERION_SHELL_REF: ${{ vars.ALTERION_SHELL_REF }}
+          ALTERION_MPP_PARSER_REPO: ${{ vars.ALTERION_MPP_PARSER_REPO }}
+          ALTERION_MPP_PARSER_REF: ${{ vars.ALTERION_MPP_PARSER_REF }}
+          SIBLINGS_TOKEN: ${{ secrets.SIBLINGS_TOKEN }}
+        run: .github/scripts/siblings.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Release key
+        env:
+          RELEASE_GPG_KEY: ${{ secrets.RELEASE_GPG_KEY }}
+        run: .github/scripts/release-key.sh
+      - name: Packaging tools
+        # What gpui links (xkbcommon and its x11 half, xcb, fontconfig and
+        # freetype) plus the wayland and vulkan headers it builds against;
+        # desktop-file-utils so the menu entry is checked before it ships;
+        # nfpm for the .deb and .rpm.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-dev libx11-xcb-dev \
+            libfontconfig-dev libfreetype-dev libwayland-dev libvulkan-dev desktop-file-utils
+          curl -fsSL -o nfpm.deb https://github.com/goreleaser/nfpm/releases/download/v2.41.1/nfpm_2.41.1_amd64.deb
+          sudo dpkg -i nfpm.deb
+      - name: Package
+        env:
+          APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NFPM_RPM_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: |
+          [ -f "$RUNNER_TEMP/release-key.asc" ] && export RPM_SIGNING_KEY="$RUNNER_TEMP/release-key.asc"
+          # Outside target/, which the cache keeps: an artefact left there by
+          # an older run must not ride along with this one.
+          packaging/linux/package.sh --out dist/release
+          rm -f "$RUNNER_TEMP/release-key.asc"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/release/*
+          if-no-files-found: error
+
+  linux-compat:
+    name: Linux x86_64 compat (glibc 2.35)
+    # The same packages built on Ubuntu 22.04 (glibc 2.35) for distros older
+    # than the current runner: Ubuntu 22.04 and 24.04, Mint 21 and 22,
+    # Debian 12. Named ...-x86_64-linux-compat.*, which the updater and
+    # install.sh do not pick up: they only know the plain tarball.
+    needs: [version]
+    runs-on: ubuntu-22.04
+    env:
+      LINUX_FLAVOUR: compat
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sibling repositories
+        env:
+          ALTERION_SHELL_REPO: ${{ vars.ALTERION_SHELL_REPO }}
+          ALTERION_SHELL_REF: ${{ vars.ALTERION_SHELL_REF }}
+          ALTERION_MPP_PARSER_REPO: ${{ vars.ALTERION_MPP_PARSER_REPO }}
+          ALTERION_MPP_PARSER_REF: ${{ vars.ALTERION_MPP_PARSER_REF }}
+          SIBLINGS_TOKEN: ${{ secrets.SIBLINGS_TOKEN }}
+        run: .github/scripts/siblings.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Release key
+        env:
+          RELEASE_GPG_KEY: ${{ secrets.RELEASE_GPG_KEY }}
+        run: .github/scripts/release-key.sh
+      - name: Packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-dev libx11-xcb-dev \
+            libfontconfig-dev libfreetype-dev libwayland-dev libvulkan-dev desktop-file-utils
+          curl -fsSL -o nfpm.deb https://github.com/goreleaser/nfpm/releases/download/v2.41.1/nfpm_2.41.1_amd64.deb
+          sudo dpkg -i nfpm.deb
+      - name: Package
+        env:
+          APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NFPM_RPM_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: |
+          [ -f "$RUNNER_TEMP/release-key.asc" ] && export RPM_SIGNING_KEY="$RUNNER_TEMP/release-key.asc"
+          packaging/linux/package.sh --out dist/release
+          rm -f "$RUNNER_TEMP/release-key.asc"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-compat
+          path: dist/release/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64 (setup.exe)
+    # Cross-built from Linux, which is how it is built locally too, so this
+    # runs the same path as packaging/windows/build-installer.sh on a
+    # workstation rather than a second, differently-broken one on a Windows
+    # runner.
+    needs: [version]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sibling repositories
+        env:
+          ALTERION_SHELL_REPO: ${{ vars.ALTERION_SHELL_REPO }}
+          ALTERION_SHELL_REF: ${{ vars.ALTERION_SHELL_REF }}
+          ALTERION_MPP_PARSER_REPO: ${{ vars.ALTERION_MPP_PARSER_REPO }}
+          ALTERION_MPP_PARSER_REF: ${{ vars.ALTERION_MPP_PARSER_REF }}
+          SIBLINGS_TOKEN: ${{ secrets.SIBLINGS_TOKEN }}
+        run: .github/scripts/siblings.sh
+      - name: Install the cross toolchain
+        # mingw-w64 for the compiler and the objdump the script uses to work
+        # out which runtime DLLs have to travel with the exe; nsis to wrap it;
+        # imagemagick to turn the scalable icon into an .ico.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mingw-w64 nsis imagemagick
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-gnu
+      - name: Build the installer
+        run: packaging/windows/build-installer.sh
+      - name: Collect
+        # By name, not by glob, as release.sh does: an installer from another
+        # version beside the real one is worse than none at all.
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir -p dist/release
+          cp "packaging/windows/dist/AlterionOpenProject-$VERSION-setup.exe" dist/release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/release/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS universal (dmg)
+    # Apple's SDK may not be redistributed, so there is no cross-compile from
+    # Linux: a hosted Mac is the only route that does not need somebody to own
+    # a Mac and remember to use it. Apple silicon runner; the image is
+    # universal either way (the script joins both architectures with lipo),
+    # so this only affects build speed.
+    #
+    # Hosted macOS runners are sometimes short of capacity and a job sits
+    # until it is cancelled unassigned. The release job runs anyway when this
+    # one fails, and the draft goes out without the .dmg, with a warning;
+    # SHA256SUMS then has no macOS line, so a Mac is told there is no update
+    # rather than sent looking for a file that is not there. Rerun the failed
+    # jobs to add it: the release job reruns with it and rewrites the sums.
+    needs: [version]
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sibling repositories
+        env:
+          ALTERION_SHELL_REPO: ${{ vars.ALTERION_SHELL_REPO }}
+          ALTERION_SHELL_REF: ${{ vars.ALTERION_SHELL_REF }}
+          ALTERION_MPP_PARSER_REPO: ${{ vars.ALTERION_MPP_PARSER_REPO }}
+          ALTERION_MPP_PARSER_REF: ${{ vars.ALTERION_MPP_PARSER_REF }}
+          SIBLINGS_TOKEN: ${{ secrets.SIBLINGS_TOKEN }}
+        run: .github/scripts/siblings.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      # Two architectures means two full builds, so the cache earns its keep.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+      - name: Build the disk image
+        # Signed ad hoc, not with a Developer ID, and not notarised: see
+        # "Signing" in packaging/README.md for what that means for the people
+        # opening it.
+        run: packaging/macos/build-dmg.sh
+      - name: Collect
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir -p dist/release
+          cp "packaging/macos/dist/AlterionOpenProject-$VERSION.dmg" dist/release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/release/*
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: [version, linux, linux-compat, windows, macos]
+    # Runs when the macOS job failed or was cancelled for want of a runner
+    # (see the macos job); every other job must be green.
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.linux.result == 'success' && needs.linux-compat.result == 'success' && needs.windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@v4
+      - name: macOS file present?
+        env:
+          MACOS: ${{ needs.macos.result }}
+        run: |
+          if [ "$MACOS" != success ]; then
+            echo "::warning::the macOS job did not succeed ($MACOS): the draft lacks the .dmg and SHA256SUMS has no macOS line. Rerun the failed jobs to add it."
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums and the version marker
+        # `latest` is the only file a running copy fetches on a routine check,
+        # so it holds the version and nothing else. SHA256SUMS is the
+        # manifest: which platforms have a build, what each is called, and
+        # what it must hash to. Both names are what the updater and install.sh
+        # ask for, so neither may change.
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cd dist
+          printf '%s\n' "$VERSION" > latest
+          find . -maxdepth 1 -type f ! -name SHA256SUMS ! -name SHA256SUMS.asc ! -name latest -printf '%P\n' \
+            | sort | xargs -r sha256sum -- > SHA256SUMS
+          cat SHA256SUMS
+      - name: Release key
+        env:
+          RELEASE_GPG_KEY: ${{ secrets.RELEASE_GPG_KEY }}
+        run: .github/scripts/release-key.sh
+      - name: Sign the checksums
+        env:
+          RELEASE_GPG_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: |
+          KEY="$RUNNER_TEMP/release-key.asc"
+          [ -f "$KEY" ] || { echo "::warning::no release key, SHA256SUMS goes out unsigned"; exit 0; }
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m700 "$GNUPGHOME"
+          gpg --batch --import "$KEY"
+          printf '%s' "$RELEASE_GPG_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+            --armor --detach-sign -o dist/SHA256SUMS.asc dist/SHA256SUMS
+          rm -rf "$GNUPGHOME" "$KEY"
+          # Checked against the committed public key alone, as a user would.
+          export GNUPGHOME="$RUNNER_TEMP/verify"
+          mkdir -m700 "$GNUPGHOME"
+          gpg --batch --import packaging/linux/alterion-open-project-signing-key.asc
+          gpg --batch --verify dist/SHA256SUMS.asc dist/SHA256SUMS
+      - name: Create or update the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          awk -v want="## $VERSION" '$0 == want { on = 1; next } on && /^## / { exit } on { print }' \
+            CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo none)"
+          if [ "$draft" = false ]; then
+            # Already published, by release.sh --all (whose tag push started
+            # this run) or by hand. Its files and SHA256SUMS describe each
+            # other, and swapping in a second set of builds underneath would
+            # break that for anyone who already downloaded.
+            echo "::warning::$TAG is already published; nothing uploaded. The packages are this run's artifacts: attach any by hand, then run packaging/release.sh --manifest."
+          elif [ "$draft" = true ]; then
+            # A rerun, typically for a macOS job that found no runner.
+            gh release upload "$TAG" dist/* --clobber
+            # A rerun without the key must not leave the last run's signature
+            # beside checksums it no longer matches.
+            if [ ! -f dist/SHA256SUMS.asc ]; then
+              gh release delete-asset "$TAG" SHA256SUMS.asc --yes 2>/dev/null || true
+            fi
+          else
+            # Marked latest, not prerelease, even though the version carries
+            # a -beta suffix: GitHub's /releases/latest/, which the updater
+            # falls back to, skips prereleases. Keep it that way when
+            # publishing the draft.
+            gh release create "$TAG" dist/* --draft --latest \
+              --title "Alterion Open Project $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
+              --target "$GITHUB_SHA"
+          fi

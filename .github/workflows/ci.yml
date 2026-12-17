@@ -1,0 +1,73 @@
+name: CI
+
+# The gate packaging/release.sh puts in front of a release (clippy with
+# warnings as errors, and the tests), run on every push to main and every pull
+# request, so a release never finds out first. Windows and macOS are built and
+# tested natively as well, because the release builds them on runners nobody
+# watches and a platform-only break should show up here instead.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: clippy, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sibling repositories
+        # The app shell and the MPP parser live outside this repository; see
+        # .github/scripts/siblings.sh.
+        env:
+          ALTERION_SHELL_REPO: ${{ vars.ALTERION_SHELL_REPO }}
+          ALTERION_SHELL_REF: ${{ vars.ALTERION_SHELL_REF }}
+          ALTERION_MPP_PARSER_REPO: ${{ vars.ALTERION_MPP_PARSER_REPO }}
+          ALTERION_MPP_PARSER_REF: ${{ vars.ALTERION_MPP_PARSER_REF }}
+          SIBLINGS_TOKEN: ${{ secrets.SIBLINGS_TOKEN }}
+        run: .github/scripts/siblings.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries
+        # What gpui links and builds against on Linux; the same list as the
+        # release's Linux jobs.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-dev libx11-xcb-dev \
+            libfontconfig-dev libfreetype-dev libwayland-dev libvulkan-dev
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  build:
+    name: build ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sibling repositories
+        shell: bash
+        env:
+          ALTERION_SHELL_REPO: ${{ vars.ALTERION_SHELL_REPO }}
+          ALTERION_SHELL_REF: ${{ vars.ALTERION_SHELL_REF }}
+          ALTERION_MPP_PARSER_REPO: ${{ vars.ALTERION_MPP_PARSER_REPO }}
+          ALTERION_MPP_PARSER_REF: ${{ vars.ALTERION_MPP_PARSER_REF }}
+          SIBLINGS_TOKEN: ${{ secrets.SIBLINGS_TOKEN }}
+        run: .github/scripts/siblings.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p aop-app -p aop-launcher
+      - run: cargo test --workspace

@@ -19,12 +19,15 @@ Installed files:
 
 | Path | What |
 | --- | --- |
-| `/usr/bin/alterion-open-project` | the binary |
-| `/usr/share/applications/…desktop` | menu entry, opens `.aprj` files |
+| `/usr/bin/alterion-open-project` | the editor |
+| `/usr/bin/alterion-launcher` | the splash that starts it, beside it |
+| `/usr/bin/alterion-mcp` | the bridge an AI assistant starts, see `docs/MCP.md` |
+| `/usr/share/applications/…desktop` | menu entry, starts the launcher, opens `.aprj` files |
 | `/usr/share/icons/hicolor/scalable/apps/…svg` | the icon |
 | `/usr/share/mime/packages/…xml` | registers `.aprj`, matched on its `APRJ` magic |
 
-`webkit2gtk-4.1` is a dependency because the default build renders through a
-webview. A webview-free build exists behind the `native` feature (Blitz, which
-paints with wgpu); if that becomes the shipped build, the dependency list
-changes to the graphics stack instead.
+There is no webview dependency. The window is drawn by gpui, which needs
+`libxcb`, `libxkbcommon`, `libxkbcommon-x11` and `fontconfig` at run time, and
+the binaries are built by `cargo build --release -p aop-app -p aop-launcher`, and the
+assistant bridge by `cargo build --release -p alterion-mcp` in the shared app shell
+(`alterion-open-app-shell`), which the PKGBUILD fetches beside the source.

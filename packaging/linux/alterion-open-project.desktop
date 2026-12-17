@@ -3,7 +3,10 @@ Type=Application
 Name=Alterion Open Project
 GenericName=Project Scheduler
 Comment=Plan projects with a critical path engine and a Gantt chart
-Exec=alterion-open-project %u
+# The launcher, not the editor: it shows the splash, checks for an update,
+# then starts the editor with the same argument and fades once its window is
+# ready. The editor's window is still the one with this class, below.
+Exec=alterion-launcher %u
 Icon=alterion-open-project
 Terminal=false
 Categories=Office;ProjectManagement;

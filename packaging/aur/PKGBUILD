@@ -6,7 +6,7 @@ pkgdesc="Project scheduler with a critical path engine, Gantt chart and Microsof
 arch=('x86_64' 'aarch64')
 url="https://gitlab.com/alterion-software/alterion-open-project"
 license=('Apache-2.0')
-depends=('gtk3' 'webkit2gtk-4.1' 'xdotool' 'gcc-libs' 'glibc')
+depends=('libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'fontconfig' 'gcc-libs' 'glibc')
 makedepends=('cargo' 'pkgconf')
 options=('!lto')
 
@@ -14,8 +14,17 @@ options=('!lto')
 # here and put back when building the upstream tag. Cargo.toml says
 # 0.1.0-beta, this says 0.1.0, and the tag below reunites them.
 _tag="v${pkgver}-beta"
-source=("$pkgname-$pkgver.tar.gz::$url/-/archive/$_tag/$pkgname-$_tag.tar.gz")
-sha256sums=('3083336c44e568747f73ba4c59d1c16a03242cc9607bb71e2b2733f2dee3f205')
+# The shared app shell the editor is built on, and where the assistant bridge
+# lives. Cargo.toml expects it beside the source tree, so it is fetched into
+# $srcdir under the name the workspace looks for.
+# TODO: set _shell_url to the shell's git URL once alterion-open-app-shell has
+# a remote; until then this package cannot be built from the AUR.
+_shell_url=""
+source=("$pkgname-$pkgver.tar.gz::$url/-/archive/$_tag/$pkgname-$_tag.tar.gz"
+        "alterion-open-app-shell::git+$_shell_url")
+sha256sums=('3083336c44e568747f73ba4c59d1c16a03242cc9607bb71e2b2733f2dee3f205'
+            'SKIP')
+makedepends+=('git')
 
 prepare() {
   cd "$pkgname-$_tag"
@@ -23,6 +32,7 @@ prepare() {
 
   # Removed --locked so Cargo can generate/update the lockfile
   cargo fetch --target "$(rustc -vV | sed -n 's/host: //p')"
+  ( cd ../alterion-open-app-shell && cargo fetch --target "$(rustc -vV | sed -n 's/host: //p')" )
 }
 
 build() {
@@ -31,8 +41,11 @@ build() {
   export CARGO_TARGET_DIR=target
 
   # Removed --frozen
-  # The webview-free build: Blitz rather than wry and webkit2gtk.
-  cargo build --release --package aop-app --no-default-features --features native
+  # The editor, the launcher the desktop entry starts, and the bridge an AI
+  # assistant starts. gpui draws the window itself, so there is no webview to
+  # build against.
+  cargo build --release --package aop-app --package aop-launcher
+  ( cd ../alterion-open-app-shell && cargo build --release --package alterion-mcp )
 }
 
 check() {
@@ -40,13 +53,17 @@ check() {
   export RUSTUP_TOOLCHAIN=stable
 
   # Removed --frozen
-  cargo test --release --no-default-features --features aop-app/native
+  cargo test --release
 }
 
 package() {
   cd "$pkgname-$_tag"
 
   install -Dm0755 target/release/alterion-open-project "$pkgdir/usr/bin/$pkgname"
+  # Beside the editor, because that is where the launcher looks for it first.
+  install -Dm0755 target/release/alterion-launcher "$pkgdir/usr/bin/alterion-launcher"
+  # Beside the launcher, which it starts when the editor is not running.
+  install -Dm0755 ../alterion-open-app-shell/target/release/alterion-mcp "$pkgdir/usr/bin/alterion-mcp"
 
   install -Dm0644 "packaging/linux/$pkgname.desktop" \
     "$pkgdir/usr/share/applications/$pkgname.desktop"

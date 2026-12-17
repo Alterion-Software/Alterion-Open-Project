@@ -57,6 +57,14 @@ Unicode true
 !define APPNAME    "Alterion Open Project"
 !define COMPANY    "Alterion"
 !define EXENAME    "alterion-open-project.exe"
+; The splash that checks for an update, starts the editor and fades once its
+; window is ready. Every way in that a person uses (the shortcuts, a double
+; clicked plan, an aop:// link) starts this rather than the editor, and it
+; finds the editor beside itself, so the two always share a directory.
+!define LAUNCHER   "alterion-launcher.exe"
+; The bridge an AI assistant such as Claude Code starts to reach the open plan.
+; Beside the launcher, which it starts when the editor is not running.
+!define BRIDGE     "alterion-mcp.exe"
 !define APPKEY     "Software\${COMPANY}\${APPNAME}"
 !define REGKEY     "Software\Microsoft\Windows\CurrentVersion\Uninstall\AlterionOpenProject"
 !define EXTENSION  ".aprj"
@@ -104,7 +112,7 @@ Var RadioEveryone
 !define MUI_ABORTWARNING
 !define MUI_ICON   "app.ico"
 !define MUI_UNICON "app.ico"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\${EXENAME}"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${LAUNCHER}"
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${APPNAME}"
 
 !insertmacro MUI_PAGE_LICENSE "LICENSE.txt"
@@ -303,24 +311,44 @@ Section "${APPNAME} (required)" SecCore
   ClearErrors
   Rename "$INSTDIR\${EXENAME}" "$INSTDIR\${EXENAME}.old"
   ClearErrors
+  ; The launcher the same way, and for a better reason than caution: an update
+  ; it started is installed while its splash is still fading, so it is very
+  ; likely to be running at exactly this moment.
+  Delete "$INSTDIR\${LAUNCHER}.old"
+  ClearErrors
+  Rename "$INSTDIR\${LAUNCHER}" "$INSTDIR\${LAUNCHER}.old"
+  ClearErrors
+  ; The bridge too: an assistant keeps it running for as long as its own
+  ; session lasts, which closing the editor does not end.
+  Delete "$INSTDIR\${BRIDGE}.old"
+  ClearErrors
+  Rename "$INSTDIR\${BRIDGE}" "$INSTDIR\${BRIDGE}.old"
+  ClearErrors
 
   File "${EXENAME}"
+  File "${LAUNCHER}"
+  File "${BRIDGE}"
   File "LICENSE.txt"
   File "README.md"
   File "app.ico"
   File "document.ico"
 
   ; Present only when the build script found them. A MinGW built binary can
-  ; need a few runtime libraries beside it, and the WebView2 bootstrapper is
-  ; fetched at build time; both are optional so the installer still builds
-  ; without a network connection.
+  ; need a few runtime libraries beside it; a build that needs none has none.
   File /nonfatal "*.dll"
-  File /nonfatal "MicrosoftEdgeWebview2Setup.exe"
 
-  ; The new one is in place, so the old one has served its purpose. Best
-  ; effort: something may still be holding it, and the application sweeps it
-  ; the next time it starts.
+  ; The new ones are in place, so the old ones have served their purpose. Best
+  ; effort: something may still be holding them. The application sweeps its
+  ; own the next time it starts; a launcher left behind here is cleared by the
+  ; next install, or by the uninstaller.
   Delete "$INSTDIR\${EXENAME}.old"
+  Delete "$INSTDIR\${LAUNCHER}.old"
+  Delete "$INSTDIR\${BRIDGE}.old"
+  ; What an installer from the webview days left behind. The window is drawn
+  ; by gpui now, so neither the runtime's bootstrapper nor its loader is used,
+  ; and an update should not carry them forward for ever.
+  Delete "$INSTDIR\MicrosoftEdgeWebview2Setup.exe"
+  Delete "$INSTDIR\WebView2Loader.dll"
 
   WriteRegStr SHCTX "${APPKEY}" "InstallDir" "$INSTDIR"
   WriteRegStr SHCTX "${APPKEY}" "Version" "${VERSION}"
@@ -348,75 +376,15 @@ Section "${APPNAME} (required)" SecCore
   WriteRegDWORD SHCTX "${REGKEY}" "EstimatedSize" "$0"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
-
-  ; The window is a WebView2 control, so without the runtime the application
-  ; starts and then shows nothing at all. Windows 11 ships it and most updated
-  ; Windows 10 machines have it through Edge, but neither is a guarantee, so it
-  ; is checked rather than assumed.
-  ;
-  ; The version string is written under one of three keys depending on whether
-  ; the runtime was installed per machine, per user, or on a 32 bit view of the
-  ; registry, and all three have to be tried before concluding it is missing.
-  Call EnsureWebView2
 SectionEnd
-
-Function EnsureWebView2
-  ; The Evergreen runtime's product code. Fixed by Microsoft, not by us.
-  !define WV2KEY "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
-
-  ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\${WV2KEY}" "pv"
-  ${If} $0 != ""
-  ${AndIf} $0 != "0.0.0.0"
-    Return
-  ${EndIf}
-
-  ReadRegStr $0 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WV2KEY}" "pv"
-  ${If} $0 != ""
-  ${AndIf} $0 != "0.0.0.0"
-    Return
-  ${EndIf}
-
-  ReadRegStr $0 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WV2KEY}" "pv"
-  ${If} $0 != ""
-  ${AndIf} $0 != "0.0.0.0"
-    Return
-  ${EndIf}
-
-  ; Missing. The bootstrapper is about two megabytes and fetches the runtime
-  ; itself, which is why it is bundled rather than the full redistributable.
-  IfFileExists "$INSTDIR\MicrosoftEdgeWebview2Setup.exe" 0 NoBootstrapper
-
-  DetailPrint "Installing the WebView2 runtime, which ${APPNAME} needs to draw its window."
-  ExecWait '"$INSTDIR\MicrosoftEdgeWebview2Setup.exe" /silent /install' $1
-  Delete "$INSTDIR\MicrosoftEdgeWebview2Setup.exe"
-  ${If} $1 != 0
-  ${AndIfNot} ${Silent}
-    MessageBox MB_ICONEXCLAMATION|MB_OK \
-      "The WebView2 runtime could not be installed (code $1).$\r$\n$\r$\n\
-       ${APPNAME} is installed, but it will not open a window until the runtime \
-       is present. It can be installed by hand from:$\r$\n\
-       https://developer.microsoft.com/microsoft-edge/webview2/"
-  ${EndIf}
-  Return
-
-  NoBootstrapper:
-  ${IfNot} ${Silent}
-    MessageBox MB_ICONEXCLAMATION|MB_OK \
-      "${APPNAME} needs the Microsoft WebView2 runtime, which is not installed \
-       on this machine.$\r$\n$\r$\n\
-       The application is installed, but it will not open a window until the \
-       runtime is present. It can be installed from:$\r$\n\
-       https://developer.microsoft.com/microsoft-edge/webview2/"
-  ${EndIf}
-FunctionEnd
 
 Section "Start Menu shortcut" SecStartMenu
   CreateDirectory "$SMPROGRAMS\${COMPANY}"
-  CreateShortcut "$SMPROGRAMS\${COMPANY}\${APPNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\app.ico"
+  CreateShortcut "$SMPROGRAMS\${COMPANY}\${APPNAME}.lnk" "$INSTDIR\${LAUNCHER}" "" "$INSTDIR\app.ico"
 SectionEnd
 
 Section "Desktop shortcut" SecDesktop
-  CreateShortcut "$DESKTOP\${APPNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\app.ico"
+  CreateShortcut "$DESKTOP\${APPNAME}.lnk" "$INSTDIR\${LAUNCHER}" "" "$INSTDIR\app.ico"
 SectionEnd
 
 Section "Open aop:// links with ${APPNAME}" SecScheme
@@ -432,7 +400,10 @@ Section "Open aop:// links with ${APPNAME}" SecScheme
   WriteRegStr SHCTX "Software\Classes\aop" "" "URL:Alterion Open Project"
   WriteRegStr SHCTX "Software\Classes\aop" "URL Protocol" ""
   WriteRegStr SHCTX "Software\Classes\aop\DefaultIcon" "" "$INSTDIR\app.ico,0"
-  WriteRegStr SHCTX "Software\Classes\aop\shell\open\command" "" '"$INSTDIR\${EXENAME}" "%1"'
+  ;
+  ; The launcher hands the link on to the editor unchanged, so it opens the
+  ; same way a shortcut does: splash, update check, then the plan.
+  WriteRegStr SHCTX "Software\Classes\aop\shell\open\command" "" '"$INSTDIR\${LAUNCHER}" "%1"'
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 SectionEnd
 
@@ -440,7 +411,8 @@ Section "Open .aprj files with ${APPNAME}" SecAssoc
   WriteRegStr SHCTX "Software\Classes\${EXTENSION}" "" "${PROGID}"
   WriteRegStr SHCTX "Software\Classes\${PROGID}" "" "Alterion Project"
   WriteRegStr SHCTX "Software\Classes\${PROGID}\DefaultIcon" "" "$INSTDIR\document.ico,0"
-  WriteRegStr SHCTX "Software\Classes\${PROGID}\shell\open\command" "" '"$INSTDIR\${EXENAME}" "%1"'
+  ; Through the launcher, which passes the path on to the editor unchanged.
+  WriteRegStr SHCTX "Software\Classes\${PROGID}\shell\open\command" "" '"$INSTDIR\${LAUNCHER}" "%1"'
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 SectionEnd
 
@@ -534,19 +506,31 @@ FunctionEnd
 ; The previous version goes back under its own name if the new one never
 ; landed. Anything else leaves an installation with no application in it.
 Function .onInstFailed
-  IfFileExists "$INSTDIR\${EXENAME}" done
-  IfFileExists "$INSTDIR\${EXENAME}.old" 0 done
+  IfFileExists "$INSTDIR\${EXENAME}" editor_done
+  IfFileExists "$INSTDIR\${EXENAME}.old" 0 editor_done
   Rename "$INSTDIR\${EXENAME}.old" "$INSTDIR\${EXENAME}"
-  done:
+  editor_done:
+  ; And the launcher, or the shortcuts would point at nothing.
+  IfFileExists "$INSTDIR\${LAUNCHER}" launcher_done
+  IfFileExists "$INSTDIR\${LAUNCHER}.old" 0 launcher_done
+  Rename "$INSTDIR\${LAUNCHER}.old" "$INSTDIR\${LAUNCHER}"
+  launcher_done:
+  ; And the bridge, or an assistant set up to use it would find nothing.
+  IfFileExists "$INSTDIR\${BRIDGE}" bridge_done
+  IfFileExists "$INSTDIR\${BRIDGE}.old" 0 bridge_done
+  Rename "$INSTDIR\${BRIDGE}.old" "$INSTDIR\${BRIDGE}"
+  bridge_done:
 FunctionEnd
 
 Function .onInstSuccess
   ; A silent install is an update the application asked for and then closed
   ; itself to let happen, so it puts the application back rather than leaving
   ; somebody looking at a window that went away. Silent means user scope, so
-  ; this process is not elevated and neither is what it starts.
+  ; this process is not elevated and neither is what it starts. The launcher,
+  ; because an update started from its splash closes the splash rather than
+  ; starting the editor, and coming back through it looks like any other start.
   ${If} ${Silent}
-    Exec '"$INSTDIR\${EXENAME}"'
+    Exec '"$INSTDIR\${LAUNCHER}"'
   ${EndIf}
 FunctionEnd
 
@@ -602,11 +586,16 @@ Section "Uninstall"
   Delete "$INSTDIR\${EXENAME}"
   ; A previous version an update left behind, if one is still here.
   Delete "$INSTDIR\${EXENAME}.old"
+  Delete "$INSTDIR\${LAUNCHER}"
+  Delete "$INSTDIR\${LAUNCHER}.old"
+  Delete "$INSTDIR\${BRIDGE}"
+  Delete "$INSTDIR\${BRIDGE}.old"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\app.ico"
   Delete "$INSTDIR\document.ico"
   Delete "$INSTDIR\uninstall.exe"
+  ; Left by an installer from before the window stopped being a webview.
   Delete "$INSTDIR\MicrosoftEdgeWebview2Setup.exe"
   Delete "$INSTDIR\*.dll"
   RMDir "$INSTDIR"
