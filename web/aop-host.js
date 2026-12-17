@@ -11,6 +11,8 @@
 //   aop.planStatus();                  // { name, dirty }
 //   aop.save();                        // Save, as the button does
 //   aop.selectedTasks();               // the selected tasks, as stored in the plan
+//   aop.templates();                   // [{ id, name, tasks }]
+//   aop.newFromTemplate(id);           // a new plan from one of them
 //
 // The extension hook: one ribbon tab of the page's own, between View and Help.
 //   aop.setRibbonTab({ label: "DuneSpan", groups: [
@@ -43,6 +45,8 @@ export async function boot(options = {}) {
     save: () => wasm.save(),
     onSave: (callback) => wasm.onSave(callback),
     selectedTasks: () => JSON.parse(wasm.selectedTasks()),
+    templates: () => JSON.parse(wasm.templates()),
+    newFromTemplate: (id) => wasm.newFromTemplate(id),
     setRibbonTab: (spec) => wasm.setRibbonTab(spec),
     onCommand: (callback) => wasm.onCommand(callback),
   };

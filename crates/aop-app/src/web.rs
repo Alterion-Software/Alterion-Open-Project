@@ -351,3 +351,19 @@ pub fn selected_tasks() -> Result<String, JsValue> {
         serde_json::to_string(&picked).unwrap_or_else(|_| "[]".into())
     })
 }
+
+/// The templates a plan can start from, as `[{ id, name, tasks }]`.
+#[wasm_bindgen(js_name = templates)]
+pub fn templates() -> String {
+    let list: Vec<serde_json::Value> = aop_core::templates::all()
+        .iter()
+        .map(|t| serde_json::json!({ "id": t.id, "name": t.name, "tasks": t.task_count() }))
+        .collect();
+    serde_json::Value::Array(list).to_string()
+}
+
+/// Start a new plan from a template, as File > New does.
+#[wasm_bindgen(js_name = newFromTemplate)]
+pub fn new_from_template(id: String) -> Result<(), JsValue> {
+    with_state(move |s| s.new_from_template(&id))
+}
