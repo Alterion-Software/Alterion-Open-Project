@@ -2,6 +2,31 @@
 
 Notable changes, newest first. Dates are the day a version was tagged.
 
+## 1.0.9-beta
+
+**Built on the shared Alterion shell.** The window, ribbon, backstage, controls
+and theme now come from alterion-open-app-shell, a separate repository the
+Alterion desktop apps build against. Long text in
+warnings, history entries, checkboxes and dialog titles wraps inside its box
+instead of running out of it.
+
+**More of Microsoft Project.** Panes and saved workspaces; filters, groups and
+find and replace; task, resource and project dialogs; reports; cost, PERT and
+risk; recurring tasks; baselines; outline codes and formulas. `.mpp` files can
+be written as well as read, with calendars, resources and assignments.
+
+**The scheduling engine runs in a browser.** `aop-core-wasm` builds the same
+engine for the web: the DuneSpan Projects page schedules, draws and prints a
+plan with it, and the PDF it prints is the one the desktop prints.
+
+**Releases for Linux, Windows and macOS from one tag.** Each release carries the
+Linux tarball, `.deb`, `.rpm` and AppImage (and a build of each for older
+distributions), the Windows installer and a universal macOS disk image, with
+signed checksums.
+
+**Security.** calamine 0.38 and rust_xlsxwriter 0.102, off zip 8.6
+(RUSTSEC-2026-0545 to 0548).
+
 ## 1.0.8-beta
 
 **Ko-fi, beside Buy Me a Coffee.** Either one, or neither: the page still says

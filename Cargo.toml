@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/aop-core", "crates/aop-app", "crates/aop-collaborate", "crates/aop-launcher", "crates/aop-core-wasm"]
 
 [workspace.package]
-version = "1.0.8-beta"
+version = "1.0.9-beta"
 edition = "2024"
 license = "Apache-2.0"
 

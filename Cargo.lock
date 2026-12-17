@@ -519,7 +519,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "aop-app"
-version = "1.0.8-beta"
+version = "1.0.9-beta"
 dependencies = [
  "alterion-open-app-shell",
  "aop-core",
@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "aop-collaborate"
-version = "1.0.8-beta"
+version = "1.0.9-beta"
 dependencies = [
  "actix-cors",
  "actix-web",
@@ -561,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "aop-core"
-version = "1.0.8-beta"
+version = "1.0.9-beta"
 dependencies = [
  "alterion-mpp-parser",
  "calamine",
@@ -577,7 +577,7 @@ dependencies = [
 
 [[package]]
 name = "aop-core-wasm"
-version = "1.0.8-beta"
+version = "1.0.9-beta"
 dependencies = [
  "aop-core",
  "chrono",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "aop-launcher"
-version = "1.0.8-beta"
+version = "1.0.9-beta"
 dependencies = [
  "alterion-open-app-shell",
  "gpui",
