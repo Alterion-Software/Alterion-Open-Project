@@ -244,10 +244,11 @@ jobs:
       - name: Install the cross toolchain
         # mingw-w64 for the compiler and the objdump the script uses to work
         # out which runtime DLLs have to travel with the exe; nsis to wrap it;
-        # imagemagick to turn the scalable icon into an .ico.
+        # imagemagick to turn the scalable icon into an .ico. librsvg2-bin
+        # gives imagemagick the rsvg-convert it reads SVGs through.
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mingw-w64 nsis imagemagick
+          sudo apt-get install -y --no-install-recommends mingw-w64 nsis imagemagick librsvg2-bin
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-gnu
