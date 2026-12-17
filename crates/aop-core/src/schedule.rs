@@ -1792,8 +1792,8 @@ mod tests {
 
         let mut second_half = crate::WorkCalendar::standard();
         second_half.name = "Thursday and Friday".into();
-        for index in 0..3 {
-            second_half.week[index] = crate::DayShifts::nonworking();
+        for day in second_half.week.iter_mut().take(3) {
+            *day = crate::DayShifts::nonworking();
         }
         project.calendars.push(second_half);
 

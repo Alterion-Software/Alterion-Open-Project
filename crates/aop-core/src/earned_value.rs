@@ -1327,8 +1327,8 @@ mod tests {
             (0, "Two", 2 * MINUTES_PER_DAY, 0),
         ]);
         let ana = project.add_resource("Ana");
-        for index in 0..2 {
-            project.tasks[index].assignments = vec![Assignment {
+        for task in project.tasks.iter_mut().take(2) {
+            task.assignments = vec![Assignment {
                 resource: ana,
                 units: 0.5,
                 ..Default::default()

@@ -2296,8 +2296,8 @@ mod tests {
         let mut here = sample();
         let mut nights = WorkCalendar::standard();
         nights.name = "Night Shift".into();
-        for slot in 0..5 {
-            nights.week[slot] = DayShifts::night();
+        for day in nights.week.iter_mut().take(5) {
+            *day = DayShifts::night();
         }
         // A four day week, so the Friday is the one that has to come back.
         nights.week[4] = DayShifts::nonworking();

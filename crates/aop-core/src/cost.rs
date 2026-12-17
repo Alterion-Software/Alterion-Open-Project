@@ -897,10 +897,10 @@ mod tests {
         assert_eq!(months.entries.len(), 2, "January and February");
 
         // With flat rates the scheduler's figures are the same figures.
-        for index in 1..3 {
-            assert!(close(project.tasks[index].scheduled.cost, sheet.task_cost(index)));
+        for (index, task) in project.tasks.iter().enumerate().take(3).skip(1) {
+            assert!(close(task.scheduled.cost, sheet.task_cost(index)));
             assert!(close(
-                project.tasks[index].scheduled.work_minutes as f64,
+                task.scheduled.work_minutes as f64,
                 sheet.task_work_minutes(index)
             ));
         }

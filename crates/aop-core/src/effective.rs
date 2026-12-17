@@ -381,8 +381,8 @@ mod tests {
 
         let mut second_half = WorkCalendar::standard();
         second_half.name = "Thursday and Friday".into();
-        for day in 0..3 {
-            second_half.week[day] = DayShifts::nonworking();
+        for day in second_half.week.iter_mut().take(3) {
+            *day = DayShifts::nonworking();
         }
         project.calendars.push(second_half);
 

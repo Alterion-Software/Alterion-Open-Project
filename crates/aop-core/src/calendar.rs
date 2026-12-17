@@ -856,8 +856,8 @@ mod tests {
         first_half.week[3] = DayShifts::nonworking();
         first_half.week[4] = DayShifts::nonworking();
         let mut second_half = WorkCalendar::standard();
-        for day in 0..3 {
-            second_half.week[day] = DayShifts::nonworking();
+        for day in second_half.week.iter_mut().take(3) {
+            *day = DayShifts::nonworking();
         }
 
         assert!(first_half.has_working_time());
