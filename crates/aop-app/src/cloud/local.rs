@@ -86,6 +86,15 @@ pub fn write_in_background(path: PathBuf, plan: Project, busy: Arc<AtomicBool>) 
     if busy.swap(true, Ordering::SeqCst) {
         return;
     }
+    // The browser has no thread to give it, and its disk is memory, so there
+    // the copy is written where it stands.
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = persist::save(&path, &plan);
+        busy.store(false, Ordering::SeqCst);
+        return;
+    }
+    #[cfg_attr(target_family = "wasm", allow(unreachable_code))]
     let done = Arc::clone(&busy);
     let started = std::thread::Builder::new()
         .name("aop-local-copy".into())

@@ -2,7 +2,7 @@
 //
 //   import { boot } from "./aop-host.js";
 //   const aop = await boot({
-//     backend: "auto",            // "auto" | "webgpu" | "webgl"
+//     backend: "webgl",           // "webgl" (default) | "webgpu" | "auto"
 //     planUrl: "/plans/a.aprj",   // optional: a plan to open once ready
 //     onSave: ({ name, path, bytes }) => { ... },  // every file saved or exported
 //   });
@@ -29,7 +29,9 @@ export async function boot(options = {}) {
   await init(options.wasmUrl);
   const ready = new Promise((resolve) => wasm.onReady(resolve));
   if (options.onSave) wasm.onSave(options.onSave);
-  wasm.start({ backend: options.backend || "auto" });
+  // WebGL2 by default: WebGPU lost its device in headless testing, so it is
+  // opt in ("webgpu" or "auto") until it is checked on real hardware.
+  wasm.start({ backend: options.backend || "webgl" });
   await ready;
   console.log(`[aop-host] ready in ${Math.round(performance.now() - started)} ms`);
 
