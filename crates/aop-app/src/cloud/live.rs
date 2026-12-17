@@ -23,19 +23,28 @@
 //! request that opens the socket.
 
 use std::cell::{Cell as MutCell, RefCell};
-use std::io::ErrorKind;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::Arc;
+use std::time::Duration;
+
+#[cfg(not(target_family = "wasm"))]
+use std::io::ErrorKind;
+#[cfg(not(target_family = "wasm"))]
+use std::net::{TcpStream, ToSocketAddrs};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::mpsc::TryRecvError;
+#[cfg(not(target_family = "wasm"))]
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
 use aop_core::history::Change;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+#[cfg(not(target_family = "wasm"))]
 use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Message, Utf8Bytes};
+#[cfg(not(target_family = "wasm"))]
+use tungstenite::Message;
+use web_time::Instant;
 
 use crate::cloud::collab::{self, CollabError};
 
@@ -46,6 +55,7 @@ use crate::cloud::collab::{self, CollabError};
 /// interface has queued, so a pointer position sitting behind a four hundred
 /// millisecond read arrives too late to follow. Twenty wake ups a second on a
 /// socket nobody is using is a cheaper thing to pay for.
+#[cfg(not(target_family = "wasm"))]
 const POLL: Duration = Duration::from_millis(50);
 
 /// How long the connection and the two handshakes on top of it may take.
@@ -54,6 +64,7 @@ const POLL: Duration = Duration::from_millis(50);
 /// that failed rather than one that is retried, and short enough that a
 /// server which accepts nothing does not hold the worker thread for as long
 /// as the operating system's own patience.
+#[cfg(not(target_family = "wasm"))]
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(20);
 
 /// The shortest gap between two presence messages.
@@ -226,7 +237,12 @@ pub struct Live {
     /// say so without one. Without this, an open socket with nobody doing
     /// anything redraws the window on every tick forever.
     waiting: Arc<AtomicBool>,
+    #[cfg(not(target_family = "wasm"))]
     worker: Option<JoinHandle<()>>,
+    /// The browser's socket. Its callbacks do what the worker thread does on
+    /// the desktop, on the page's one thread.
+    #[cfg(target_family = "wasm")]
+    socket: web::Pipe,
     /// What the others were last told about this planner, and when.
     ///
     /// Kept here rather than on the plan's state, and behind a cell rather
@@ -284,6 +300,26 @@ impl Live {
             fields.insert("picture".into(), json!(picture));
         }
         let hello = hello.to_string();
+
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = flag;
+            let socket = web::Pipe::open(&url, hello, to_ui, from_ui, queued).map_err(|why| {
+                CollabError::NotReached { server: server.to_string(), why }
+            })?;
+            return Ok(Live {
+                incoming,
+                outgoing: to_socket,
+                stop,
+                waiting,
+                socket,
+                told: RefCell::new(Presence::default()),
+                told_at: MutCell::new(None),
+                finished: false,
+            });
+        }
+
+        #[cfg(not(target_family = "wasm"))]
         let worker = std::thread::Builder::new()
             .name("aop-live".into())
             .spawn(move || {
@@ -299,6 +335,7 @@ impl Live {
                 why: format!("a connection could not be started: {error}"),
             })?;
 
+        #[cfg(not(target_family = "wasm"))]
         Ok(Live {
             incoming,
             outgoing: to_socket,
@@ -399,6 +436,8 @@ impl Live {
 
         let text = message.to_string();
         if self.outgoing.send(Outgoing::Say(text)).is_ok() {
+            #[cfg(target_family = "wasm")]
+            self.socket.flush();
             // A pointer that is the only thing moving goes out eight times a
             // second, so it is counted rather than written down. Anything else
             // is rare and is worth a line of its own.
@@ -431,6 +470,8 @@ impl Live {
         if self.outgoing.send(Outgoing::Say(message.to_string())).is_err() {
             crate::applog::applog!("live out: the work was not queued, the socket worker has gone");
         }
+        #[cfg(target_family = "wasm")]
+        self.socket.flush();
     }
 }
 
@@ -441,7 +482,10 @@ impl Drop for Live {
         // Not joined. The worker wakes within one poll interval and closes the
         // socket itself; waiting for it here would put a network timeout in
         // front of whoever closed the plan.
+        #[cfg(not(target_family = "wasm"))]
         self.worker.take();
+        #[cfg(target_family = "wasm")]
+        self.socket.flush();
     }
 }
 
@@ -459,6 +503,7 @@ fn socket_url(base: &str, project: &str, token: &str) -> String {
     format!("{base}/api/projects/{project}/live?access_token={token}")
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// The worker's whole life: connect, greet, then relay in both directions.
 ///
 /// Returns what to say about the ending, which is the only thing that comes
@@ -527,7 +572,7 @@ fn pump(
         }
         match socket.read() {
             Ok(Message::Text(text)) => {
-                if let Some(message) = read_message(&text)
+                if let Some(message) = read_message(text.as_str())
                     && {
                         // Flagged before the send, so the interface never
                         // finds an empty queue while something is in it.
@@ -558,6 +603,7 @@ fn pump(
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Connect, and keep hold of the one thing the read timeout has to go on.
 ///
 /// The read timeout is not a nicety. The worker alternates between draining
@@ -608,6 +654,7 @@ fn open(url: &str) -> Result<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>, 
     Ok(socket)
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Which machine and port a websocket address names.
 ///
 /// The default port comes from the scheme, since an address is usually
@@ -624,6 +671,7 @@ fn server_of(uri: &tungstenite::http::Uri) -> Result<(String, u16), String> {
     Ok((host.to_string(), port))
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// The socket the websocket is built on, and a second descriptor for it.
 ///
 /// Two descriptors for one socket, and that is the whole point. Tungstenite
@@ -648,6 +696,7 @@ fn connected(address: &std::net::SocketAddr) -> Result<(TcpStream, TcpStream), S
     Ok((stream, handle))
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// A socket failure in words, with nothing in them that came off the wire.
 ///
 /// The address carries the access token, so anything that might quote it is
@@ -767,8 +816,8 @@ fn vetted(mut peer: Peer) -> Peer {
 /// Anything unrecognised is dropped rather than reported. A newer server
 /// sending a message this build has never heard of is not a fault, and tearing
 /// down a working socket over it would be.
-fn read_message(text: &Utf8Bytes) -> Option<Incoming> {
-    match serde_json::from_str::<ServerMessage>(text.as_str()).ok()? {
+fn read_message(text: &str) -> Option<Incoming> {
+    match serde_json::from_str::<ServerMessage>(text).ok()? {
         ServerMessage::Welcome { head, peers, connection } => Some(Incoming::Welcome {
             head,
             peers: peers.into_iter().map(vetted).collect(),
@@ -799,12 +848,145 @@ fn read_message(text: &Utf8Bytes) -> Option<Incoming> {
     }
 }
 
+/// The browser's side of the connection: a `WebSocket` whose callbacks fill
+/// the same queue the desktop's worker thread fills.
+#[cfg(target_family = "wasm")]
+mod web {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{Receiver, Sender};
+
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+    use web_sys::{CloseEvent, Event, MessageEvent, WebSocket};
+
+    use super::{Incoming, Outgoing, read_message};
+
+    /// The socket, what is waiting to be written, and the callbacks that
+    /// have to live as long as it does.
+    pub(super) struct Pipe {
+        socket: WebSocket,
+        from_ui: Rc<Receiver<Outgoing>>,
+        _callbacks: Vec<Closure<dyn FnMut(Event)>>,
+    }
+
+    /// Write everything queued, if the socket is up. Returns false once the
+    /// interface has asked for the socket to close.
+    fn drain(socket: &WebSocket, from_ui: &Receiver<Outgoing>) -> bool {
+        if socket.ready_state() != WebSocket::OPEN {
+            return true;
+        }
+        while let Ok(outgoing) = from_ui.try_recv() {
+            match outgoing {
+                Outgoing::Say(text) => {
+                    if socket.send_with_str(&text).is_err() {
+                        crate::applog::applog!("socket: the frame could not be written");
+                    }
+                }
+                Outgoing::Close => {
+                    let _ = socket.close();
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    impl Pipe {
+        pub(super) fn open(
+            url: &str,
+            hello: String,
+            to_ui: Sender<Incoming>,
+            from_ui: Receiver<Outgoing>,
+            queued: Arc<AtomicBool>,
+        ) -> Result<Pipe, String> {
+            let socket = WebSocket::new(url)
+                .map_err(|_| "the server address is not a valid one".to_string())?;
+            let from_ui = Rc::new(from_ui);
+            // One last word, whichever of error and close comes first.
+            let ended = Rc::new(Cell::new(false));
+            let to_ui = Rc::new(RefCell::new(to_ui));
+
+            let end = {
+                let to_ui = Rc::clone(&to_ui);
+                let queued = Arc::clone(&queued);
+                let ended = Rc::clone(&ended);
+                move |why: String| {
+                    if !ended.replace(true) {
+                        queued.store(true, Ordering::Relaxed);
+                        let _ = to_ui.borrow().send(Incoming::Closed(why));
+                    }
+                }
+            };
+
+            let on_open = {
+                let socket = socket.clone();
+                let from_ui = Rc::clone(&from_ui);
+                Closure::<dyn FnMut(Event)>::new(move |_: Event| {
+                    crate::applog::applog!("socket: the connection is up");
+                    let _ = socket.send_with_str(&hello);
+                    drain(&socket, &from_ui);
+                })
+            };
+            let on_message = {
+                let to_ui = Rc::clone(&to_ui);
+                let queued = Arc::clone(&queued);
+                Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+                    let Some(event) = event.dyn_ref::<MessageEvent>() else { return };
+                    let Some(text) = event.data().as_string() else { return };
+                    if let Some(message) = read_message(&text) {
+                        queued.store(true, Ordering::Relaxed);
+                        let _ = to_ui.borrow().send(message);
+                    }
+                })
+            };
+            let on_close = {
+                let end = end.clone();
+                Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+                    let clean = event.dyn_ref::<CloseEvent>().is_some_and(|close| close.was_clean());
+                    end(if clean {
+                        "Live editing stopped: the server closed the connection.".into()
+                    } else {
+                        "Live editing stopped: the connection was lost.".into()
+                    });
+                })
+            };
+            let on_error = Closure::<dyn FnMut(Event)>::new(move |_: Event| {
+                end("Live editing could not start: the browser could not open the connection.".into());
+            });
+            socket.set_onopen(Some(on_open.as_ref().unchecked_ref()));
+            socket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+            socket.set_onclose(Some(on_close.as_ref().unchecked_ref()));
+            socket.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+
+            Ok(Pipe { socket, from_ui, _callbacks: vec![on_open, on_message, on_close, on_error] })
+        }
+
+        /// Write whatever the interface has queued.
+        pub(super) fn flush(&self) {
+            drain(&self.socket, &self.from_ui);
+        }
+    }
+
+    impl Drop for Pipe {
+        fn drop(&mut self) {
+            self.socket.set_onopen(None);
+            self.socket.set_onmessage(None);
+            self.socket.set_onclose(None);
+            self.socket.set_onerror(None);
+            let _ = self.socket.close();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn parse(text: &str) -> Option<Incoming> {
-        read_message(&Utf8Bytes::from(text))
+        read_message(text)
     }
 
     #[test]

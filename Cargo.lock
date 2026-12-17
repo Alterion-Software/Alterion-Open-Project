@@ -405,8 +405,19 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 name = "alterion-fonts"
 version = "0.1.0"
 dependencies = [
+ "alterion-fs",
+ "alterion-web-ureq",
  "skrifa 0.42.1",
- "ureq",
+]
+
+[[package]]
+name = "alterion-fs"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-time",
 ]
 
 [[package]]
@@ -416,6 +427,7 @@ dependencies = [
  "getrandom 0.3.4",
  "serde",
  "serde_json",
+ "web-time",
 ]
 
 [[package]]
@@ -432,18 +444,35 @@ name = "alterion-open-app-shell"
 version = "0.1.0"
 dependencies = [
  "alterion-fonts",
+ "alterion-fs",
  "alterion-mcp-base",
+ "alterion-web-ureq",
  "chrono",
  "flate2",
+ "getrandom 0.3.4",
  "gpui",
  "gpui_platform",
+ "js-sys",
  "log",
  "parley",
  "serde",
  "serde_json",
  "sha2 0.11.0",
  "unicode-segmentation",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
+name = "alterion-web-ureq"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
  "ureq",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -521,17 +550,24 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 name = "aop-app"
 version = "1.0.9-beta"
 dependencies = [
+ "alterion-fs",
  "alterion-open-app-shell",
+ "alterion-web-ureq",
  "aop-core",
  "chrono",
  "gpui",
  "gpui_platform",
+ "gpui_platform_web",
+ "js-sys",
  "log",
  "serde",
  "serde_json",
  "sha2 0.11.0",
  "tungstenite",
- "ureq",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
 ]
 
 [[package]]
@@ -563,6 +599,7 @@ dependencies = [
 name = "aop-core"
 version = "1.0.9-beta"
 dependencies = [
+ "alterion-fs",
  "alterion-mpp-parser",
  "calamine",
  "chrono",
@@ -573,6 +610,7 @@ dependencies = [
  "rust_xlsxwriter",
  "serde",
  "serde_json",
+ "web-time",
 ]
 
 [[package]]
@@ -3108,7 +3146,6 @@ dependencies = [
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm_thread",
  "web-sys",
  "web-time",
 ]
@@ -3208,7 +3245,6 @@ dependencies = [
  "futures",
  "parking_lot",
  "rand 0.9.5",
- "wasm_thread",
  "web-time",
 ]
 
@@ -8211,18 +8247,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ef64dbcc55df09c7e5a46182d181c2cfa3e925f3da937ea764728b4bbb9dcbf"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "wasm_thread"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7516db7f32decdadb1c3b8deb1b7d78b9df7606c5cc2f6241737c2ab3a0258e"
-dependencies = [
- "futures",
- "js-sys",
- "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]

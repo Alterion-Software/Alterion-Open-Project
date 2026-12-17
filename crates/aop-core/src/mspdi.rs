@@ -68,7 +68,7 @@ const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 /// contents rather than its name: a compound document is a binary `.mpp`,
 /// anything else is treated as MSPDI XML.
 pub fn open(path: &std::path::Path) -> Result<Project, ImportError> {
-    let bytes = std::fs::read(path)?;
+    let bytes = alterion_fs::read(path)?;
     if bytes.len() >= 8 && bytes[..8] == OLE_MAGIC {
         return crate::mpp::open(path);
     }
@@ -2674,18 +2674,18 @@ mod tests {
     #[test]
     fn a_compound_document_is_handed_to_the_binary_reader() {
         let dir = std::env::temp_dir().join("aop-mspdi-test");
-        std::fs::create_dir_all(&dir).unwrap();
+        alterion_fs::create_dir_all(&dir).unwrap();
         let path = dir.join("plan.mpp");
         // Only the magic, so the binary reader will reject it, but it proves
         // the routing: this must not be treated as XML.
-        std::fs::write(&path, OLE_MAGIC).unwrap();
+        alterion_fs::write(&path, OLE_MAGIC).unwrap();
 
         let error = open(&path).unwrap_err();
         assert!(
             matches!(error, ImportError::Mpp(_)),
             "a compound document must go to the mpp reader, got {error:?}"
         );
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -2934,18 +2934,18 @@ mod tests {
     #[test]
     fn open_reads_mpx_and_delimited_text_as_well_as_xml() {
         let dir = std::env::temp_dir().join(format!("aop-mspdi-open-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        alterion_fs::create_dir_all(&dir).unwrap();
 
         let mpx = dir.join("plan.mpx");
-        std::fs::write(&mpx, "MPX,Microsoft Project for Windows,4.0,ANSI\r\n61,Name,Duration\r\n70,Design,3d\r\n").unwrap();
+        alterion_fs::write(&mpx, "MPX,Microsoft Project for Windows,4.0,ANSI\r\n61,Name,Duration\r\n70,Design,3d\r\n").unwrap();
         let project = open(&mpx).expect("an MPX file opens");
         assert!(project.tasks.iter().any(|t| t.name == "Design"));
 
         let csv = dir.join("plan.csv");
-        std::fs::write(&csv, "Name,Duration\nBuild,2 days\n").unwrap();
+        alterion_fs::write(&csv, "Name,Duration\nBuild,2 days\n").unwrap();
         let project = open(&csv).expect("a CSV file opens");
         assert!(project.tasks.iter().any(|t| t.name == "Build"));
 
-        std::fs::remove_dir_all(&dir).ok();
+        alterion_fs::remove_dir_all(&dir).ok();
     }
 }

@@ -44,7 +44,7 @@ impl Other {
         let path = global_path();
         let plan = path
             .as_ref()
-            .filter(|p| p.exists())
+            .filter(|p| alterion_fs::path_exists(&p))
             .and_then(|p| aop_core::persist::open(p).ok())
             .unwrap_or_else(|| {
                 let mut blank = Project::default();

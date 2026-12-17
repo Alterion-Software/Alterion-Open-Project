@@ -91,7 +91,7 @@ pub fn write_in_background(path: PathBuf, plan: Project, busy: Arc<AtomicBool>) 
         .name("aop-local-copy".into())
         .spawn(move || {
             if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+                let _ = alterion_fs::create_dir_all(parent);
             }
             // Quiet on failure, like the settings and the recovery snapshot
             // beside it. This runs behind the planner's back, and the next
@@ -113,7 +113,7 @@ pub fn write_in_background(path: PathBuf, plan: Project, busy: Arc<AtomicBool>) 
 /// with no idea where it had got to; a link with no plan file is a line
 /// pointing at nothing that a later copy could inherit.
 pub fn discard(path: &Path) {
-    let _ = std::fs::remove_file(path);
+    let _ = alterion_fs::remove_file(path);
     crate::cloud::link::forget(path);
 }
 

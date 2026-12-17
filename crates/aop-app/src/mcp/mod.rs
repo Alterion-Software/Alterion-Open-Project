@@ -40,6 +40,7 @@ static ENDPOINT: OnceLock<Endpoint> = OnceLock::new();
 ///
 /// Quiet on failure, like the handoff: without an endpoint the application
 /// works exactly as it did, and an assistant is told it is not running.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub fn start(settings: &crate::settings::Settings) {
     let Some(dir) = crate::settings::config_root() else {
         return;

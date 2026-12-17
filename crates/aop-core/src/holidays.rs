@@ -249,7 +249,7 @@ fn last_day_of(year: i32, month: u32) -> Option<NaiveDate> {
 // ---------------------------------------------------------------- reading
 
 pub fn read(path: &std::path::Path) -> Result<Found, IcsError> {
-    let bytes = std::fs::read(path)?;
+    let bytes = alterion_fs::read(path)?;
     // These files are UTF-8 by the specification and are not always. A
     // holiday whose name has one bad byte in it is still a holiday.
     let text = String::from_utf8_lossy(&bytes);

@@ -137,7 +137,7 @@ pub struct Workspace {
     come_forward: bool,
     /// The save whose card has its timers running, so each save sets its
     /// own once and not on every frame.
-    toast_timed: Option<std::time::Instant>,
+    toast_timed: Option<web_time::Instant>,
     /// Takes the keyboard back when whatever had it has gone.
     focus_home: alterion_shell::keymap::FocusHome,
     /// The AI assistant's side of the timer: the consent question and the
@@ -264,7 +264,7 @@ impl Workspace {
         let state = self.state().clone();
         state.edit(cx, |s| {
             s.account_page_opened = false;
-            s.account_checked_at = Some(std::time::Instant::now());
+            s.account_checked_at = Some(web_time::Instant::now());
         });
         crate::collaborate::refresh_account(&state, cx);
     }
@@ -391,7 +391,9 @@ impl Workspace {
 
         // Look for a newer release once, quietly, and only if that has been
         // asked for. After a moment, so a slow name resolution is not the
-        // first thing a start up does.
+        // first thing a start up does. Not in the browser, where the page
+        // that served the program is its update.
+        #[cfg(not(target_family = "wasm"))]
         cx.spawn(async move |this, cx| {
             crate::updates::sweep_previous();
             cx.background_executor()

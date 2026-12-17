@@ -253,7 +253,7 @@ impl Sources {
         files.sort_by_key(|p| !p.ends_with("ribbon.rs"));
         let mut bodies = BTreeMap::new();
         for file in files {
-            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            let Ok(text) = alterion_fs::read_to_string(&file) else { continue };
             for (name, body) in functions(&text) {
                 bodies.entry(name).or_insert(body);
             }
@@ -267,7 +267,7 @@ impl Sources {
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = alterion_fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -687,7 +687,7 @@ fn handler(text: &str) -> Value {
 fn shell_icons_source() -> Option<String> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../alterion-open-app-shell/crates/alterion-open-app-shell/src/icons.rs");
-    std::fs::read_to_string(path).ok()
+    alterion_fs::read_to_string(path).ok()
 }
 
 /// The colour each glyph takes, from the shell's `tint_for`, as CSS.
@@ -730,7 +730,7 @@ fn glyph(name: &str) -> String {
 }
 
 fn default_qat() -> Vec<String> {
-    let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/state.rs")).unwrap_or_default();
+    let source = alterion_fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/state.rs")).unwrap_or_default();
     let Some(at) = source.find("const DEFAULT_QAT") else { return Vec::new() };
     let rest = &source[at..];
     let Some(open) = rest.find("= [").map(|o| o + 2) else { return Vec::new() };
@@ -891,12 +891,12 @@ mod tests {
         for path in copies() {
             if write {
                 if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir).unwrap();
+                    alterion_fs::create_dir_all(dir).unwrap();
                 }
-                std::fs::write(&path, &text).unwrap();
+                alterion_fs::write(&path, &text).unwrap();
                 continue;
             }
-            let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
+            let on_disk = alterion_fs::read_to_string(&path).unwrap_or_default();
             assert!(
                 on_disk == text,
                 "{} is out of date with ribbon.rs, keymap.rs or the icons; \

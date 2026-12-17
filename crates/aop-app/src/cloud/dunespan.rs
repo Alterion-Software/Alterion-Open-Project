@@ -351,10 +351,10 @@ fn write_blob(path: std::path::PathBuf, blob: &[u8]) -> Result<(), String> {
 #[cfg(not(unix))]
 fn write_blob(path: std::path::PathBuf, blob: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
+        alterion_fs::create_dir_all(parent)
             .map_err(|error| format!("{} ({error})", parent.display()))?;
     }
-    std::fs::write(&path, blob).map_err(|error| format!("{} ({error})", path.display()))
+    alterion_fs::write(&path, blob).map_err(|error| format!("{} ({error})", path.display()))
 }
 
 /// Keep a connection for next time, sealed to this machine.
@@ -373,7 +373,7 @@ pub fn save(connection: &Connection) -> Result<(), String> {
 /// not connected, so none of them is worth a dialog. Reads a file and works
 /// out a key, and sends nothing anywhere.
 pub fn load() -> Option<Connection> {
-    let sealed = std::fs::read(path()?).ok()?;
+    let sealed = alterion_fs::read(path()?).ok()?;
     let material = key_material().ok()?;
     let plain = crate::cloud::tokens::unseal(&material, &sealed)?;
     decode(&plain)
@@ -385,7 +385,7 @@ pub fn load() -> Option<Connection> {
 /// is said where Disconnect is offered.
 pub fn forget() {
     if let Some(path) = path() {
-        let _ = std::fs::remove_file(path);
+        let _ = alterion_fs::remove_file(path);
     }
 }
 

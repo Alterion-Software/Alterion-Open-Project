@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alterion Open Project</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1e1f22; }
+</style>
+</head>
+<body>
+<script type="module">
+  import { boot } from "./aop-host.js";
+  // A plan to open can be named in the address: index.html?plan=URL, and the
+  // renderer chosen with ?backend=webgl or ?backend=webgpu.
+  const query = new URLSearchParams(location.search);
+  boot({ planUrl: query.get("plan"), backend: query.get("backend") || "auto" });
+</script>
+</body>
+</html>

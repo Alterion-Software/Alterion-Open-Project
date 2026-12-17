@@ -48,7 +48,7 @@ pub fn read(plan: Option<&Path>) -> Versions {
     let Some(path) = plan.and_then(file_for) else {
         return Versions::new();
     };
-    std::fs::read_to_string(path)
+    alterion_fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
@@ -64,12 +64,12 @@ pub fn write(plan: Option<&Path>, versions: &Versions) {
         return;
     };
     if let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_err()
+        && alterion_fs::create_dir_all(parent).is_err()
     {
         return;
     }
     if let Ok(text) = serde_json::to_string(versions) {
-        let _ = std::fs::write(path, text);
+        let _ = alterion_fs::write(path, text);
     }
 }
 

@@ -90,7 +90,7 @@ fn render(links: &[(PathBuf, Link)]) -> String {
 
 fn all() -> Vec<(PathBuf, Link)> {
     path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|path| alterion_fs::read_to_string(path).ok())
         .map(|text| parse(&text))
         .unwrap_or_default()
 }
@@ -126,11 +126,11 @@ pub fn forget(plan: &Path) {
 fn write(links: &[(PathBuf, Link)]) {
     let Some(path) = path() else { return };
     if let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_err()
+        && alterion_fs::create_dir_all(parent).is_err()
     {
         return;
     }
-    let _ = std::fs::write(path, render(links));
+    let _ = alterion_fs::write(path, render(links));
 }
 
 #[cfg(test)]

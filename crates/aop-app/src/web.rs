@@ -1,0 +1,353 @@
+//! The browser build's start.
+//!
+//! The desktop's `main` claims the handoff socket, waits for the launcher's
+//! splash and starts the assistant's endpoint. A page has none of those: it is
+//! one tab, opened by whoever loaded it, with a canvas for its one window. So
+//! this starts the same application on gpui's browser platform and opens the
+//! same main window, and the rest of the program does not know the difference.
+
+use std::rc::Rc;
+
+use alterion_shell::{applog, fonts, icons, theme};
+use gpui::App;
+use gpui_platform_web::{WebBackendPreference, WebPlatform};
+use wasm_bindgen::prelude::*;
+
+/// What the page can ask for when it starts the application.
+#[derive(Default)]
+struct Options {
+    backend: WebBackendPreference,
+}
+
+impl Options {
+    fn read(value: &JsValue) -> Options {
+        let mut options = Options::default();
+        let get = |key: &str| js_sys::Reflect::get(value, &JsValue::from_str(key)).ok();
+        if let Some(backend) = get("backend").and_then(|v| v.as_string()) {
+            options.backend = match backend.as_str() {
+                "webgl" | "webgl2" => WebBackendPreference::WebGl,
+                "webgpu" => WebBackendPreference::WebGpu,
+                _ => WebBackendPreference::Auto,
+            };
+        }
+        options
+    }
+}
+
+/// Start the application in this page. Called once, by the host script.
+#[wasm_bindgen(js_name = start)]
+pub fn start(options: JsValue) {
+    gpui_platform::web_init();
+    alterion_shell::identity::init(&crate::identity::IDENTITY);
+    applog::start();
+    let options = Options::read(&options);
+    // The page's disk is read back first, so settings, recent files and
+    // recovery snapshots are there before anything asks for them.
+    wasm_bindgen_futures::spawn_local(async move {
+        alterion_fs::mount().await;
+        run(options);
+    });
+}
+
+fn run(options: Options) {
+    // Single threaded: worker threads in a browser need SharedArrayBuffer,
+    // which needs the page served with COOP and COEP headers, and a nightly
+    // compiler for the atomics. Nothing here needs them.
+    let platform = Rc::new(WebPlatform::new_with_backend(false, options.backend));
+    gpui::Application::with_platform(platform)
+        .with_assets(icons::Assets)
+        .run(|cx: &mut App| {
+            fonts::register(cx);
+            cx.set_global(theme::Theme::new(theme::Palette::Dark));
+            crate::open_main_window(cx);
+            cx.activate(true);
+        });
+}
+
+// ---------------------------------------------------------------- the host API
+//
+// What a page embedding this build can do with it, from JavaScript. The
+// wrapper in `web/aop-host.js` turns these into the documented API.
+
+thread_local! {
+    static HOST: std::cell::RefCell<Host> = std::cell::RefCell::new(Host::default());
+}
+
+/// The application, as the page reaches it.
+#[derive(Default)]
+struct Host {
+    app: Option<gpui::AsyncApp>,
+    state: Option<gpui::WeakEntity<crate::state::AppState>>,
+    on_save: Option<js_sys::Function>,
+    on_ready: Option<js_sys::Function>,
+}
+
+/// Remember the plan's state once the window has made it, and tell the page
+/// the application is ready.
+pub fn adopt(state: &gpui::Entity<crate::state::AppState>, cx: &mut App) {
+    let ready = HOST.with(|host| {
+        let mut host = host.borrow_mut();
+        host.app = Some(cx.to_async());
+        host.state = Some(state.downgrade());
+        host.on_ready.clone()
+    });
+    if let Some(ready) = ready {
+        // After this frame, so the window is there to be talked to.
+        cx.defer(move |_| {
+            let _ = ready.call0(&JsValue::NULL);
+        });
+    }
+}
+
+/// Run `f` on the plan's state, if the application is up.
+fn with_state<R>(f: impl FnOnce(&mut crate::state::AppState) -> R) -> Result<R, JsValue> {
+    use crate::state::Edit;
+    let (app, state) = HOST.with(|host| {
+        let host = host.borrow();
+        (host.app.clone(), host.state.clone())
+    });
+    let (Some(app), Some(state)) = (app, state) else {
+        return Err(JsValue::from_str("the application has not started"));
+    };
+    let state = state.upgrade().ok_or_else(|| JsValue::from_str("the plan has closed"))?;
+    Ok(app.update(|cx| state.edit(cx, f)))
+}
+
+/// A file was written to the page's disk: tell the page.
+pub fn saved(path: &std::path::Path) {
+    let Some(callback) = HOST.with(|host| host.borrow().on_save.clone()) else { return };
+    let Ok(bytes) = alterion_fs::read(path) else { return };
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let detail = js_sys::Object::new();
+    let set = |key: &str, value: JsValue| js_sys::Reflect::set(&detail, &key.into(), &value);
+    let _ = set("name", name.into());
+    let _ = set("path", path.display().to_string().into());
+    let _ = set("bytes", js_sys::Uint8Array::from(bytes.as_slice()).into());
+    let _ = callback.call1(&JsValue::NULL, &detail);
+}
+
+/// Called with no arguments once the main window is up.
+#[wasm_bindgen(js_name = onReady)]
+pub fn on_ready(callback: js_sys::Function) {
+    HOST.with(|host| host.borrow_mut().on_ready = Some(callback));
+}
+
+/// Called with `{ name, path, bytes }` whenever a file is saved or exported.
+#[wasm_bindgen(js_name = onSave)]
+pub fn on_save(callback: js_sys::Function) {
+    HOST.with(|host| host.borrow_mut().on_save = Some(callback));
+}
+
+/// Open a plan the page holds: any format the application opens (`.aprj`,
+/// `.mpp`, `.xml`, `.xlsx`, `.csv` and the rest), told apart by `name`. It
+/// is put in the page's Documents folder first, so Save writes it back there.
+#[wasm_bindgen(js_name = openPlan)]
+pub fn open_plan(name: String, bytes: Vec<u8>) -> Result<(), JsValue> {
+    let file = std::path::Path::new(&name)
+        .file_name()
+        .ok_or_else(|| JsValue::from_str("the plan needs a file name"))?
+        .to_owned();
+    let path = std::path::PathBuf::from(alterion_fs::WEB_HOME).join("Documents").join(file);
+    alterion_fs::write(&path, &bytes).map_err(|why| JsValue::from_str(&why.to_string()))?;
+    with_state(move |s| s.guard(crate::state::PendingAction::Open(path)))
+}
+
+/// The open plan, in the application's own format.
+#[wasm_bindgen(js_name = planBytes)]
+pub fn plan_bytes() -> Result<Vec<u8>, JsValue> {
+    with_state(|s| aop_core::persist::to_bytes(&s.project))?
+        .map_err(|why| JsValue::from_str(&why.to_string()))
+}
+
+/// The open plan's name, and whether it has changes not yet saved.
+#[wasm_bindgen(js_name = planStatus)]
+pub fn plan_status() -> Result<JsValue, JsValue> {
+    let (name, dirty) = with_state(|s| {
+        let name = s.file_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        (name, s.dirty)
+    })?;
+    let status = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&status, &"name".into(), &name.map(JsValue::from).unwrap_or(JsValue::NULL));
+    let _ = js_sys::Reflect::set(&status, &"dirty".into(), &dirty.into());
+    Ok(status.into())
+}
+
+/// Save the open plan where it was opened from, as the Save button does.
+/// Returns false when it has never been saved, which is when Save would ask
+/// where.
+#[wasm_bindgen(js_name = save)]
+pub fn save() -> Result<bool, JsValue> {
+    with_state(|s| s.save())
+}
+
+// ------------------------------------------------------- the extension hook
+//
+// A page adds one ribbon tab of its own, between View and Help, with groups
+// of buttons. A button press calls the page back with the button's id. The
+// application knows nothing of what the buttons do; the page does that
+// through the API above (planBytes, openPlan, save) and its own UI.
+
+#[derive(serde::Deserialize)]
+struct TabSpec {
+    label: String,
+    groups: Vec<GroupSpec>,
+}
+
+#[derive(serde::Deserialize)]
+struct GroupSpec {
+    label: String,
+    buttons: Vec<ButtonSpec>,
+}
+
+#[derive(serde::Deserialize)]
+struct ButtonSpec {
+    id: String,
+    label: String,
+    #[serde(default = "default_icon")]
+    icon: String,
+    #[serde(default)]
+    small: bool,
+    #[serde(default = "enabled")]
+    enabled: bool,
+}
+
+fn default_icon() -> String {
+    "add".into()
+}
+
+fn enabled() -> bool {
+    true
+}
+
+/// The page's tab, with every string the ribbon keeps by `&'static str`
+/// made static once, when the tab is set. A page sets its tab once or a few
+/// times, so what this keeps is small and bounded by what it sends.
+struct HostTab {
+    label: &'static str,
+    groups: Vec<(&'static str, Vec<(&'static str, &'static str, &'static str, bool, bool)>)>,
+}
+
+thread_local! {
+    static HOST_TAB: std::cell::RefCell<Option<HostTab>> = const { std::cell::RefCell::new(None) };
+    static ON_COMMAND: std::cell::RefCell<Option<js_sys::Function>> = const { std::cell::RefCell::new(None) };
+}
+
+fn leak(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+const WITH_HOST: [crate::state::RibbonTab; 7] = {
+    use crate::state::RibbonTab;
+    [
+        RibbonTab::Task,
+        RibbonTab::Resource,
+        RibbonTab::Report,
+        RibbonTab::Project,
+        RibbonTab::View,
+        RibbonTab::Host,
+        RibbonTab::Help,
+    ]
+};
+
+/// The ribbon's tabs: the application's, and the page's when it has one.
+pub fn ribbon_tabs() -> &'static [crate::state::RibbonTab] {
+    if HOST_TAB.with(|tab| tab.borrow().is_some()) {
+        &WITH_HOST
+    } else {
+        &crate::state::RibbonTab::ORDER
+    }
+}
+
+pub fn host_tab_label() -> &'static str {
+    HOST_TAB.with(|tab| tab.borrow().as_ref().map(|tab| tab.label)).unwrap_or("")
+}
+
+/// The page's groups, drawn with the same pieces as every other tab.
+pub fn host_groups(
+    kit: &alterion_shell::ribbon::Kit<crate::ribbon::Ribbon>,
+    cx: &mut App,
+) -> Vec<gpui::AnyElement> {
+    let groups = HOST_TAB.with(|tab| {
+        tab.borrow().as_ref().map(|tab| tab.groups.clone()).unwrap_or_default()
+    });
+    groups
+        .into_iter()
+        .map(|(title, buttons)| {
+            let children = buttons
+                .into_iter()
+                .map(|(id, caption, icon, small, enabled)| {
+                    let press = move |_: &_, _: &mut gpui::Window, _: &mut App| command(id);
+                    if small {
+                        kit.small(id, icon, caption, enabled, press, cx)
+                    } else {
+                        kit.big(id, icon, caption, enabled, press, cx)
+                    }
+                })
+                .collect();
+            kit.group(title, children)
+        })
+        .collect()
+}
+
+fn command(id: &str) {
+    let Some(callback) = ON_COMMAND.with(|c| c.borrow().clone()) else { return };
+    // After the click has been handled, so a page that answers by calling
+    // back into the application does not find it mid-update.
+    let id = JsValue::from_str(id);
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = callback.call1(&JsValue::NULL, &id);
+    });
+}
+
+/// Add the page's own ribbon tab, or replace it:
+/// `{ label, groups: [{ label, buttons: [{ id, label, icon?, small?, enabled? }] }] }`.
+/// `icon` is one of the application's icon names. Pass `null` to remove it.
+#[wasm_bindgen(js_name = setRibbonTab)]
+pub fn set_ribbon_tab(spec: JsValue) -> Result<(), JsValue> {
+    let tab = if spec.is_null() || spec.is_undefined() {
+        None
+    } else {
+        let text: String = js_sys::JSON::stringify(&spec)?.into();
+        let spec: TabSpec =
+            serde_json::from_str(&text).map_err(|why| JsValue::from_str(&why.to_string()))?;
+        Some(HostTab {
+            label: leak(spec.label),
+            groups: spec
+                .groups
+                .into_iter()
+                .map(|group| {
+                    let buttons = group
+                        .buttons
+                        .into_iter()
+                        .map(|b| (leak(b.id), leak(b.label), leak(b.icon), b.small, b.enabled))
+                        .collect();
+                    (leak(group.label), buttons)
+                })
+                .collect(),
+        })
+    };
+    let removed = tab.is_none();
+    HOST_TAB.with(|slot| *slot.borrow_mut() = tab);
+    // Redraw, and leave the page's tab if it has just gone.
+    let _ = with_state(move |s| {
+        if removed && s.tab == crate::state::RibbonTab::Host {
+            s.tab = crate::state::RibbonTab::Task;
+        }
+    });
+    Ok(())
+}
+
+/// Called with a button's id when one on the page's tab is pressed.
+#[wasm_bindgen(js_name = onCommand)]
+pub fn on_command(callback: js_sys::Function) {
+    ON_COMMAND.with(|c| *c.borrow_mut() = Some(callback));
+}
+
+/// The selected tasks, as the plan file stores them, for a page's side panel.
+#[wasm_bindgen(js_name = selectedTasks)]
+pub fn selected_tasks() -> Result<String, JsValue> {
+    with_state(|s| {
+        let picked: Vec<_> = s.selection.iter().filter_map(|&row| s.project.tasks.get(row)).collect();
+        serde_json::to_string(&picked).unwrap_or_else(|_| "[]".into())
+    })
+}

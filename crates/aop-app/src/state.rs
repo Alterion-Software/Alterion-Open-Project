@@ -32,6 +32,9 @@ pub enum RibbonTab {
     View,
     Format,
     Help,
+    /// The tab a page embedding the browser build adds; see `web.rs`.
+    #[cfg(target_family = "wasm")]
+    Host,
 }
 
 impl RibbonTab {
@@ -53,6 +56,8 @@ impl RibbonTab {
             RibbonTab::View => "View",
             RibbonTab::Format => "Format",
             RibbonTab::Help => "Help",
+            #[cfg(target_family = "wasm")]
+            RibbonTab::Host => crate::web::host_tab_label(),
         }
     }
 }
@@ -1494,7 +1499,7 @@ pub struct AppState {
     ///
     /// A moment rather than a flag, because it is a debounce: typing a task
     /// name pushes it forward and the batch goes once the typing stops.
-    stream_due: Option<std::time::Instant>,
+    stream_due: Option<web_time::Instant>,
     /// When the batch now with the server was offered, if one is.
     ///
     /// One at a time, because the cursor a batch was made against is only
@@ -1505,7 +1510,7 @@ pub struct AppState {
     /// by an answer is a marker a server can leave set forever by saying
     /// nothing, and one that has been set too long is the only evidence there
     /// is that that has happened. See [`STREAM_ANSWER_SECONDS`].
-    in_flight: Option<std::time::Instant>,
+    in_flight: Option<web_time::Instant>,
     /// Whether work may be offered over the socket at all.
     ///
     /// False against a server that does not understand the streaming message.
@@ -1540,7 +1545,7 @@ pub struct AppState {
     /// never saved anywhere.
     pub local_copy: Option<std::path::PathBuf>,
     /// When that copy should next be written. `None` means it matches.
-    local_due: Option<std::time::Instant>,
+    local_due: Option<web_time::Instant>,
     /// Whether a local copy is being written right now. Shared with the
     /// thread doing it, so a second write cannot overtake the first and leave
     /// the older plan on disk.
@@ -1611,7 +1616,7 @@ pub struct AppState {
     /// flag above catches the trip through Manage account; this catches
     /// everything else, including a second upload in a browser tab that was
     /// already open, without polling for a thing that changes twice a year.
-    pub account_checked_at: Option<std::time::Instant>,
+    pub account_checked_at: Option<web_time::Instant>,
     /// Whether History and Sync is open beside the plan.
     ///
     /// A panel rather than a view, and for the same reason the spelling one
@@ -4204,7 +4209,7 @@ impl AppState {
         }
         if self.local_due.is_none() {
             self.local_due =
-                Some(std::time::Instant::now() + Duration::from_millis(LOCAL_COPY_AFTER_MILLIS));
+                Some(web_time::Instant::now() + Duration::from_millis(LOCAL_COPY_AFTER_MILLIS));
         }
     }
 
@@ -4216,7 +4221,7 @@ impl AppState {
         self.local_copy.is_some()
             && self
                 .local_due
-                .is_some_and(|due| due <= std::time::Instant::now())
+                .is_some_and(|due| due <= web_time::Instant::now())
     }
 
     /// Write the local copy, on a thread of its own.
@@ -4239,7 +4244,7 @@ impl AppState {
     /// window this is meant to close.
     fn keep_a_local_copy(&mut self, project: &str) {
         self.local_copy = crate::cloud::local::path_for(project);
-        self.local_due = Some(std::time::Instant::now());
+        self.local_due = Some(web_time::Instant::now());
     }
 
     /// Stop keeping one, and remove what is there.
@@ -4342,7 +4347,7 @@ impl AppState {
                 // then leaves the field out, which is what it did before this
                 // existed, and the cursor is what keeps that push's echo out.
                 self.live_connection = None;
-                self.stream_due = Some(std::time::Instant::now());
+                self.stream_due = Some(web_time::Instant::now());
                 self.status = "Live editing is on".into();
                 if !self.stream_out {
                     // Said plainly and once, at the moment somebody turned it
@@ -4505,7 +4510,7 @@ impl AppState {
                     self.remember_cursor(head);
                     // Whatever did not fit in that batch goes in the next one.
                     if self.have_unsent() {
-                        self.stream_due = Some(std::time::Instant::now());
+                        self.stream_due = Some(web_time::Instant::now());
                     }
                     self.snapshot_wanted |= snapshot_wanted;
                     self.touch_local_copy();
@@ -4525,7 +4530,7 @@ impl AppState {
                     // Offered again once their work is in, which is what a
                     // rebase is. Leaving it for somebody to press Sync is how
                     // an afternoon of work quietly never goes anywhere.
-                    self.stream_due = Some(std::time::Instant::now());
+                    self.stream_due = Some(web_time::Instant::now());
                 }
                 Incoming::Ahead { head, cursor: mine } => {
                     crate::applog::applog!(
@@ -4543,7 +4548,7 @@ impl AppState {
                     // retry loop.
                     self.batch_answered();
                     self.stream_due = Some(
-                        std::time::Instant::now() + Duration::from_millis(STREAM_RETRY_MILLIS),
+                        web_time::Instant::now() + Duration::from_millis(STREAM_RETRY_MILLIS),
                     );
                     if !why.trim().is_empty() {
                         self.cloud_message = Some(format!(
@@ -4710,7 +4715,7 @@ impl AppState {
             && self.held_live.is_empty()
             && self
                 .stream_due
-                .is_some_and(|due| due <= std::time::Instant::now())
+                .is_some_and(|due| due <= web_time::Instant::now())
             && self.have_unsent()
     }
 
@@ -4762,7 +4767,7 @@ impl AppState {
         // A pause rather than at once. A server that ignored one batch will
         // ignore the next, and this is a socket rather than a retry loop.
         self.stream_due =
-            Some(std::time::Instant::now() + Duration::from_millis(STREAM_RETRY_MILLIS));
+            Some(web_time::Instant::now() + Duration::from_millis(STREAM_RETRY_MILLIS));
 
         // Once. The condition persists and this is asked several times a
         // second; a message repeated at that rate is one somebody dismisses
@@ -4831,7 +4836,7 @@ impl AppState {
             // The moment it went, not merely that it did. A marker with no
             // moment on it can only be cleared by an answer, and a server that
             // never answers can then leave it set for the rest of the session.
-            self.in_flight = Some(std::time::Instant::now());
+            self.in_flight = Some(web_time::Instant::now());
             self.stream_due = None;
         }
     }
@@ -4883,7 +4888,7 @@ impl AppState {
     fn work_to_offer(&mut self) {
         if self.stream_due.is_none() {
             self.stream_due =
-                Some(std::time::Instant::now() + Duration::from_millis(STREAM_AFTER_MILLIS));
+                Some(web_time::Instant::now() + Duration::from_millis(STREAM_AFTER_MILLIS));
         }
         self.touch_local_copy();
     }
@@ -5473,6 +5478,10 @@ impl AppState {
                 // Ctrl+S over a plan that already has a home stays quiet.
                 if first_save {
                     self.announce_saved(written.clone());
+                } else {
+                    // A quiet save is still one the embedding page hears of.
+                    #[cfg(target_family = "wasm")]
+                    crate::web::saved(&written);
                 }
                 self.file_path = Some(written.clone());
                 self.backstage = None;
@@ -5557,7 +5566,7 @@ impl AppState {
             // only thing between the work and the wire is the debounce.
             // Bringing it forward is what makes Save mean now rather than in a
             // quarter of a second.
-            self.stream_due = Some(std::time::Instant::now());
+            self.stream_due = Some(web_time::Instant::now());
             return;
         }
         // No socket, or one that cannot carry work. The ordinary sync goes
@@ -5619,6 +5628,10 @@ impl AppState {
     /// Say that a file was written: in the log, in the status bar, and on a
     /// card over the window with Open and Show in folder.
     pub fn announce_saved(&mut self, path: PathBuf) {
+        // The page that embeds the browser build hears about every file
+        // written, so it can keep its own copy.
+        #[cfg(target_family = "wasm")]
+        crate::web::saved(&path);
         crate::applog::applog!("saved: {}", path.display());
         self.status = format!("Saved {}", path.display());
         self.saved = Some(alterion_shell::notice::Saved::new(path));
@@ -5655,7 +5668,7 @@ impl AppState {
     /// Shared file write that reports back on the page rather than closing it.
     fn write_export(&mut self, path: PathBuf, contents: String) {
         if let Some(parent) = path.parent()
-            && let Err(error) = std::fs::create_dir_all(parent) {
+            && let Err(error) = alterion_fs::create_dir_all(parent) {
                 self.backstage_message = None;
                 self.dialog = Some(Dialog::Message {
                     title: "Could not export".into(),
@@ -5663,7 +5676,7 @@ impl AppState {
                 });
                 return;
             }
-        match std::fs::write(&path, contents) {
+        match alterion_fs::write(&path, contents) {
             Ok(()) => {
                 self.status = format!("Exported {}", path.display());
                 self.backstage_message = None;
@@ -8216,7 +8229,7 @@ fn load_recent() -> Vec<RecentEntry> {
     let Some(path) = recent_path() else {
         return Vec::new();
     };
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(text) = alterion_fs::read_to_string(path) else {
         return Vec::new();
     };
     let Ok(paths) = serde_json::from_str::<Vec<String>>(&text) else {
@@ -8225,7 +8238,7 @@ fn load_recent() -> Vec<RecentEntry> {
     paths
         .into_iter()
         .map(PathBuf::from)
-        .filter(|p| p.exists())
+        .filter(|p| alterion_fs::path_exists(&p))
         .map(|path| RecentEntry {
             name: path
                 .file_stem()
@@ -8239,14 +8252,14 @@ fn load_recent() -> Vec<RecentEntry> {
 fn save_recent(entries: &[RecentEntry]) {
     let Some(path) = recent_path() else { return };
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = alterion_fs::create_dir_all(parent);
     }
     let paths: Vec<String> = entries
         .iter()
         .map(|e| e.path.to_string_lossy().to_string())
         .collect();
     if let Ok(text) = serde_json::to_string_pretty(&paths) {
-        let _ = std::fs::write(path, text);
+        let _ = alterion_fs::write(path, text);
     }
 }
 
@@ -8258,7 +8271,7 @@ fn load_qat() -> Vec<QatCommand> {
     let Some(path) = qat_path() else {
         return DEFAULT_QAT.to_vec();
     };
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(text) = alterion_fs::read_to_string(path) else {
         return DEFAULT_QAT.to_vec();
     };
     let Ok(keys) = serde_json::from_str::<Vec<String>>(&text) else {
@@ -8278,11 +8291,11 @@ fn load_qat() -> Vec<QatCommand> {
 fn save_qat(commands: &[QatCommand]) {
     let Some(path) = qat_path() else { return };
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = alterion_fs::create_dir_all(parent);
     }
     let keys: Vec<&str> = commands.iter().map(|c| c.key()).collect();
     if let Ok(text) = serde_json::to_string_pretty(&keys) {
-        let _ = std::fs::write(path, text);
+        let _ = alterion_fs::write(path, text);
     }
 }
 
@@ -8297,7 +8310,7 @@ fn save_qat(commands: &[QatCommand]) {
 /// stranger situation than one more overwrite prompt, and an unbounded loop
 /// on a filesystem that answers slowly is a hang.
 pub fn free_name_beside(path: &std::path::Path) -> Option<PathBuf> {
-    if !path.exists() {
+    if !alterion_fs::path_exists(&path) {
         return Some(path.to_path_buf());
     }
     let parent = path.parent().unwrap_or(std::path::Path::new("."));
@@ -8311,7 +8324,7 @@ pub fn free_name_beside(path: &std::path::Path) -> Option<PathBuf> {
             name.push_str(extension);
         }
         let candidate = parent.join(name);
-        if !candidate.exists() {
+        if !alterion_fs::path_exists(&candidate) {
             return Some(candidate);
         }
     }
@@ -8331,6 +8344,10 @@ pub fn free_name_beside(path: &std::path::Path) -> Option<PathBuf> {
 /// back to the home folder is worse than Documents and much better than
 /// nothing.
 pub fn home_dir() -> Option<PathBuf> {
+    // The browser's disk has one user, and this is their folder.
+    #[cfg(target_family = "wasm")]
+    return Some(PathBuf::from(alterion_fs::WEB_HOME));
+    #[cfg_attr(target_family = "wasm", allow(unreachable_code))]
     let names: &[&str] = if cfg!(windows) {
         &["USERPROFILE", "HOME"]
     } else {
@@ -8360,7 +8377,7 @@ pub fn documents_dir() -> PathBuf {
         return PathBuf::from(".");
     };
     let documents = home.join("Documents");
-    if documents.is_dir() { documents } else { home }
+    if alterion_fs::is_dir(&documents) { documents } else { home }
 }
 
 
@@ -9862,7 +9879,7 @@ mod tests {
         let first = state.project.history.record(
             "Ada", "append_task(\"A\");", "Added A", Local::now().naive_local(),
         );
-        state.in_flight = Some(std::time::Instant::now());
+        state.in_flight = Some(web_time::Instant::now());
 
         state.take_live_arrivals(vec![Incoming::Applied {
             head: 8,
@@ -9885,7 +9902,7 @@ mod tests {
         let mine = state.project.history.record(
             "Ada", "append_task(\"Mine\");", "Added Mine", Local::now().naive_local(),
         );
-        state.in_flight = Some(std::time::Instant::now());
+        state.in_flight = Some(web_time::Instant::now());
 
         state.take_live_arrivals(vec![Incoming::Behind {
             head: 6,
@@ -9955,7 +9972,7 @@ mod tests {
             "Ada", "append_task(\"Mine\");", "Added Mine", Local::now().naive_local(),
         );
         state.in_flight = Some(
-            std::time::Instant::now() - Duration::from_secs(STREAM_ANSWER_SECONDS + 1),
+            web_time::Instant::now() - Duration::from_secs(STREAM_ANSWER_SECONDS + 1),
         );
         assert!(state.stream_unanswered(), "long enough to be a fault rather than a wait");
 
@@ -9983,7 +10000,7 @@ mod tests {
             "Ada", "append_task(\"Mine\");", "Added Mine", Local::now().naive_local(),
         );
         let long_ago =
-            || std::time::Instant::now() - Duration::from_secs(STREAM_ANSWER_SECONDS + 1);
+            || web_time::Instant::now() - Duration::from_secs(STREAM_ANSWER_SECONDS + 1);
 
         state.in_flight = Some(long_ago());
         state.gave_up_on_batch();
@@ -10058,7 +10075,7 @@ mod tests {
         // lost while there was nowhere to send it.
         let mut state = linked();
         state.append_task("Pour the foundations");
-        state.in_flight = Some(std::time::Instant::now());
+        state.in_flight = Some(web_time::Instant::now());
 
         state.stop_live(Some("Live editing stopped.".into()));
 

@@ -50,6 +50,9 @@ impl RibbonHost for Plan {
     type Tab = RibbonTab;
 
     fn tabs(&self) -> &'static [RibbonTab] {
+        #[cfg(target_family = "wasm")]
+        return crate::web::ribbon_tabs();
+        #[cfg(not(target_family = "wasm"))]
         &RibbonTab::ORDER
     }
 
@@ -1962,6 +1965,8 @@ impl RibbonView for Ribbon {
             RibbonTab::View => view_tab(kit, cx),
             RibbonTab::Format => self.format_tab(kit, cx),
             RibbonTab::Help => help_tab(kit, cx),
+            #[cfg(target_family = "wasm")]
+            RibbonTab::Host => crate::web::host_groups(kit, cx),
         }
     }
 

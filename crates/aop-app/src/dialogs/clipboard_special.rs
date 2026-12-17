@@ -288,7 +288,23 @@ impl PasteSpecialDialog {
             run_action(&self.shared.state, Action::Paste, cx);
             return;
         }
+        // The browser hands the clipboard over asynchronously.
+        #[cfg(target_family = "wasm")]
+        {
+            let read = cx.read_from_clipboard_async();
+            cx.spawn(async move |this, cx| {
+                let text = read.await.ok().flatten().and_then(|item| item.text()).unwrap_or_default();
+                let _ = this.update(cx, |this, cx| this.paste_text(text, cx));
+            })
+            .detach();
+            return;
+        }
+        #[cfg_attr(target_family = "wasm", allow(unreachable_code))]
         let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        self.paste_text(text, cx);
+    }
+
+    fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
         let pasted = self.shared.state.edit(cx, |s| s.paste_text(&text));
         if pasted == 0 {
             self.problem = Some("The clipboard holds no text to paste.".into());

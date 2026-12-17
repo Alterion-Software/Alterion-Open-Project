@@ -108,9 +108,9 @@ pub fn save(path: &std::path::Path, project: &Project) -> Result<(), ExportError
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)?;
+        alterion_fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, xml)?;
+    alterion_fs::write(path, xml)?;
     Ok(())
 }
 
@@ -3025,10 +3025,10 @@ mod tests {
     fn a_file_is_actually_written() {
         let dir = std::env::temp_dir().join("aop-mspdi-write-test");
         let path = dir.join("plan.xml");
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
         save(&path, &sample()).expect("written");
-        let text = std::fs::read_to_string(&path).expect("readable");
+        let text = alterion_fs::read_to_string(&path).expect("readable");
         assert!(text.contains("Bridge Refit"));
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 }

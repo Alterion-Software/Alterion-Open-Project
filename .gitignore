@@ -2,3 +2,6 @@
 **/target
 .serena/
 out.aprj
+
+# The browser build's output (web/build.sh).
+/web/dist

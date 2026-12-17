@@ -24,8 +24,11 @@ use crate::parity::{AccrueAt, Hyperlink, RateTable};
 pub fn open(path: &Path) -> Result<Project, ImportError> {
     // Touch the file first, so a missing or unreadable path reports as the
     // plain filesystem problem it is rather than as a parsing failure.
-    std::fs::metadata(path)?;
+    alterion_fs::metadata(path)?;
 
+    #[cfg(target_family = "wasm")]
+    let plan = mpp::read_bytes(&alterion_fs::read(path)?).map_err(|e| ImportError::Mpp(e.to_string()))?;
+    #[cfg(not(target_family = "wasm"))]
     let plan = mpp::read(path).map_err(|e| ImportError::Mpp(e.to_string()))?;
     Ok(assemble(plan, path))
 }
@@ -274,16 +277,16 @@ mod tests {
     #[test]
     fn a_file_that_is_not_a_project_is_refused() {
         let dir = std::env::temp_dir().join("aop-mpp-test");
-        std::fs::create_dir_all(&dir).unwrap();
+        alterion_fs::create_dir_all(&dir).unwrap();
         let path = dir.join("not-a-plan.mpp");
-        std::fs::write(&path, b"this is plainly not a compound document").unwrap();
+        alterion_fs::write(&path, b"this is plainly not a compound document").unwrap();
 
         let error = open(&path).unwrap_err();
         assert!(
             error.to_string().contains("Microsoft Project"),
             "the message should say what is wrong: {error}"
         );
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]

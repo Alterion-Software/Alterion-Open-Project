@@ -1653,7 +1653,7 @@ fn export(state: &mut AppState, args: &Obj) -> Checked<Value> {
     }
     let project = &state.project;
     let written: Result<(), String> = match format {
-        "pdf" => std::fs::write(&path, aop_core::pdf::render(project, &aop_core::pdf::PrintOptions::default())).map_err(|e| e.to_string()),
+        "pdf" => alterion_fs::write(&path, aop_core::pdf::render(project, &aop_core::pdf::PrintOptions::default())).map_err(|e| e.to_string()),
         "xlsx" => aop_core::excel::save(&path, project).map_err(|e| e.to_string()),
         "xml" => aop_core::mspdi_write::save(&path, project).map_err(|e| e.to_string()),
         _ => aop_core::mpp_write::save(project, &path).map_err(|e| e.to_string()),
@@ -1983,14 +1983,14 @@ mod tests {
         // save or open also writes the recent files list and clears the crash
         // snapshot, which belong to whoever runs the tests.
         let dir = std::env::temp_dir().join(format!("aop-mcp-tools-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a folder");
+        let _ = alterion_fs::remove_dir_all(&dir);
+        alterion_fs::create_dir_all(&dir).expect("a folder");
         let mut state = fresh();
         call(&mut state, "create_tasks", json!({"tasks": [{"name": "A"}]})).expect("created");
         assert_eq!(call(&mut state, "save", json!({})).expect_err("never saved").code, "refused");
         assert_eq!(call(&mut state, "save_as", json!({"path": "relative.aprj"})).expect_err("relative").code, "invalid_argument");
         let taken = dir.join("taken.aprj");
-        std::fs::write(&taken, b"somebody else's").expect("a file in the way");
+        alterion_fs::write(&taken, b"somebody else's").expect("a file in the way");
         assert_eq!(call(&mut state, "save_as", json!({"path": taken.display().to_string()})).expect_err("exists").code, "refused");
         let unwritable = call(&mut state, "save_as", json!({"path": "/proc/nonexistent-directory/plan"})).expect_err("cannot write");
         assert_eq!(unwritable.code, "failed");
@@ -2011,6 +2011,6 @@ mod tests {
         state.dialog = None;
         call(&mut state, "new_project", json!({"discard_unsaved": true})).expect("a new plan");
         assert!(state.project.tasks.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = alterion_fs::remove_dir_all(&dir);
     }
 }

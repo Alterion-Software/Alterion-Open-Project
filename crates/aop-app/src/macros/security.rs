@@ -135,7 +135,7 @@ fn trust() -> MutexGuard<'static, Trust> {
     static TRUST: OnceLock<Mutex<Trust>> = OnceLock::new();
     TRUST
         .get_or_init(|| {
-            let read = file_path().and_then(|path| std::fs::read_to_string(path).ok());
+            let read = file_path().and_then(|path| alterion_fs::read_to_string(path).ok());
             Mutex::new(read.as_deref().map(Trust::from_text).unwrap_or_default())
         })
         .lock()
@@ -147,9 +147,9 @@ fn trust() -> MutexGuard<'static, Trust> {
 fn save(trust: &Trust) {
     let Some(path) = file_path() else { return };
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        let _ = alterion_fs::create_dir_all(dir);
     }
-    if let Err(why) = std::fs::write(&path, trust.to_text()) {
+    if let Err(why) = alterion_fs::write(&path, trust.to_text()) {
         crate::applog::applog!("macro security: could not write {}: {why}", path.display());
     }
 }

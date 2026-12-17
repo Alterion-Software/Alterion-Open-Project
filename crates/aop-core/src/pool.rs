@@ -450,7 +450,7 @@ fn same_file(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+    match (alterion_fs::canonicalize(a), alterion_fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     }

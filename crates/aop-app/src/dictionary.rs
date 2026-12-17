@@ -42,13 +42,13 @@ fn sources() -> Vec<PathBuf> {
     ]
     .iter()
     .map(PathBuf::from)
-    .filter(|path| path.exists())
+    .filter(|path| alterion_fs::path_exists(&path))
     .collect();
 
     // Hunspell and myspell ship `.dic` files, which are a word list with
     // affix codes after a slash.
     for directory in ["/usr/share/hunspell", "/usr/share/myspell/dicts"] {
-        let Ok(entries) = std::fs::read_dir(directory) else {
+        let Ok(entries) = alterion_fs::read_dir(directory) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -68,7 +68,7 @@ fn sources() -> Vec<PathBuf> {
     ["/usr/share/dict/words", "/usr/share/dict/web2"]
         .iter()
         .map(PathBuf::from)
-        .filter(|path| path.exists())
+        .filter(|path| alterion_fs::path_exists(&path))
         .collect()
 }
 
@@ -86,7 +86,7 @@ fn sources() -> Vec<PathBuf> {
     ["/usr/share/dict/words"]
         .iter()
         .map(PathBuf::from)
-        .filter(|path| path.exists())
+        .filter(|path| alterion_fs::path_exists(&path))
         .collect()
 }
 
@@ -96,7 +96,7 @@ fn sources() -> Vec<PathBuf> {
 /// affix codes after a slash and whose first line is a count rather than a
 /// word.
 fn words_from(path: &std::path::Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(text) = alterion_fs::read_to_string(path) else {
         return Vec::new();
     };
     let dic = path.extension().and_then(|e| e.to_str()) == Some("dic");
@@ -124,9 +124,9 @@ fn assemble() -> Vec<String> {
 
     if let Some(path) = cache_path()
         && let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_ok()
+        && alterion_fs::create_dir_all(parent).is_ok()
     {
-        let _ = std::fs::write(&path, words.join("\n"));
+        let _ = alterion_fs::write(&path, words.join("\n"));
     }
 
     words
@@ -142,7 +142,7 @@ pub fn additions() -> Vec<String> {
 /// copy of the application and every test run on the machine, and two runs
 /// rewriting it at once lose each other's words.
 fn additions_in(path: &std::path::Path) -> Vec<String> {
-    std::fs::read_to_string(path)
+    alterion_fs::read_to_string(path)
         .map(|text| text.lines().map(|line| line.trim().to_lowercase()).collect())
         .unwrap_or_default()
 }
@@ -164,17 +164,17 @@ fn remember_in(path: &std::path::Path, word: &str) {
     words.sort_unstable();
 
     if let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_err()
+        && alterion_fs::create_dir_all(parent).is_err()
     {
         return;
     }
-    let _ = std::fs::write(path, words.join("\n"));
+    let _ = alterion_fs::write(path, words.join("\n"));
 }
 
 /// Load the dictionary, building it from the machine's word lists the first
 /// time and reading the cached copy after that.
 pub fn load() -> Dictionary {
-    let cached = cache_path().and_then(|path| std::fs::read_to_string(path).ok());
+    let cached = cache_path().and_then(|path| alterion_fs::read_to_string(path).ok());
     let words: Vec<String> = match cached {
         Some(text) if !text.trim().is_empty() => {
             text.lines().map(|line| line.to_string()).collect()
@@ -198,7 +198,7 @@ fn with_additions(words: Vec<String>, added: &[String]) -> Dictionary {
 /// has just installed a word list.
 pub fn rebuild() -> Dictionary {
     if let Some(path) = cache_path() {
-        let _ = std::fs::remove_file(path);
+        let _ = alterion_fs::remove_file(path);
     }
     load()
 }
@@ -289,7 +289,7 @@ impl Available {
     }
 
     pub fn is_installed(&self) -> bool {
-        self.local_path().is_some_and(|path| path.exists())
+        self.local_path().is_some_and(|path| alterion_fs::path_exists(&path))
     }
 }
 
@@ -298,7 +298,7 @@ fn downloaded() -> Vec<PathBuf> {
     CATALOGUE
         .iter()
         .filter_map(|entry| entry.local_path())
-        .filter(|path| path.exists())
+        .filter(|path| alterion_fs::path_exists(&path))
         .collect()
 }
 
@@ -334,15 +334,15 @@ pub fn download(entry: &Available) -> Result<usize, String> {
     }
 
     if let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_err()
+        && alterion_fs::create_dir_all(parent).is_err()
     {
         return Err("Could not create the configuration directory.".into());
     }
-    std::fs::write(&path, &body).map_err(|error| format!("Could not save it: {error}"))?;
+    alterion_fs::write(&path, &body).map_err(|error| format!("Could not save it: {error}"))?;
 
     // The assembled copy is now out of date.
     if let Some(cache) = cache_path() {
-        let _ = std::fs::remove_file(cache);
+        let _ = alterion_fs::remove_file(cache);
     }
     Ok(body.len())
 }
@@ -350,10 +350,10 @@ pub fn download(entry: &Available) -> Result<usize, String> {
 /// Forget a downloaded dictionary.
 pub fn remove(entry: &Available) {
     if let Some(path) = entry.local_path() {
-        let _ = std::fs::remove_file(path);
+        let _ = alterion_fs::remove_file(path);
     }
     if let Some(cache) = cache_path() {
-        let _ = std::fs::remove_file(cache);
+        let _ = alterion_fs::remove_file(cache);
     }
 }
 
@@ -374,16 +374,16 @@ mod tests {
     #[test]
     fn a_plain_word_list_is_read_line_by_line() {
         let dir = std::env::temp_dir().join("aop-dict-plain");
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = alterion_fs::create_dir_all(&dir);
         let path = dir.join("words");
-        std::fs::write(&path, "alpha\nbeta\nx\n12345\ngamma\n").unwrap();
+        alterion_fs::write(&path, "alpha\nbeta\nx\n12345\ngamma\n").unwrap();
 
         let words = words_from(&path);
         assert!(words.contains(&"alpha".to_string()));
         assert!(words.contains(&"gamma".to_string()));
         assert!(!words.contains(&"x".to_string()), "too short to be useful");
         assert!(!words.contains(&"12345".to_string()), "not a word");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = alterion_fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -391,23 +391,23 @@ mod tests {
         // The first line is how many entries follow, and each entry may carry
         // affix flags after a slash. Both would otherwise become "words".
         let dir = std::env::temp_dir().join("aop-dict-hunspell");
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = alterion_fs::create_dir_all(&dir);
         let path = dir.join("en_GB.dic");
-        std::fs::write(&path, "3\ncompliance/SM\nreview/DGS\nschedule\n").unwrap();
+        alterion_fs::write(&path, "3\ncompliance/SM\nreview/DGS\nschedule\n").unwrap();
 
         let words = words_from(&path);
         assert_eq!(words, vec!["compliance", "review", "schedule"]);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = alterion_fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn words_are_lowercased_so_lookups_do_not_depend_on_the_source() {
         let dir = std::env::temp_dir().join("aop-dict-case");
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = alterion_fs::create_dir_all(&dir);
         let path = dir.join("words");
-        std::fs::write(&path, "Compliance\nREVIEW\n").unwrap();
+        alterion_fs::write(&path, "Compliance\nREVIEW\n").unwrap();
         assert_eq!(words_from(&path), vec!["compliance", "review"]);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = alterion_fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -498,7 +498,7 @@ mod addition_tests {
         // test runs on the machine rewrote that file at the same moment.
         let dir = std::env::temp_dir().join(format!("aop-additions-{}", std::process::id()));
         let path = dir.join("dictionary-added.txt");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = alterion_fs::remove_dir_all(&dir);
 
         let probe = "zzzprobeword";
         remember_in(&path, probe);
@@ -510,6 +510,6 @@ mod addition_tests {
         let count = additions_in(&path).iter().filter(|w| *w == probe).count();
         assert_eq!(count, 1, "remembering twice does not duplicate it");
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = alterion_fs::remove_dir_all(&dir);
     }
 }

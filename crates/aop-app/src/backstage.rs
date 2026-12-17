@@ -781,7 +781,7 @@ impl Backstage {
             if due {
                 let state = self.state().clone();
                 cx.defer(move |cx| {
-                    state.edit(cx, |s| s.account_checked_at = Some(std::time::Instant::now()));
+                    state.edit(cx, |s| s.account_checked_at = Some(web_time::Instant::now()));
                     crate::collaborate::refresh_account(&state, cx);
                 });
             }
@@ -4781,7 +4781,7 @@ impl Backstage {
                             .child(Button::new("account-refresh", "Refresh").disabled(busy).on_click(move |_, _, cx| {
                                 // Stamped here so the automatic triggers do
                                 // not immediately ask again on top of this.
-                                refresh.edit(cx, |s| s.account_checked_at = Some(std::time::Instant::now()));
+                                refresh.edit(cx, |s| s.account_checked_at = Some(web_time::Instant::now()));
                                 crate::collaborate::refresh_account(&refresh, cx);
                             }))
                             // Reachable, and deliberately quieter than managing
@@ -5264,7 +5264,7 @@ impl FileBrowser {
         let folder = field("", window, cx, |this: &mut Self, text, typed, _, cx| {
             if typed == Typed::Settled {
                 let candidate = PathBuf::from(text);
-                if candidate.is_dir() && candidate != this.dir {
+                if alterion_fs::is_dir(&candidate) && candidate != this.dir {
                     this.go(candidate, cx);
                 }
             }
@@ -5335,7 +5335,7 @@ impl FileBrowser {
         let saving = self.mode == Browse::Save;
         let mut folders = Vec::new();
         let mut files = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&self.dir) {
+        if let Ok(entries) = alterion_fs::read_dir(&self.dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().to_string();
@@ -5349,7 +5349,7 @@ impl FileBrowser {
                         .is_some_and(|extension| wanted.iter().any(|want| extension.eq_ignore_ascii_case(want))),
                     None => crate::state::offered_in_browser(&path, saving),
                 };
-                if path.is_dir() {
+                if alterion_fs::is_dir(&path) {
                     folders.push((name, path, true));
                 } else if offered {
                     files.push((name, path, false));
@@ -5388,7 +5388,7 @@ impl FileBrowser {
         // Ask before writing over somebody's file. `save_to` writes without
         // looking, so Save As silently replaced whatever was already there,
         // which is the kind of loss nobody notices until they need the file.
-        if target.exists() {
+        if alterion_fs::path_exists(&target) {
             let beside = crate::state::free_name_beside(&target).unwrap_or_else(|| target.clone());
             self.shared.state.edit(cx, |s| s.dialog = Some(Dialog::ConfirmOverwrite { path: target, beside }));
             return;
@@ -5467,6 +5467,38 @@ impl Render for FileBrowser {
             .child(Button::new("browse-home", "Home").on_click(move |_, _, cx| {
                 let _ = home.update(cx, |this, cx| this.go(documents_dir(), cx));
             }));
+        // In the browser the folders here are the page's own disk, so a plan
+        // on the person's computer has to be brought onto it first: it is
+        // copied into this folder and, when it is one this browser opens,
+        // opened.
+        #[cfg(target_family = "wasm")]
+        if !saving {
+            let upload = this.clone();
+            folder_row = folder_row.child(
+                Button::new("browse-upload", "Upload\u{2026}").icon("open").on_click(move |_, _, cx| {
+                    let picked = alterion_shell::web::pick_file("");
+                    let _ = upload.update(cx, |_, cx| {
+                        cx.spawn(async move |this, cx| {
+                            let Some((name, bytes)) = picked.await else { return };
+                            let _ = this.update(cx, |this, cx| {
+                                let path = this.dir.join(&name);
+                                if let Err(why) = alterion_fs::write(&path, &bytes) {
+                                    crate::applog::applog!("upload: {name} not kept: {why}");
+                                    return;
+                                }
+                                this.listing = None;
+                                cx.notify();
+                                if crate::state::offered_in_browser(&path, false) {
+                                    let state = this.shared.state.clone();
+                                    state.edit(cx, |s| s.guard(PendingAction::Open(path)));
+                                }
+                            });
+                        })
+                        .detach();
+                    });
+                }),
+            );
+        }
         // Empty on any platform with a single root. On Windows the parent of
         // `C:\` is nothing, so without these a plan on another drive cannot be
         // navigated to at all.
@@ -5905,7 +5937,7 @@ mod tests {
     #[gpui::test]
     fn an_exported_pdf_is_announced_over_the_file_menu(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join(format!("aop-export-announced-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = alterion_fs::remove_dir_all(&dir);
         let state = cx.new(|_| {
             let mut state = AppState::new();
             let (_, project) = build_previews().into_iter().next().expect("a template");
@@ -5923,9 +5955,9 @@ mod tests {
         assert_eq!(saved.file_name(), "plan.pdf");
         assert!(saved.is_fresh(), "the Save button reads Saved for a moment");
         assert!(state.read_with(cx, |s, _| s.dialog.is_none()), "no error dialog for a save that worked");
-        let bytes = std::fs::read(&target).expect("the file is there");
+        let bytes = alterion_fs::read(&target).expect("the file is there");
         assert!(bytes.starts_with(b"%PDF-"), "a PDF, not something else with the extension");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = alterion_fs::remove_dir_all(&dir);
     }
 
     /// A save that fails is a dialog, and nothing claims it worked.
@@ -5934,13 +5966,13 @@ mod tests {
         let state = cx.new(|_| AppState::new());
         // A file where the folder would have to be.
         let blocker = std::env::temp_dir().join(format!("aop-export-blocked-{}", std::process::id()));
-        std::fs::write(&blocker, b"not a folder").expect("written");
+        alterion_fs::write(&blocker, b"not a folder").expect("written");
         cx.update(|cx| {
             export(&state, Format::Pdf, blocker.join("plan.pdf"), PrintOptions::default(), TemplateScrub::default(), cx)
         });
         assert!(state.read_with(cx, |s, _| s.saved.is_none()));
         assert!(state.read_with(cx, |s, _| matches!(&s.dialog, Some(Dialog::Message { title, .. }) if title == "Could not export")));
-        let _ = std::fs::remove_file(&blocker);
+        let _ = alterion_fs::remove_file(&blocker);
     }
 
     /// The preview is only worth having if it reads back the document the

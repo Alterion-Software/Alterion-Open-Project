@@ -817,7 +817,7 @@ mod tests {
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join("aop-subproject-tests");
-        std::fs::create_dir_all(&dir).expect("a writable temporary directory");
+        alterion_fs::create_dir_all(&dir).expect("a writable temporary directory");
         dir.join(name)
     }
 
@@ -1181,14 +1181,14 @@ mod tests {
             "and that it is a copy, since nothing will refresh it"
         );
 
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
     fn a_file_that_cannot_be_opened_is_reported_in_words_rather_than_panicking() {
         let mut project = host();
         let missing = scratch("no-such-plan.aprj");
-        let _ = std::fs::remove_file(&missing);
+        let _ = alterion_fs::remove_file(&missing);
 
         let error = insert(&mut project, &missing, 1).expect_err("there is no such file");
         let said = error.to_string();
@@ -1213,7 +1213,7 @@ mod tests {
             "an empty summary would read like an insertion that worked"
         );
 
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     /// Save `plan` to a scratch file named `name` and link it into the host
@@ -1235,7 +1235,7 @@ mod tests {
         let link = project.tasks[report.summary_row].subproject.clone().expect("the file is remembered");
         assert!(!link.linked);
         assert!(link.tasks.is_empty(), "a copy never goes back, so it needs no map");
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -1249,7 +1249,7 @@ mod tests {
             assert_eq!(name, &wing().tasks[(*file - 1) as usize].name);
         }
         assert!(project.tasks[row].notes.contains("Linked"));
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -1259,7 +1259,7 @@ mod tests {
         let mut project = host();
         let report = insert_linked(&mut project, &path, 3, false).expect("a Project XML file inserts");
         assert!(project.tasks[report.summary_row].subproject.as_ref().unwrap().read_only);
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -1282,7 +1282,7 @@ mod tests {
         assert_eq!(project.task(wing_b).map(|t| t.name.as_str()), Some("Wing B revised"), "same row number");
         assert!(project.links.contains(&Link::finish_to_start(1, wing_b)), "Host A still drives it");
         assert_eq!(project.descendants(row).len(), 4);
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -1298,7 +1298,7 @@ mod tests {
         let refreshed = refresh_linked(&mut project, row).unwrap();
         assert_eq!(refreshed.lost_cross_links, 1);
         assert!(project.predecessors_of(1).is_empty());
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -1321,7 +1321,7 @@ mod tests {
         assert_eq!(back.tasks[0].outline_level, 0, "at the file's own depth");
         assert_eq!(back.resources.len(), 1, "the file's resources are its own");
         assert!(project.tasks[row].subproject.as_ref().is_some_and(|l| l.linked));
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -1348,7 +1348,7 @@ mod tests {
         refresh_linked(&mut project, row).unwrap();
         assert!(project.external.is_empty(), "the master holds the link itself");
         assert!(project.links.contains(&Link::finish_to_start(2, wing_a)));
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -1357,7 +1357,7 @@ mod tests {
         let error = write_back(&project, row, "Programme.aprj").expect_err("read only");
         assert!(matches!(error, SubprojectError::ReadOnly { .. }));
         assert!(save_linked(&project, "Programme.aprj").is_empty());
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -1371,6 +1371,6 @@ mod tests {
             refresh_linked(&mut host(), 0).map(|_| ()).map_err(|e| e.to_string()),
             Err(SubprojectError::NotLinked.to_string())
         );
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 }

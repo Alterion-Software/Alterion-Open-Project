@@ -183,7 +183,7 @@ pub fn options(cx: &mut App) -> AutoCorrect {
         return options.clone();
     }
     let options = path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| alterion_fs::read_to_string(p).ok())
         .map(|text| AutoCorrect::from_text(&text))
         .unwrap_or_default();
     cx.set_global(options.clone());
@@ -198,9 +198,9 @@ pub fn correct(text: &str, cx: &mut App) -> String {
 fn save(options: AutoCorrect, cx: &mut App) -> Result<(), String> {
     let path = path().ok_or("There is no settings folder to keep the options in.")?;
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        alterion_fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&path, options.to_text()).map_err(|e| e.to_string())?;
+    alterion_fs::write(&path, options.to_text()).map_err(|e| e.to_string())?;
     cx.set_global(options);
     Ok(())
 }

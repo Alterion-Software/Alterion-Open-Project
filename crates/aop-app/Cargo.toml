@@ -12,6 +12,8 @@ name = "alterion-open-project"
 path = "src/main.rs"
 
 [dependencies]
+# std::fs on the desktop; a disk kept in IndexedDB in the browser build.
+alterion-fs = { path = "../../../shell-web/crates/alterion-fs" }
 aop-core = { version = "1.0.9-beta", path = "../aop-core" }
 # The shared base of the Alterion applications: window chrome, theme, controls,
 # the ribbon and File menu frames, the account, updates, handoff, recovery,
@@ -27,15 +29,36 @@ log = "0.4"
 # The interface. Raw gpui, vendored and patched in the workspace manifest so
 # it builds on stable; see `src/ARCHITECTURE.md` for how the crate uses it.
 gpui = "0.3.0"
-# `wayland` and `x11` are off by default, and without either one gpui
+# The default feature is only the browser build's worker threads, which need
+# SharedArrayBuffer (and so COOP and COEP headers) and a nightly compiler, so it
+# is off: the browser build runs single threaded. `wayland` and `x11` are off
+# by default, and without either one gpui
 # quietly falls back to its headless backend: the process runs and no window
 # ever appears.
-gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
-ureq = { version = "3.4.0", default-features = false, features = ["rustls"] }
+gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland", "x11"] }
+# ureq on the desktop, the browser's own client in a wasm build.
+ureq = { package = "alterion-web-ureq", path = "../../../shell-web/crates/alterion-web-ureq" }
 sha2 = "0.11.0"
+# std::time::Instant and SystemTime on the desktop (re-exported, the same
+# types); the browser's clock in a wasm build, where std's panics.
+web-time = "1.1"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 # The live socket. rustls for the same reason ureq uses it: one TLS stack,
-# not two.
+# not two. The browser build uses the browser's own WebSocket instead.
 tungstenite = { version = "0.28.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+
+# The browser build: the page, its storage, its file pickers and its socket.
+[target.'cfg(target_family = "wasm")'.dependencies]
+js-sys = "0.3"
+gpui_platform_web = { version = "0.3.0", default-features = false }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Blob", "BlobPropertyBag", "CloseEvent", "Document", "Element", "Event", "EventTarget",
+    "File", "FileList", "HtmlAnchorElement", "HtmlElement", "HtmlInputElement", "Location",
+    "MessageEvent", "Storage", "Url", "WebSocket", "BinaryType", "Window", "console",
+] }
 
 [dev-dependencies]
 # The test window and simulated key presses, for the tests that drive the

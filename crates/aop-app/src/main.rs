@@ -44,6 +44,8 @@ mod usage;
 mod versions;
 mod viewport;
 mod views;
+#[cfg(target_family = "wasm")]
+mod web;
 #[cfg(test)]
 mod web_export;
 mod workspace;
@@ -60,6 +62,12 @@ use gpui::{
     prelude::*, px, size,
 };
 
+/// The browser build is started by the page, which calls the exported
+/// `start` with its options once the module has loaded; see `web.rs`.
+#[cfg(target_family = "wasm")]
+fn main() {}
+
+#[cfg(not(target_family = "wasm"))]
 fn main() {
     alterion_shell::identity::init(&identity::IDENTITY);
 
@@ -107,11 +115,11 @@ fn main() {
             match launcher_handshake() {
                 Some(go) => {
                     cx.spawn(async move |cx| {
-                        let since = std::time::Instant::now();
+                        let since = web_time::Instant::now();
                         while !go.exists() && since.elapsed() < GO_TIMEOUT {
                             cx.background_executor().timer(std::time::Duration::from_millis(15)).await;
                         }
-                        let _ = std::fs::remove_file(&go);
+                        let _ = alterion_fs::remove_file(&go);
                         cx.update(open_main_window);
                     })
                     .detach();
@@ -135,10 +143,12 @@ fn main() {
         });
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// How long the editor waits for the launcher's splash to close before it
 /// opens its window regardless.
 const GO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+#[cfg(not(target_family = "wasm"))]
 /// When this copy was started by the launcher: say it is ready, and return
 /// the file whose appearance means the splash has gone.
 fn launcher_handshake() -> Option<std::path::PathBuf> {
@@ -146,7 +156,7 @@ fn launcher_handshake() -> Option<std::path::PathBuf> {
     let go = std::env::var_os("AOP_GO_FILE")?;
     // A ready file that cannot be written leaves the launcher to its own
     // timeout, which is slower but not stuck.
-    if let Err(why) = std::fs::write(&ready, b"ready") {
+    if let Err(why) = alterion_fs::write(&ready, b"ready") {
         applog::applog!("ready file: {why}");
     }
     Some(go.into())
@@ -178,6 +188,8 @@ fn open_main_window(cx: &mut App) {
         },
         |window, cx| {
             let state = cx.new(|_| state::from_command_line());
+            #[cfg(target_family = "wasm")]
+            web::adopt(&state, cx);
             cx.new(|cx| workspace::Workspace::new(state, window, cx))
         },
     );
@@ -195,6 +207,7 @@ fn open_main_window(cx: &mut App) {
     .detach();
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// The plan this launch was asked to open, if it was asked to open one.
 ///
 /// A relative path is resolved here, in the process that was handed it, since

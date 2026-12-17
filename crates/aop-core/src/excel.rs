@@ -182,6 +182,9 @@ pub fn save(path: &std::path::Path, project: &Project) -> Result<(), ExcelError>
         }
     }
 
+    #[cfg(target_family = "wasm")]
+    alterion_fs::write(path, book.save_to_buffer().map_err(wrote)?)?;
+    #[cfg(not(target_family = "wasm"))]
     book.save(path).map_err(wrote)?;
     Ok(())
 }
@@ -196,7 +199,9 @@ fn wrote(error: rust_xlsxwriter::XlsxError) -> ExcelError {
 /// columns have been reordered or partly deleted still reads. A row without a
 /// name is the end of the plan, not an error.
 pub fn open(path: &std::path::Path) -> Result<Project, ExcelError> {
-    use calamine::{open_workbook_auto, Data, Reader};
+    #[cfg(not(target_family = "wasm"))]
+    use calamine::open_workbook_auto;
+    use calamine::{Data, Reader};
 
     // Delimited text has no workbook to open, and no headings of this
     // application's own to count on, so it goes through the import wizard's
@@ -218,6 +223,12 @@ pub fn open(path: &std::path::Path) -> Result<Project, ExcelError> {
             .map_err(|_| ExcelError::NoTasks);
     }
 
+    // The browser's disk is not one calamine can open by path, so there the
+    // workbook is read from its bytes.
+    #[cfg(target_family = "wasm")]
+    let mut book = calamine::open_workbook_auto_from_rs(std::io::Cursor::new(alterion_fs::read(path)?))
+        .map_err(|error| ExcelError::NotAWorkbook(error.to_string()))?;
+    #[cfg(not(target_family = "wasm"))]
     let mut book =
         open_workbook_auto(path).map_err(|error| ExcelError::NotAWorkbook(error.to_string()))?;
 
@@ -381,9 +392,10 @@ pub fn open(path: &std::path::Path) -> Result<Project, ExcelError> {
 ///
 /// Absent is not an error: plenty of workbooks are just a task list, and a
 /// plan with no resources is a perfectly good plan.
-fn read_resources<R>(book: &mut R, project: &mut Project)
+fn read_resources<RS, R>(book: &mut R, project: &mut Project)
 where
-    R: calamine::Reader<std::io::BufReader<std::fs::File>>,
+    RS: std::io::Read + std::io::Seek,
+    R: calamine::Reader<RS>,
 {
     use crate::model::{Resource, ResourceKind};
 
@@ -500,7 +512,7 @@ mod tests {
         // Two test runs at once would otherwise write the same file and read
         // back each other's workbook, so the process id goes in the path.
         let dir = std::env::temp_dir().join(format!("aop-excel-tests-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = alterion_fs::create_dir_all(&dir);
         dir.join(name)
     }
 
@@ -513,7 +525,7 @@ mod tests {
         let back = open(&path).expect("read");
         assert_eq!(back.tasks.len(), project.tasks.len());
         assert_eq!(back.tasks[1].name, project.tasks[1].name);
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -531,7 +543,7 @@ mod tests {
             levels,
             project.tasks.iter().map(|t| t.outline_level).collect::<Vec<_>>()
         );
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -542,7 +554,7 @@ mod tests {
 
         let back = open(&path).expect("read");
         assert_eq!(back.links.len(), project.links.len());
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -562,7 +574,7 @@ mod tests {
             (back.resources[0].standard_rate - project.resources[0].standard_rate).abs() < 0.01,
             "the rate has to survive or costs come back wrong"
         );
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -578,7 +590,7 @@ mod tests {
         let back = open(&path).expect("read");
         assert_eq!(back.tasks.len(), 1);
         assert!(back.resources.is_empty());
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -595,7 +607,7 @@ mod tests {
 
         let back = open(&path).expect("read");
         assert_eq!(back.tasks[0].name, "Ledger Unit Test");
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -608,7 +620,7 @@ mod tests {
         book.save(&path).unwrap();
 
         assert!(matches!(open(&path), Err(ExcelError::NoTasks)));
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -628,7 +640,7 @@ mod tests {
         assert_eq!(back.tasks.len(), 1);
         assert_eq!(back.tasks[0].name, "Survey the site");
         assert_eq!(back.tasks[0].duration_minutes, 1440, "3 days of 8 hours");
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -644,7 +656,7 @@ mod tests {
 
         let back = open(&path).expect("read");
         assert_eq!(back.tasks.len(), 2);
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]

@@ -165,14 +165,14 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Project, FileError> {
 pub fn save(path: &Path, project: &Project) -> Result<PathBuf, FileError> {
     let path = with_extension(path);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        alterion_fs::create_dir_all(parent)?;
     }
-    std::fs::write(&path, to_bytes(project)?)?;
+    alterion_fs::write(&path, to_bytes(project)?)?;
     Ok(path)
 }
 
 pub fn open(path: &Path) -> Result<Project, FileError> {
-    from_bytes(&std::fs::read(path)?)
+    from_bytes(&alterion_fs::read(path)?)
 }
 
 /// Which readers can produce a plan, and the extensions that pick them.
@@ -199,7 +199,7 @@ pub fn open_any(path: &Path) -> Result<Project, String> {
     let mut project = if matches!(extension.as_str(), "xlsx" | "xlsm" | "xls" | "ods" | "csv" | "txt") {
         crate::excel::open(path).map_err(|e| e.to_string())?
     } else if extension == "mpx" {
-        from_mpx(&std::fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?
+        from_mpx(&alterion_fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?
     } else if IMPORTED_EXTENSIONS.contains(&extension.as_str()) {
         crate::mspdi::open(path).map_err(|e| e.to_string())?
     } else {
@@ -658,7 +658,7 @@ mod tests {
             project.tasks.push(crate::model::Task::new(id, name, 480));
         }
         let dir = std::env::temp_dir().join(format!("aop-open-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = alterion_fs::create_dir_all(&dir);
         let path = dir.join("plan.aprj");
         save(&path, &project).expect("written");
 
@@ -670,7 +670,7 @@ mod tests {
                 task.name
             );
         }
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
 

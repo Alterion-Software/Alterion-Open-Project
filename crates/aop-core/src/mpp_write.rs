@@ -23,6 +23,9 @@ use crate::parity::AccrueAt;
 /// The path is used exactly as given. A template (`.mpt`) is the same
 /// compound file as a plan, so saving one is this call with that extension.
 pub fn save(project: &Project, path: &Path) -> Result<(), mpp::MppError> {
+    #[cfg(target_family = "wasm")]
+    return alterion_fs::write(path, mpp::to_bytes(&plan(project))?).map_err(mpp::MppError::from);
+    #[cfg(not(target_family = "wasm"))]
     mpp::write(&plan(project), path)
 }
 
@@ -465,11 +468,11 @@ mod tests {
         crate::schedule(&mut original).expect("the sample schedules");
 
         let dir = std::env::temp_dir().join("aop-mpp-write-test");
-        std::fs::create_dir_all(&dir).unwrap();
+        alterion_fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Harbour.mpp");
         save(&original, &path).expect("the plan saves");
         let read = crate::mpp::open(&path).expect("the saved file opens");
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
 
         assert_eq!(read.name, original.name);
         assert_eq!(read.author, original.author);
@@ -603,11 +606,11 @@ mod tests {
         crate::schedule(&mut original).expect("the sample schedules");
 
         let dir = std::env::temp_dir().join("aop-mpp-write-costs");
-        std::fs::create_dir_all(&dir).unwrap();
+        alterion_fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Harbour.mpp");
         save(&original, &path).expect("the plan saves");
         let read = crate::mpp::open(&path).expect("the saved file opens");
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
 
         let (want, got) = (&original.tasks[dive], &read.tasks[dive]);
         assert_eq!(got.fixed_cost, want.fixed_cost);
@@ -646,14 +649,14 @@ mod tests {
         // A template is the same compound file under its own extension; the
         // writer must not rename it to .mpp.
         let dir = std::env::temp_dir().join("aop-mpp-write-template");
-        std::fs::create_dir_all(&dir).unwrap();
+        alterion_fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Harbour.mpt");
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
         save(&sample(), &path).expect("the template saves");
         assert!(path.exists());
         assert!(!path.with_extension("mpp").exists());
         assert_eq!(crate::mpp::open(&path).expect("it opens").tasks.len(), sample().tasks.len());
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]

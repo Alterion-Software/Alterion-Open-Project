@@ -191,7 +191,7 @@ pub fn survey(path: &std::path::Path) -> Result<Vec<Sheet>, SheetError> {
     // single sheet with no types, which the rest of the wizard already copes
     // with because a stranger's workbook is often typed no better.
     if is_delimited_text(path) {
-        let bytes = std::fs::read(path)?;
+        let bytes = alterion_fs::read(path)?;
         let name = path
             .file_stem()
             .map(|stem| stem.to_string_lossy().to_string())
@@ -3373,7 +3373,7 @@ mod tests {
         use rust_xlsxwriter::Workbook;
 
         let dir = std::env::temp_dir().join(format!("aop-sheet-tests-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch");
+        alterion_fs::create_dir_all(&dir).expect("scratch");
         let path = dir.join("foreign.xlsx");
 
         let mut book = Workbook::new();
@@ -3397,18 +3397,18 @@ mod tests {
         let outcome = import(&sheets[1]);
         assert_eq!(outcome.report.tasks, 1);
         assert_eq!(outcome.project.tasks[0].name, "Survey the site");
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
     fn a_file_that_is_not_a_workbook_is_refused_rather_than_read() {
         let dir = std::env::temp_dir().join(format!("aop-sheet-tests-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch");
+        alterion_fs::create_dir_all(&dir).expect("scratch");
         // Not .txt, which is now read as delimited text, as Project reads it.
         let path = dir.join("notes.docx");
-        std::fs::write(&path, "this is not a workbook").expect("written");
+        alterion_fs::write(&path, "this is not a workbook").expect("written");
         assert!(matches!(survey(&path), Err(SheetError::NotAWorkbook(_))));
-        let _ = std::fs::remove_file(&path);
+        let _ = alterion_fs::remove_file(&path);
     }
 
     #[test]
@@ -3460,9 +3460,9 @@ mod tests {
     #[test]
     fn a_csv_goes_through_the_wizard_and_comes_out_a_plan() {
         let dir = std::env::temp_dir().join(format!("aop-sheet-csv-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch");
+        alterion_fs::create_dir_all(&dir).expect("scratch");
         let path = dir.join("plan.csv");
-        std::fs::write(
+        alterion_fs::write(
             &path,
             "Task Name,Duration,Start,Predecessors\nDesign,3d,2026-08-17,\nBuild,5d,,1\n\"Test, then ship\",2d,,2\n",
         )
@@ -3478,6 +3478,6 @@ mod tests {
 
         let opened = crate::excel::open(&path).expect("and opens directly");
         assert_eq!(opened.tasks.len(), 3);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = alterion_fs::remove_dir_all(&dir);
     }
 }

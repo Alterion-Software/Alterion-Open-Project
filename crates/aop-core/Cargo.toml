@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# std::fs on the desktop; a disk kept in IndexedDB in the browser build.
+alterion-fs = { path = "../../../shell-web/crates/alterion-fs" }
 alterion-mpp-parser.workspace = true
 calamine = "0.39"
 chrono.workspace = true
@@ -15,3 +17,6 @@ rmp-serde = "1.3.1"
 rust_xlsxwriter = "0.102"
 serde.workspace = true
 serde_json.workspace = true
+# std::time::Instant and SystemTime on the desktop (re-exported, the same
+# types); the browser's clock in a wasm build, where std's panics.
+web-time = "1.1"
