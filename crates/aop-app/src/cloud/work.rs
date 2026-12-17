@@ -78,9 +78,9 @@ impl std::fmt::Debug for Pass {
 
 impl Pass {
     /// A token that will still be good when the call lands.
-    fn token(&mut self) -> Result<String, String> {
+    async fn token(&mut self) -> Result<String, String> {
         match self {
-            Pass::Account(session) => token_for(session),
+            Pass::Account(session) => token_for(session).await,
             Pass::DuneSpan(token) => Ok(token.clone()),
         }
     }
@@ -104,10 +104,10 @@ pub type Carried<T> = (Pass, Result<T, String>);
 /// Renewing here rather than at the call site is the whole reason these
 /// functions take the session: `access_token` can go to the network, so it
 /// belongs on this side of the thread boundary too.
-fn token_for(session: &mut Session) -> Result<String, String> {
+async fn token_for(session: &mut Session) -> Result<String, String> {
     session
-        .access_token()
-        .map(str::to_string)
+        .access_token_async()
+        .await
         .map_err(|error: SignInError| error.to_string())
 }
 
@@ -120,7 +120,7 @@ fn token_for(session: &mut Session) -> Result<String, String> {
 /// keeping a copy of a plan nobody can sync. So the error comes back as
 /// itself rather than as a sentence about itself.
 pub async fn sync(mut pass: Pass, offer: Offer) -> (Pass, Result<Pushed, collab::CollabError>) {
-    let token = match pass.token() {
+    let token = match pass.token().await {
         Ok(token) => token,
         Err(why) => return (pass, Err(collab::CollabError::Refused(why))),
     };
@@ -162,7 +162,7 @@ pub async fn snapshot(
     head: i64,
     plan: Project,
 ) -> Carried<()> {
-    let token = match pass.token() {
+    let token = match pass.token().await {
         Ok(token) => token,
         Err(why) => return (pass, Err(why)),
     };
@@ -174,7 +174,7 @@ pub async fn snapshot(
 
 /// Fetch a whole plan, for when replaying is no longer possible.
 pub async fn fetch(mut pass: Pass, server: String, project: String) -> Carried<Fetched> {
-    let token = match pass.token() {
+    let token = match pass.token().await {
         Ok(token) => token,
         Err(why) => return (pass, Err(why)),
     };
@@ -211,7 +211,7 @@ pub async fn fetch(mut pass: Pass, server: String, project: String) -> Carried<F
 /// are real to anybody who tried a few. So the message covers both, because
 /// both are true as far as anybody here can tell.
 pub async fn open(mut pass: Pass, server: String, project: String) -> Carried<Opened> {
-    let token = match pass.token() {
+    let token = match pass.token().await {
         Ok(token) => token,
         Err(why) => return (pass, Err(why)),
     };
@@ -307,7 +307,7 @@ async fn claim_then_open(
 
 /// Who a plan is shared with.
 pub async fn sharing(mut pass: Pass, server: String, project: String) -> Carried<collab::Sharing> {
-    let token = match pass.token() {
+    let token = match pass.token().await {
         Ok(token) => token,
         Err(why) => return (pass, Err(why)),
     };
@@ -341,7 +341,7 @@ pub async fn adjust(
     project: String,
     adjust: Adjust,
 ) -> Carried<collab::Sharing> {
-    let token = match pass.token() {
+    let token = match pass.token().await {
         Ok(token) => token,
         Err(why) => return (pass, Err(why)),
     };
@@ -366,7 +366,7 @@ pub async fn publish(
     name: String,
     plan: Project,
 ) -> Carried<Created> {
-    let token = match pass.token() {
+    let token = match pass.token().await {
         Ok(token) => token,
         Err(why) => return (pass, Err(why)),
     };
@@ -380,7 +380,7 @@ pub async fn publish(
 /// is a different claim from "the server agrees this is the latest version",
 /// and only one of them is worth showing a planner.
 pub async fn standing(mut pass: Pass, server: String, project: String) -> Carried<Standing> {
-    let token = match pass.token() {
+    let token = match pass.token().await {
         Ok(token) => token,
         Err(why) => return (pass, Err(why)),
     };
@@ -413,7 +413,7 @@ pub async fn live_token(
 ) -> Carried<(String, crate::cloud::health::Speaks, Option<String>)> {
     // The token first, so a session that cannot be renewed fails on the thing
     // that actually stopped it rather than on a health check.
-    let token = match pass.token() {
+    let token = match pass.token().await {
         Ok(token) => token,
         Err(why) => return (pass, Err(why)),
     };
@@ -432,8 +432,8 @@ pub async fn live_token(
 /// here that nobody is waiting for: it happens after somebody comes back from
 /// the provider's account page, and if it fails the card goes on saying what
 /// it already said.
-pub fn refresh_account(mut session: Session) -> Handed<crate::cloud::Account> {
-    let outcome = session.refresh_account().map_err(|error| error.to_string());
+pub async fn refresh_account(mut session: Session) -> Handed<crate::cloud::Account> {
+    let outcome = session.refresh_account_async().await.map_err(|error| error.to_string());
     (session, outcome)
 }
 
@@ -441,6 +441,6 @@ pub fn refresh_account(mut session: Session) -> Handed<crate::cloud::Account> {
 ///
 /// Returns only what to say, because there is nothing to hand back: a person
 /// who pressed Sign out is signed out whatever the server managed.
-pub fn sign_out(session: Session) -> Result<(), String> {
-    crate::cloud::sign_out(&session).map_err(|error| error.to_string())
+pub async fn sign_out(session: Session) -> Result<(), String> {
+    crate::cloud::sign_out_async(session).await.map_err(|error| error.to_string())
 }

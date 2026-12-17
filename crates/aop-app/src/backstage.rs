@@ -3690,13 +3690,17 @@ impl Backstage {
             cx,
         ))
         .child(opt_head("Updates", false, cx))
-        .child(opt_note(
-            "Nothing is downloaded or installed without being asked for. Turning the check off stops it happening at all, including at start up.",
-            cx,
-        ))
-        .child(state_check(&state, "opt-update-check", "Check for a newer version", update_check, |s| {
-            s.update_check = !s.update_check
-        }, cx))
+        // A page is always the version its server has, so the browser build
+        // has no update to look for; what changed is still worth showing.
+        .when(cfg!(not(target_family = "wasm")), |page| {
+            page.child(opt_note(
+                "Nothing is downloaded or installed without being asked for. Turning the check off stops it happening at all, including at start up.",
+                cx,
+            ))
+            .child(state_check(&state, "opt-update-check", "Check for a newer version", update_check, |s| {
+                s.update_check = !s.update_check
+            }, cx))
+        })
         .child(state_check(&state, "opt-patch-notes", "Show what changed after an update", patch_notes, |s| {
             s.patch_notes = !s.patch_notes
         }, cx))
@@ -3727,17 +3731,21 @@ impl Backstage {
                 cx,
             ))
         })
-        .child(opt_head("AI assistant", false, cx))
-        .child(opt_note(
-            "An assistant such as Claude Code can connect from this computer through alterion-mcp to read and edit the open plan. You are asked the first time it connects, and its changes can be undone like your own.",
-            cx,
-        ))
-        .child(state_check(&state, "opt-ai-access", "Let AI assistants connect", ai_access, |s| {
-            s.ai_access = !s.ai_access
-        }, cx))
+        // The assistant connects through a local socket, which a page in a
+        // browser does not have, so the browser build has nothing to offer.
+        .when(cfg!(not(target_family = "wasm")), |page| {
+            page.child(opt_head("AI assistant", false, cx))
+                .child(opt_note(
+                    "An assistant such as Claude Code can connect from this computer through alterion-mcp to read and edit the open plan. You are asked the first time it connects, and its changes can be undone like your own.",
+                    cx,
+                ))
+                .child(state_check(&state, "opt-ai-access", "Let AI assistants connect", ai_access, |s| {
+                    s.ai_access = !s.ai_access
+                }, cx))
+        })
         // Only while there is something to forget, for the same reason the
         // skipped version above is only shown while there is one.
-        .when(ai_always, |page| {
+        .when(ai_always && cfg!(not(target_family = "wasm")), |page| {
             page.child(setting(
                 "Always allowed",
                 "Assistants connect without asking.",

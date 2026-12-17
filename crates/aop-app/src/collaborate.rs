@@ -41,7 +41,7 @@ pub fn sign_out(state: &Entity<AppState>, cx: &mut App) {
         return;
     };
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
         move || cloud::work::sign_out(session),
         move |outcome, cx| match outcome {
@@ -333,7 +333,7 @@ pub fn refresh_account(state: &Entity<AppState>, cx: &mut App) {
         return;
     };
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
         move || cloud::work::refresh_account(session),
         move |done, cx| match done {
