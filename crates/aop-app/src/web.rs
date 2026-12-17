@@ -179,6 +179,9 @@ struct Host {
     on_save: Option<js_sys::Function>,
     on_ready: Option<js_sys::Function>,
     on_error: Option<js_sys::Function>,
+    on_selection: Option<js_sys::Function>,
+    /// The selection the page was last told about.
+    selection: Vec<usize>,
 }
 
 /// Remember the plan's state once the window has made it, and tell the page
@@ -190,6 +193,28 @@ pub fn adopt(state: &gpui::Entity<crate::state::AppState>, cx: &mut App) {
         host.state = Some(state.downgrade());
         host.on_ready.clone()
     });
+    // Every change to the plan's state notifies; the page hears about the
+    // ones that moved the selection.
+    cx.observe(state, |state, cx| {
+        let selection = state.read(cx).selection.clone();
+        let callback = HOST.with(|host| {
+            let mut host = host.borrow_mut();
+            if host.selection == selection {
+                return None;
+            }
+            host.selection = selection;
+            host.on_selection.clone()
+        });
+        if let Some(callback) = callback {
+            // After this update, so a page that asks for the tasks straight
+            // away does not find the state mid-change.
+            wasm_bindgen_futures::spawn_local(async move {
+                let tasks = selected_tasks().unwrap_or_else(|_| "[]".into());
+                let _ = callback.call1(&JsValue::NULL, &JsValue::from_str(&tasks));
+            });
+        }
+    })
+    .detach();
     if let Some(ready) = ready {
         // After this frame, so the window is there to be talked to.
         cx.defer(move |_| {
@@ -455,6 +480,77 @@ pub fn selected_tasks() -> Result<String, JsValue> {
     with_state(|s| {
         let picked: Vec<_> = s.selection.iter().filter_map(|&row| s.project.tasks.get(row)).collect();
         serde_json::to_string(&picked).unwrap_or_else(|_| "[]".into())
+    })
+}
+
+/// Called with the selected tasks, as JSON in the form `selectedTasks`
+/// returns, whenever the selection changes.
+#[wasm_bindgen(js_name = onSelection)]
+pub fn on_selection(callback: js_sys::Function) {
+    HOST.with(|host| host.borrow_mut().on_selection = Some(callback));
+}
+
+/// Who the page has signed in, for `setSession`.
+#[derive(serde::Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Profile {
+    subject: String,
+    name: String,
+    email: String,
+    picture: Option<String>,
+    /// Seconds the token is good for. An hour when the page does not say.
+    expires_in: Option<i64>,
+    /// The identity provider the token is from, when it is not the one in
+    /// Options.
+    issuer: Option<String>,
+}
+
+/// Sign the application in with a token the page already holds, so a person
+/// signed in to the host is signed in here too. `profile` is
+/// `{ subject, name, email, picture?, expiresIn?, issuer? }`.
+///
+/// The token is not renewed here and not kept across reloads: call this
+/// again with a fresh one before `expiresIn` runs out, and after a reload.
+/// `setSession(null)` signs out here without revoking anything, since the
+/// page owns the token.
+#[wasm_bindgen(js_name = setSession)]
+pub fn set_session(token: Option<String>, profile: JsValue) -> Result<(), JsValue> {
+    let Some(token) = token.filter(|token| !token.trim().is_empty()) else {
+        return with_state(|s| {
+            s.session = None;
+            s.account = None;
+            s.device = None;
+            s.stop_live(None);
+            s.status = "Signed out".into();
+        });
+    };
+    let profile: Profile = if profile.is_null() || profile.is_undefined() {
+        Profile::default()
+    } else {
+        let text: String = js_sys::JSON::stringify(&profile)?.into();
+        serde_json::from_str(&text).map_err(|why| JsValue::from_str(&why.to_string()))?
+    };
+    with_state(move |s| {
+        let issuer = profile.issuer.clone().unwrap_or_else(|| s.idp_issuer.trim().to_string());
+        let name = if profile.name.trim().is_empty() {
+            profile.email.split('@').next().unwrap_or_default().to_string()
+        } else {
+            profile.name.clone()
+        };
+        let account = alterion_shell::cloud::Account {
+            subject: profile.subject,
+            name,
+            email: profile.email,
+            picture: profile.picture,
+        };
+        let session = alterion_shell::cloud::Session::from_host(
+            &issuer,
+            s.idp_client_id.trim(),
+            token,
+            profile.expires_in.unwrap_or(3600),
+            account,
+        );
+        s.sign_in_landed(Ok(session));
     })
 }
 

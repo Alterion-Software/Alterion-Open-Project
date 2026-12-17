@@ -36,5 +36,5 @@ if [[ "$profile" == wasm ]] && command -v wasm-opt > /dev/null; then
         "$dist/aop_bg.wasm" -o "$dist/aop_bg.wasm"
 fi
 
-cp "$here/index.html" "$here/aop-host.js" "$dist/"
+cp "$here/index.html" "$here/aop-host.js" "$here/host-example.html" "$dist/"
 ls -la "$dist"

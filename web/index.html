@@ -12,9 +12,16 @@
 <script type="module">
   import { boot } from "./aop-host.js";
   // A plan to open can be named in the address: index.html?plan=URL, and the
-  // renderer chosen with ?backend=webgl or ?backend=webgpu.
+  // renderer chosen with ?backend=webgl or ?backend=webgpu. A host page that
+  // loads this in an iframe names its own origin with ?origin=https://... to
+  // talk to it through postMessage (see aop-host.js).
   const query = new URLSearchParams(location.search);
-  boot({ planUrl: query.get("plan"), backend: query.get("backend") || "webgl" });
+  const origin = query.get("origin");
+  boot({
+    planUrl: query.get("plan"),
+    backend: query.get("backend") || "webgl",
+    bridge: origin ? { origin } : undefined,
+  });
 </script>
 </body>
 </html>
