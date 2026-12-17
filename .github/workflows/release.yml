@@ -293,6 +293,9 @@ jobs:
     # jobs to add it: the release job reruns with it and rewrites the sums.
     needs: [version]
     runs-on: macos-latest
+    # The Developer ID certificate and notary credentials are secrets of the
+    # release-signing environment, beside the GPG key.
+    environment: release-signing
     steps:
       - uses: actions/checkout@v4
       - name: Sibling repositories
@@ -317,7 +320,7 @@ jobs:
         # NOTARY_PROFILE. Without them the image is signed ad hoc, as before,
         # and macOS asks people to allow it in Privacy & Security.
         #
-        # Secrets:
+        # Secrets (in the release-signing environment):
         #   MACOS_CERTIFICATE_P12       base64 of the exported Developer ID Application .p12
         #   MACOS_CERTIFICATE_PASSWORD  the password set when exporting it
         #   Notarisation, either an App Store Connect API key:

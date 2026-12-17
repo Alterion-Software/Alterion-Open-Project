@@ -139,8 +139,9 @@ Signing uses the hardened runtime, which notarisation requires. No extra
 entitlements are needed. Each executable in `Contents/MacOS` (the editor, the
 launcher and `alterion-mcp`) is signed on its own, then the bundle over them.
 
-The release workflow does all of this on GitHub when these repository secrets
-are set (Settings, Secrets and variables, Actions):
+The release workflow does all of this on GitHub when these secrets are set in
+the `release-signing` environment (Settings, Environments, release-signing,
+Environment secrets):
 
 | Secret | What it holds |
 |---|---|
