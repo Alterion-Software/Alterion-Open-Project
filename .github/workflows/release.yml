@@ -190,17 +190,32 @@ jobs:
         run: .github/scripts/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
       - name: Compile the shaders
-        run: cargo check --release -p gpui_renderer_d3d11
-      - name: Collect
+        # cargo reports where each build script wrote its output; take
+        # gpui_renderer_d3d11's out_dir from that rather than guessing a path.
         run: |
-          # Wherever cargo put them: ask it for the target directory rather
-          # than assuming ./target, and take the build script's own output.
-          mkdir -p dist/shaders
-          target="$(cargo metadata --format-version 1 --no-deps | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
-          echo "target directory: $target"
-          find "$target" -path '*gpui_renderer_d3d11-*' -name '*.cso' -exec cp {} dist/shaders/ \;
-          ls dist/shaders
-          [ -n "$(ls dist/shaders)" ] || { echo "::error::no .cso files under $target"; exit 1; }
+          cargo check --release -p gpui_renderer_d3d11 --message-format=json > build.json
+          python - <<'EOF'
+          import json, pathlib, shutil
+          out = None
+          for line in open("build.json", encoding="utf-8"):
+              try:
+                  m = json.loads(line)
+              except ValueError:
+                  continue
+              if m.get("reason") == "build-script-executed" and "gpui_renderer_d3d11" in m.get("package_id", ""):
+                  out = pathlib.Path(m["out_dir"])
+          if out is None:
+              raise SystemExit("::error::cargo reported no build script run for gpui_renderer_d3d11")
+          print("out_dir:", out)
+          dest = pathlib.Path("dist/shaders")
+          dest.mkdir(parents=True, exist_ok=True)
+          found = sorted(out.glob("*.cso"))
+          for f in found:
+              shutil.copy(f, dest / f.name)
+              print(" ", f.name, f.stat().st_size)
+          if not found:
+              raise SystemExit(f"::error::no .cso files in {out}: {sorted(p.name for p in out.iterdir())}")
+          EOF
       - uses: actions/upload-artifact@v4
         with:
           name: windows-shaders
