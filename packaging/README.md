@@ -136,7 +136,22 @@ xcrun notarytool store-credentials alterion \
 ```
 
 Signing uses the hardened runtime, which notarisation requires. No extra
-entitlements are needed, and `--deep` signs the launcher along with the editor.
+entitlements are needed. Each executable in `Contents/MacOS` (the editor, the
+launcher and `alterion-mcp`) is signed on its own, then the bundle over them.
+
+The release workflow does all of this on GitHub when these repository secrets
+are set (Settings, Secrets and variables, Actions):
+
+| Secret | What it holds |
+|---|---|
+| `MACOS_CERTIFICATE_P12` | The Developer ID Application certificate and its private key, exported from Keychain Access as a `.p12`, then base64 encoded: `base64 -i cert.p12 \| pbcopy` |
+| `MACOS_CERTIFICATE_PASSWORD` | The password chosen when exporting the `.p12` |
+| `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` | An App Store Connect API key (Users and Access, Integrations, Team Keys, role Developer): the `.p8` file's text, its key ID and the issuer ID |
+| or `APPLE_ID`, `APPLE_APP_PASSWORD`, `APPLE_TEAM_ID` | An Apple ID, an app-specific password from account.apple.com, and the team ID |
+
+Without the certificate the image is signed ad hoc, as before. With the
+certificate but neither notarisation set, it is signed but Gatekeeper still
+warns.
 
 The release workflow does neither: its `.dmg` is signed ad hoc, so the
 Gatekeeper prompt above applies to every release built by Actions.

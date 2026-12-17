@@ -162,8 +162,15 @@ step "Signing"
 if [ -n "${SIGN_ID:-}" ]; then
   # The hardened runtime is what notarisation requires. gpui draws the window
   # itself and nothing runs outside this bundle, so no extra entitlements are
-  # needed. `--deep` signs the launcher in Contents/MacOS as well.
-  codesign --force --deep --options runtime --timestamp \
+  # needed. Inside out: every executable in Contents/MacOS (the app, its
+  # launcher and the MCP bridge) gets its own signature with a timestamp,
+  # since the notary rejects helpers that `--deep` alone covered, then the
+  # bundle is sealed over them.
+  for exe in "$app/Contents/MacOS/"*; do
+    [ -f "$exe" ] && [ -x "$exe" ] || continue
+    codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$exe"
+  done
+  codesign --force --options runtime --timestamp \
     --sign "$SIGN_ID" "$app"
   codesign --verify --strict --verbose=2 "$app" 2>&1 | sed 's/^/  /'
   echo "  signed as $SIGN_ID"
@@ -192,7 +199,18 @@ step "Notarising"
 if [ -n "${NOTARY_PROFILE:-}" ] && [ -n "${SIGN_ID:-}" ]; then
   # Apple staples its verdict onto the image so Gatekeeper can check it
   # without going online.
-  xcrun notarytool submit "$dmg" --keychain-profile "$NOTARY_PROFILE" --wait
+  # NOTARY_KEYCHAIN names the keychain holding the profile when it is not the
+  # login one (the release workflow keeps it in a throwaway keychain).
+  out="$(xcrun notarytool submit "$dmg" --keychain-profile "$NOTARY_PROFILE" \
+    ${NOTARY_KEYCHAIN:+--keychain "$NOTARY_KEYCHAIN"} --wait 2>&1)" || true
+  printf '%s\n' "$out" | sed 's/^/  /'
+  if ! printf '%s\n' "$out" | grep -q "status: Accepted"; then
+    # The log says which binary or signature Apple refused.
+    id="$(printf '%s\n' "$out" | sed -n 's/^ *id: //p' | head -1)"
+    [ -n "$id" ] && xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" \
+      ${NOTARY_KEYCHAIN:+--keychain "$NOTARY_KEYCHAIN"} || true
+    die "notarisation was not accepted"
+  fi
   xcrun stapler staple "$dmg"
   echo "  notarised and stapled"
 elif [ -n "${SIGN_ID:-}" ]; then
