@@ -155,7 +155,7 @@ Pushing a `v<version>` tag builds everything on GitHub Actions
 | Linux | `ubuntu-latest` | `.tar.gz`, `.deb`, `.rpm`, `.AppImage` |
 | Linux compat | `ubuntu-22.04` | the same, named `...-x86_64-linux-compat.*` |
 | Windows | `ubuntu-latest`, cross-built | `AlterionOpenProject-<version>-setup.exe` |
-| macOS | `macos-14` | `AlterionOpenProject-<version>.dmg` (universal) |
+| macOS | `macos-latest` | `AlterionOpenProject-<version>.dmg` (universal) |
 | Release | `ubuntu-latest` | `SHA256SUMS`, `SHA256SUMS.asc`, `latest`, and a draft release holding all of it |
 
 The tag must be `v` followed by the version in `Cargo.toml`, and

@@ -227,7 +227,7 @@ jobs:
     # rather than sent looking for a file that is not there. Rerun the failed
     # jobs to add it: the release job reruns with it and rewrites the sums.
     needs: [version]
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Sibling repositories

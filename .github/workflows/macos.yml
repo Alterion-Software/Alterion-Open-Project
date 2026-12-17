@@ -29,7 +29,7 @@ jobs:
     name: macOS universal (dmg)
     # Apple silicon runner. The build is universal either way (the script joins
     # both architectures with lipo), so this only affects build speed.
-    runs-on: macos-14
+    runs-on: macos-latest
 
     steps:
       - uses: actions/checkout@v4
