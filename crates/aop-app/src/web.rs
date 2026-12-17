@@ -38,6 +38,8 @@ impl Options {
 #[wasm_bindgen(js_name = start)]
 pub fn start(options: JsValue) {
     gpui_platform::web_init();
+    std::panic::set_hook(Box::new(crashed));
+    listen_for_drops();
     alterion_shell::identity::init(&crate::identity::IDENTITY);
     applog::start();
     let options = Options::read(&options);
@@ -64,6 +66,102 @@ fn run(options: Options) {
         });
 }
 
+// ------------------------------------------------- a panic, and a file dropped
+
+#[wasm_bindgen(inline_js = r#"
+export function show_crash(message) {
+    if (document.getElementById("aop-crash")) return;
+    const cover = document.createElement("div");
+    cover.id = "aop-crash";
+    cover.setAttribute("role", "alertdialog");
+    cover.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;" +
+        "align-items:center;justify-content:center;background:rgba(20,22,26,.82);" +
+        "font:14px/1.5 system-ui,sans-serif;color:#1d1f23";
+    const card = document.createElement("div");
+    card.style.cssText = "background:#fff;border-radius:8px;padding:24px 28px;max-width:560px;" +
+        "box-shadow:0 12px 40px rgba(0,0,0,.4)";
+    const heading = document.createElement("h2");
+    heading.textContent = "Something went wrong";
+    heading.style.cssText = "margin:0 0 8px;font-size:18px";
+    const text = document.createElement("p");
+    text.textContent = "Alterion Open Project stopped and cannot carry on in this tab. " +
+        "Reload to start it again: plans saved in the browser are kept, and a plan " +
+        "with unsaved changes is offered back from its last recovery snapshot.";
+    text.style.margin = "0 0 12px";
+    const detail = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "Details";
+    const pre = document.createElement("pre");
+    pre.textContent = message;
+    pre.style.cssText = "white-space:pre-wrap;font-size:12px;max-height:200px;overflow:auto;" +
+        "background:#f3f4f6;padding:8px;border-radius:4px";
+    detail.append(summary, pre);
+    const reload = document.createElement("button");
+    reload.textContent = "Reload";
+    reload.style.cssText = "margin-top:16px;padding:6px 18px;border:0;border-radius:4px;" +
+        "background:#2e5f64;color:#fff;font:inherit;cursor:pointer";
+    reload.onclick = () => location.reload();
+    card.append(heading, text, detail, reload);
+    cover.append(card);
+    document.body.append(cover);
+}
+
+export function listen_for_drops(open) {
+    const carriesFiles = (event) =>
+        event.dataTransfer && Array.from(event.dataTransfer.types || []).includes("Files");
+    window.addEventListener("dragover", (event) => {
+        if (carriesFiles(event)) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+        }
+    });
+    window.addEventListener("drop", async (event) => {
+        const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+        if (!file) return;
+        event.preventDefault();
+        open(file.name, new Uint8Array(await file.arrayBuffer()));
+    });
+}
+"#)]
+extern "C" {
+    fn show_crash(message: &str);
+    #[wasm_bindgen(js_name = listen_for_drops)]
+    fn listen_for_drops_js(open: &Closure<dyn FnMut(String, js_sys::Uint8Array)>);
+}
+
+/// A panic cannot be recovered from in the browser: the build aborts, and
+/// whatever was borrowed stays borrowed. So the page is told plainly, the
+/// payload goes to the console and to the host, and the way out is a reload.
+fn crashed(info: &std::panic::PanicHookInfo<'_>) {
+    let message = info.to_string();
+    web_sys::console::error_1(&JsValue::from_str(&format!("Alterion Open Project: {message}")));
+    show_crash(&message);
+    // try_borrow: the panic may have happened with the host borrowed.
+    let on_error = HOST.with(|host| host.try_borrow().ok().and_then(|host| host.on_error.clone()));
+    if let Some(on_error) = on_error {
+        let _ = on_error.call1(&JsValue::NULL, &JsValue::from_str(&message));
+    }
+}
+
+/// Panic on purpose, so a test can see the notice and the host's onError.
+#[wasm_bindgen(js_name = __panicForTesting)]
+pub fn panic_for_testing() {
+    panic!("a panic asked for by __panicForTesting");
+}
+
+/// A file dropped anywhere on the page is opened, as if it had been uploaded
+/// and chosen in Open.
+fn listen_for_drops() {
+    let open = Closure::<dyn FnMut(String, js_sys::Uint8Array)>::new(|name: String, bytes: js_sys::Uint8Array| {
+        if let Err(why) = open_plan(name.clone(), bytes.to_vec()) {
+            applog::applog!("drop: {name} could not be opened: {why:?}");
+        }
+    });
+    listen_for_drops_js(&open);
+    // For the life of the page.
+    open.forget();
+}
+
 // ---------------------------------------------------------------- the host API
 //
 // What a page embedding this build can do with it, from JavaScript. The
@@ -80,6 +178,7 @@ struct Host {
     state: Option<gpui::WeakEntity<crate::state::AppState>>,
     on_save: Option<js_sys::Function>,
     on_ready: Option<js_sys::Function>,
+    on_error: Option<js_sys::Function>,
 }
 
 /// Remember the plan's state once the window has made it, and tell the page
@@ -136,6 +235,13 @@ pub fn on_ready(callback: js_sys::Function) {
 #[wasm_bindgen(js_name = onSave)]
 pub fn on_save(callback: js_sys::Function) {
     HOST.with(|host| host.borrow_mut().on_save = Some(callback));
+}
+
+/// Called with the panic's message if the application stops. The page has
+/// already been covered with a notice offering a reload.
+#[wasm_bindgen(js_name = onError)]
+pub fn on_error(callback: js_sys::Function) {
+    HOST.with(|host| host.borrow_mut().on_error = Some(callback));
 }
 
 /// Open a plan the page holds: any format the application opens (`.aprj`,
