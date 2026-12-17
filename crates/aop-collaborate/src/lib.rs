@@ -19,12 +19,19 @@
 //! this is a resource server: it takes a bearer token and asks the issuer
 //! whether it is real. Everything about the issuer beyond its base URL comes
 //! from its discovery document, so somebody self-hosting changes one setting.
+//!
+//! Both of those answers can also come from somewhere else. Mounted inside an
+//! application with its own accounts, as DuneSpan mounts it to be a cloud for
+//! the desktop app, the handlers ask a [`host::Host`] who is calling and what
+//! role they hold, and [`handlers::sync_routes`] mounts only the log and the
+//! live socket, leaving projects and membership to the host.
 
 pub mod auth;
 pub mod config;
 pub mod entity;
 pub mod error;
 pub mod handlers;
+pub mod host;
 pub mod live;
 pub mod schema;
 pub mod sharing;

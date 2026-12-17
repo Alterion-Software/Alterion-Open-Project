@@ -388,10 +388,37 @@ pub fn bearer_or_query(req: &HttpRequest) -> Option<String> {
 
 /// Handler argument that means "an authenticated subject", so no handler can
 /// forget to check.
-#[derive(Debug, Clone)]
+///
+/// Who decides is the [`crate::host::Host`] the state carries: the identity
+/// provider for the standalone server, the embedding application's own
+/// sessions and tokens otherwise.
+#[derive(Clone)]
 pub struct Authenticated {
     pub subject: String,
     pub scope: String,
+    /// The name the host knows this account by, when it knows one. The
+    /// identity provider's token carries none, so the standalone server
+    /// leaves it empty and takes the name a client offers instead.
+    pub name: Option<String>,
+    /// Whatever the host found while authenticating and will want again when
+    /// it decides the caller's role. Opaque here.
+    pub context: Option<crate::host::Context>,
+}
+
+impl Authenticated {
+    pub fn new(subject: String, scope: String) -> Self {
+        Self { subject, scope, name: None, context: None }
+    }
+}
+
+impl std::fmt::Debug for Authenticated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Authenticated")
+            .field("subject", &self.subject)
+            .field("scope", &self.scope)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl FromRequest for Authenticated {
@@ -400,12 +427,10 @@ impl FromRequest for Authenticated {
 
     fn from_request(req: &HttpRequest, _payload: &mut Payload) -> Self::Future {
         let state = req.app_data::<web::Data<AppState>>().cloned();
-        let token = bearer(req);
+        let req = req.clone();
         Box::pin(async move {
             let state = state.ok_or_else(|| SyncError::internal("state not mounted"))?;
-            let token = token.ok_or(SyncError::Unauthenticated)?;
-            let who = state.idp.verify(&token).await?;
-            Ok(Self { subject: who.subject, scope: who.scope })
+            state.host.authenticate(&req, false).await
         })
     }
 }

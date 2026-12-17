@@ -8,33 +8,28 @@
 //! be a plan that is safe to open. Everything a macro can do is something the
 //! planner could have done from the ribbon, and Undo takes all of it back.
 //!
-//! The three pieces:
+//! The pieces:
 //!
 //! * [`Cmd`] is the vocabulary, the replay engine and the recording format at
 //!   once, generated from one table in `cmd.rs`.
 //! * [`script`] turns a `Vec<Cmd>` into the text that gets stored, and back.
-//! * [`MacroDef`] is one named macro: what it is called, what it says it does,
-//!   what runs it, and its body as text.
+//! * [`run`] carries a script out against the plan as one step.
 //!
-//! The change log is the first thing to call in here: every edit is written
-//! down as the command that made it. The recorder and the Developer tab are
-//! still to come, which is why the module allows dead code; the allow comes
-//! off when the last of the vocabulary has a caller.
-#![allow(dead_code)]
+//! The change log calls in here for every edit, written down as the command
+//! that made it. The recorder (View > Macros) keeps the same commands while it
+//! is on and stores them in the plan as a script, which `run` plays back.
 
 pub mod cmd;
 pub mod script;
+// The Macro Security dialog, owned by the window and help work.
+pub(crate) mod security;
 
-// The re-exports are the module's front door. Some of it is still only walked
-// through by the tests, hence the allow alongside the one on the module itself.
-#[allow(unused_imports)]
-pub use cmd::{Cmd, ResourceField, Row, ViewOption};
-
-use serde::{Deserialize, Serialize};
+use cmd::{Apply, Cmd};
 
 use aop_core::Field;
 
-use crate::state::AppState;
+use crate::state::ColumnKey;
+use cmd::ScriptArg;
 
 /// The version stamped into a script's header.
 ///
@@ -43,98 +38,6 @@ use crate::state::AppState;
 /// is worse than one that skips a line it cannot.
 pub const FORMAT_VERSION: u32 = 1;
 
-/// The file extension a macro gets when it is saved on its own.
-pub const MACRO_EXTENSION: &str = "aopm";
-
-/// How long a macro name may be. Long enough for a sentence in Snake_Case,
-/// short enough to sit in a menu.
-const MAX_NAME_LENGTH: usize = 64;
-
-/// One named macro.
-///
-/// Serde because this rides in two places: inside the plan file, so a plan can
-/// carry the macros that belong to it, and in a standalone `.aopm` file that
-/// can be shared on its own.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MacroDef {
-    /// A letter, then letters, digits and underscores. Validated the way
-    /// Project validates a macro name, so a plan written here opens there.
-    pub name: String,
-    /// What it does, in the planner's words. Shown in the macro list and
-    /// written into the script header.
-    pub description: String,
-    /// Written the way `keymap` writes a binding, such as `Ctrl+Shift+M`.
-    /// `None` means it is only reachable from the macro list.
-    pub shortcut: Option<String>,
-    /// The script itself, as text.
-    ///
-    /// Text and not a `Vec<Cmd>` on purpose. What the planner reads and edits
-    /// has to be the thing that runs, or the editor is showing a translation.
-    pub body: String,
-    /// True when this came from the recorder rather than from somebody typing.
-    /// Worth keeping: recording over a hand-written macro loses work, and this
-    /// is what lets the interface ask first.
-    pub recorded: bool,
-}
-
-impl MacroDef {
-    /// A new, empty macro under a checked name.
-    pub fn new(name: &str, description: &str) -> Result<MacroDef, MacroError> {
-        check_name(name)?;
-        Ok(MacroDef {
-            name: name.to_string(),
-            description: description.to_string(),
-            shortcut: None,
-            body: script::to_script(name, description, &[]),
-            recorded: false,
-        })
-    }
-
-    /// Turn what the recorder collected into a macro.
-    pub fn from_recording(
-        name: &str,
-        description: &str,
-        body: &[Cmd],
-    ) -> Result<MacroDef, MacroError> {
-        check_name(name)?;
-        Ok(MacroDef {
-            name: name.to_string(),
-            description: description.to_string(),
-            shortcut: None,
-            body: script::to_script(name, description, body),
-            recorded: true,
-        })
-    }
-
-    /// The commands this macro asks for, or where the text stops making sense.
-    pub fn commands(&self) -> Result<Vec<Cmd>, MacroError> {
-        script::parse(&self.body)
-    }
-
-    /// Run the macro against a plan.
-    ///
-    /// Every command is read before any of them runs, so a script with a typo
-    /// on its last line changes nothing at all. Once running, a command that
-    /// fails stops the rest: carrying on past a failure would leave the plan
-    /// halfway through something nobody asked for.
-    pub fn run(&self, state: &mut AppState) -> Result<(), MacroError> {
-        let steps = script::parse_lines(&self.body)?;
-        for (line, command) in steps {
-            command.apply(state).map_err(|why| MacroError::Failed {
-                line,
-                command: command.fn_name(),
-                why: why.to_string(),
-            })?;
-        }
-        Ok(())
-    }
-}
-
-/// Whether a name is one a macro may be called.
-///
-/// The same rule Project uses: a letter first, then letters, digits and
-/// underscores. It rules out spaces and punctuation, which matters because the
-/// name is written into the script header as a bare word and read back off it.
 /// Run a script against the plan, as a single step.
 ///
 /// The whole run is one snapshot and one schedule, however many commands it
@@ -150,8 +53,17 @@ impl MacroDef {
 /// somebody first did them by hand, and a log that counted them again would
 /// say the work happened twice.
 pub fn run(state: &mut crate::state::AppState, script: &str) -> Result<usize, MacroError> {
+    // Macro Security has the first word: a plan's macros run only when the
+    // Trust Center setting and the plan's standing allow it.
+    security::may_run(state, script)?;
+    let header = script::read_header(script);
+    // A script from a newer build may use a command this one would read
+    // differently, which is the only reason the format is ever bumped.
+    if let Some(format) = header.format.filter(|&format| format > FORMAT_VERSION) {
+        return Err(MacroError::NewerFormat { format });
+    }
     let commands = script::parse(script)?;
-    let name = script::read_header(script).name;
+    let name = header.name;
     let outcome = state.unrecorded(|state| {
         state.as_one_step(|state| {
             let mut done = 0usize;
@@ -210,29 +122,6 @@ fn describe_run(name: Option<&str>, done: usize, asked: usize) -> String {
     }
 }
 
-pub fn check_name(name: &str) -> Result<(), MacroError> {
-    let bad = |why: &str| {
-        Err(MacroError::BadName {
-            name: name.to_string(),
-            why: why.to_string(),
-        })
-    };
-    let mut characters = name.chars();
-    let Some(first) = characters.next() else {
-        return bad("a macro needs a name");
-    };
-    if !first.is_alphabetic() {
-        return bad("a macro name has to start with a letter");
-    }
-    if !characters.all(|character| character.is_alphanumeric() || character == '_') {
-        return bad("a macro name can only hold letters, digits and underscores");
-    }
-    if name.chars().count() > MAX_NAME_LENGTH {
-        return bad("that name is too long to show in a menu");
-    }
-    Ok(())
-}
-
 /// Everything that can go wrong reading or running a macro.
 ///
 /// One type rather than a parse error and a run error, because the planner sees
@@ -247,16 +136,8 @@ pub enum MacroError {
     },
     /// The script text stopped making sense on this line.
     Syntax { line: usize, message: String },
-    /// A command was read and then refused to run.
-    Failed {
-        line: usize,
-        command: &'static str,
-        why: String,
-    },
-    BadName {
-        name: String,
-        why: String,
-    },
+    /// The script says it was written in a later format than this build reads.
+    NewerFormat { format: u32 },
     /// Rows are numbered from 1 the way the ID column shows them.
     RowsCountFromOne,
     NoSuchRow {
@@ -301,14 +182,11 @@ pub enum MacroError {
     CannotGroupBy {
         field: Field,
     },
-    CannotSortBy {
-        field: Field,
-    },
     ColumnAlreadyShown {
-        field: Field,
+        field: ColumnKey,
     },
     ColumnNotShown {
-        field: Field,
+        field: ColumnKey,
     },
     /// The table always shows something.
     LastColumn,
@@ -319,14 +197,6 @@ impl MacroError {
         MacroError::Syntax {
             line,
             message: message.into(),
-        }
-    }
-
-    /// The line of the script this is about, when it is about one.
-    pub fn line(&self) -> Option<usize> {
-        match self {
-            MacroError::Syntax { line, .. } | MacroError::Failed { line, .. } => Some(*line),
-            _ => None,
         }
     }
 }
@@ -347,10 +217,11 @@ impl std::fmt::Display for MacroError {
                 )
             }
             MacroError::Syntax { line, message } => write!(f, "Line {line}: {message}"),
-            MacroError::Failed { line, command, why } => {
-                write!(f, "Line {line}: {command} could not run. {why}")
-            }
-            MacroError::BadName { name, why } => write!(f, "{name} will not do as a name: {why}"),
+            MacroError::NewerFormat { format } => write!(
+                f,
+                "This macro was written in format {format}, by a newer version of Alterion Open \
+                 Project than this one; update to run it"
+            ),
             MacroError::RowsCountFromOne => {
                 write!(f, "Rows are numbered from 1, the way the ID column shows them")
             }
@@ -387,14 +258,11 @@ impl std::fmt::Display for MacroError {
             MacroError::CannotGroupBy { field } => {
                 write!(f, "Rows cannot be grouped by {}", field.label())
             }
-            MacroError::CannotSortBy { field } => {
-                write!(f, "Rows cannot be sorted by {}", field.label())
-            }
             MacroError::ColumnAlreadyShown { field } => {
-                write!(f, "The {} column is already shown", field.label())
+                write!(f, "The {} column is already shown", field.render())
             }
             MacroError::ColumnNotShown { field } => {
-                write!(f, "The {} column is not shown", field.label())
+                write!(f, "The {} column is not shown", field.render())
             }
             MacroError::LastColumn => write!(f, "The table has to show at least one column"),
         }
@@ -406,7 +274,142 @@ impl std::error::Error for MacroError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::macros::cmd::Row;
+    use crate::macros::cmd::{Apply, Row, ViewCmd, ViewOption};
+    use crate::state::AppState;
+
+    #[test]
+    fn a_recorded_macro_is_kept_in_the_plan_and_plays_back() {
+        let mut state = plan_of(&["Phase", "Design", "Build"]);
+        state.start_recording();
+        assert!(state.is_recording());
+        state.select(1);
+        state.indent_selected();
+        state.stop_recording();
+        state.write_unscripted();
+        assert!(!state.is_recording());
+        assert_eq!(state.macro_names(), vec!["Macro1".to_string()]);
+
+        let mut other = plan_of(&["Phase", "Design", "Build"]);
+        other.project.macros = state.project.macros.clone();
+        other.run_macro(0);
+        assert_eq!(other.project.tasks[1].outline_level, 1, "the indent came across");
+        assert!(other.dialog.is_none());
+    }
+
+    #[test]
+    fn a_misspelt_command_is_answered_with_the_one_it_was_probably() {
+        let error = script::parse("selectrow(1);").expect_err("not a command");
+        assert!(error.to_string().contains("did you mean select_row?"), "{error}");
+        let error = script::parse("summon_the_moon();").expect_err("not a command");
+        assert!(!error.to_string().contains("did you mean"), "{error}");
+    }
+
+    /// The log entries a shared plan is replayed from, one script each, in
+    /// the shapes the desktop writes them: selection and edit in one entry,
+    /// view settings, and a patch for an edit no command names.
+    fn log_of_a_working_session() -> Vec<String> {
+        let mut entries: Vec<String> = [
+            "append_task(\"Design\");",
+            "append_task(\"Build\");",
+            "append_task(\"Test\");",
+            "append_task(\"Ship\");",
+            "select_rows(1, 4);\nlink();",
+            "set_field(2, Duration, \"3 days\");",
+            "set_field(1, Name, \"Design the thing\");",
+            "set_field(4, Predecessors, \"2FS+1d\");",
+            "add_resource(\"Ada\");",
+            "add_resource(\"Grace\");",
+            "assign_resource(2, \"Ada\", 50);",
+            "assign_resource(3, \"Grace\", 100);",
+            "set_assignment_units(3, \"Grace\", 75);",
+            "unassign_resource(2, \"Ada\");",
+            "select_row(3);\nset_percent_complete(40);",
+            "set_link(3, 1, SS, 480);",
+            "remove_link(4, 3);",
+            "set_zoom(Weeks);",
+            "select_row(1);\ninsert_task();",
+            "set_field(2, Name, \"Scope\");",
+            "select_row(5);\nmove_up();",
+            "select_row(3);\nindent();",
+            "select_row(4);\nset_task_mode(Manual);",
+            "set_project_start(\"2026-03-09 08:00\");",
+            "set_field(5, Start, \"2026-03-20\");",
+            "select_rows(2, 3);\ntoggle_active();\ntoggle_active();",
+            "select_row(4);\nrespect_links();",
+            "clear_selection();\ninsert_milestone();",
+            "select_row(2);\ninsert_summary();",
+            "collapse_all();",
+            "expand_all();",
+            "select_row(6);\ndelete_tasks();",
+            "set_baseline();",
+        ]
+        .iter()
+        .map(|entry| entry.to_string())
+        .collect();
+
+        // An edit no command names, travelling as what it left different.
+        let mut before = AppState::new().project;
+        let mut session_plan = before.clone();
+        aop_core::command::replay::replay_entries(&mut session_plan, entries.iter().map(String::as_str));
+        before = session_plan.clone();
+        let mut after = session_plan;
+        after.tasks[0].priority = 900;
+        after.tasks[1].notes = "Agreed on site".into();
+        entries.push(
+            Cmd::Patch { change: aop_core::patch::Patch::between(&mut before, &mut after) }.to_script(),
+        );
+        entries.push("select_row(1);\nunlink();".into());
+        entries
+    }
+
+    #[test]
+    fn a_server_replaying_the_log_without_a_screen_has_the_plan_this_copy_has() {
+        let entries = log_of_a_working_session();
+
+        // This copy, replaying the entries the way it replays a collaborator's.
+        let mut desktop = AppState::new();
+        let start = desktop.project.clone();
+        for entry in &entries {
+            let commands = script::parse(entry).expect("every entry reads");
+            desktop.unrecorded(|state| {
+                state.as_one_step(|state| {
+                    for command in &commands {
+                        if command.apply(state).is_err() {
+                            break;
+                        }
+                    }
+                })
+            });
+            desktop.reschedule();
+        }
+
+        // A copy with nothing on screen, as a server keeps it.
+        let mut server = start;
+        let (done, error) =
+            aop_core::command::replay::replay_entries(&mut server, entries.iter().map(String::as_str));
+        assert_eq!(error, None);
+        assert_eq!(done, entries.len());
+
+        assert_eq!(server.tasks.len(), desktop.project.tasks.len());
+        for (theirs, ours) in server.tasks.iter().zip(&desktop.project.tasks) {
+            assert_eq!(theirs, ours, "task {} ({}) differs", ours.id, ours.name);
+        }
+        assert_eq!(server.links, desktop.project.links);
+        assert_eq!(
+            serde_json::to_value(&server.resources).expect("resources serialise"),
+            serde_json::to_value(&desktop.project.resources).expect("resources serialise"),
+        );
+        assert_eq!(server.start_date, desktop.project.start_date);
+
+        // And the session did what it says, so the comparison is of a plan
+        // that was worked on rather than of two copies that both gave up.
+        let plan = &desktop.project;
+        assert!(plan.tasks.iter().any(|t| t.name == "Scope"));
+        assert!(plan.tasks.iter().any(|t| t.notes == "Agreed on site"));
+        assert!(plan.tasks.iter().any(|t| t.duration_minutes == 0), "the milestone");
+        assert_eq!(plan.resources.len(), 2);
+        assert!(!plan.links.is_empty());
+    }
 
     fn plan_of(names: &[&str]) -> AppState {
         let mut state = AppState::new();
@@ -415,23 +418,6 @@ mod tests {
         }
         state.reschedule();
         state
-    }
-
-    #[test]
-    fn a_name_has_to_start_with_a_letter_and_then_behave() {
-        for good in ["Indent_And_Half_Done", "M", "a1_2", "Rollup2"] {
-            assert!(check_name(good).is_ok(), "{good} should be allowed");
-        }
-        for bad in ["", "1st", "_leading", "has space", "has-dash", "quote\"d"] {
-            assert!(check_name(bad).is_err(), "{bad} should be refused");
-        }
-    }
-
-    #[test]
-    fn a_name_too_long_for_a_menu_is_refused() {
-        let long = "A".repeat(MAX_NAME_LENGTH + 1);
-        assert!(check_name(&long).is_err());
-        assert!(check_name(&"A".repeat(MAX_NAME_LENGTH)).is_ok());
     }
 
     #[test]
@@ -444,40 +430,21 @@ mod tests {
             Cmd::Indent {},
             Cmd::SetPercentComplete { percent: 50 },
         ];
-        let macro_def = MacroDef::from_recording(
+        let body = script::to_script(
             "Indent_And_Half_Done",
             "Indents tasks 3 to 7 and marks them half complete.",
             &recorded,
-        )
-        .expect("a good name");
-
-        assert!(macro_def.recorded);
-        assert_eq!(macro_def.commands().expect("it wrote it"), recorded);
-        let header = script::read_header(&macro_def.body);
+        );
+        assert_eq!(script::parse(&body).expect("it wrote it"), recorded);
+        let header = script::read_header(&body);
         assert_eq!(header.name.as_deref(), Some("Indent_And_Half_Done"));
         assert_eq!(header.format, Some(FORMAT_VERSION));
     }
 
     #[test]
-    fn a_macro_is_refused_a_name_the_header_could_not_hold() {
-        assert!(MacroDef::new("Two Words", "").is_err());
-        assert!(MacroDef::from_recording("Two Words", "", &[]).is_err());
-    }
-
-    #[test]
-    fn a_macro_survives_the_round_trip_through_serde() {
-        let mut macro_def = MacroDef::from_recording("Roll_Up", "Rolls up.", &[Cmd::Indent {}])
-            .expect("a good name");
-        macro_def.shortcut = Some("Ctrl+Shift+M".to_string());
-        let json = serde_json::to_string(&macro_def).expect("plain data");
-        let back: MacroDef = serde_json::from_str(&json).expect("plain data");
-        assert_eq!(back, macro_def);
-    }
-
-    #[test]
     fn running_a_macro_does_what_the_script_says() {
         let mut state = plan_of(&["Phase", "Design", "Build", "Ship"]);
-        let macro_def = MacroDef::from_recording(
+        let body = script::to_script(
             "Indent_The_Middle",
             "Nests the middle two rows under the first.",
             &[
@@ -488,10 +455,9 @@ mod tests {
                 Cmd::Indent {},
                 Cmd::SetPercentComplete { percent: 50 },
             ],
-        )
-        .expect("a good name");
+        );
 
-        macro_def.run(&mut state).expect("every line should run");
+        run(&mut state, &body).expect("every line should run");
 
         assert_eq!(state.project.tasks[1].outline_level, 1);
         assert_eq!(state.project.tasks[2].outline_level, 1);
@@ -499,6 +465,15 @@ mod tests {
         // Row 4 was never selected, so it is untouched.
         assert_eq!(state.project.tasks[3].outline_level, 0);
         assert_eq!(state.project.tasks[3].percent_complete, 0);
+    }
+
+    #[test]
+    fn a_script_from_a_newer_build_is_refused_before_anything_runs() {
+        let mut state = plan_of(&["Phase", "Design"]);
+        let body = format!("// format: {}\nselect_row(2);\nindent();\n", FORMAT_VERSION + 1);
+        let error = run(&mut state, &body).expect_err("too new");
+        assert_eq!(error, MacroError::NewerFormat { format: FORMAT_VERSION + 1 });
+        assert_eq!(state.project.tasks[1].outline_level, 0);
     }
 
     #[test]
@@ -569,39 +544,10 @@ mod tests {
         // halfway through a macro that was never going to finish.
         let mut state = plan_of(&["Phase", "Design", "Build"]);
         let before = state.project.tasks[1].outline_level;
-        let macro_def = MacroDef {
-            name: "Half_Written".to_string(),
-            description: String::new(),
-            shortcut: None,
-            body: "select_rows(2, 3);\nindent();\nsummon_the_moon();\n".to_string(),
-            recorded: false,
-        };
-
-        let error = macro_def.run(&mut state).expect_err("the third line is wrong");
-        assert_eq!(error.line(), Some(3));
+        let error = run(&mut state, "select_rows(2, 3);\nindent();\nsummon_the_moon();\n")
+            .expect_err("the third line is wrong");
+        assert!(matches!(error, MacroError::Syntax { line: 3, .. }), "{error}");
         assert_eq!(state.project.tasks[1].outline_level, before);
-    }
-
-    #[test]
-    fn a_command_that_will_not_run_names_its_line_and_itself() {
-        let mut state = plan_of(&["Phase"]);
-        let macro_def = MacroDef {
-            name: "Off_The_End".to_string(),
-            description: String::new(),
-            shortcut: None,
-            body: "select_row(1);\nselect_row(9);\n".to_string(),
-            recorded: false,
-        };
-
-        let error = macro_def.run(&mut state).expect_err("there is no row 9");
-        match error {
-            MacroError::Failed { line, command, .. } => {
-                assert_eq!(line, 2);
-                assert_eq!(command, "select_row");
-            }
-            other => panic!("expected a run failure, got {other}"),
-        }
-        assert!(error.to_string().contains("row 9"), "{error}");
     }
 
     #[test]
@@ -788,7 +734,7 @@ mod tests {
     #[test]
     fn a_field_nothing_can_be_grouped_by_is_refused() {
         let mut state = plan_of(&["One"]);
-        let error = Cmd::GroupBy {
+        let error = ViewCmd::GroupBy {
             field: Some(Field::Notes),
         }
         .apply(&mut state)
@@ -799,13 +745,13 @@ mod tests {
     #[test]
     fn group_by_none_takes_the_banding_off_again() {
         let mut state = plan_of(&["One"]);
-        Cmd::GroupBy {
+        ViewCmd::GroupBy {
             field: Some(Field::Duration),
         }
         .apply(&mut state)
         .expect("duration bands");
         assert!(state.group_by.is_some());
-        Cmd::GroupBy { field: None }
+        ViewCmd::GroupBy { field: None }
             .apply(&mut state)
             .expect("and off again");
         assert!(state.group_by.is_none());
@@ -814,26 +760,47 @@ mod tests {
     #[test]
     fn a_column_is_inserted_at_the_position_the_planner_counted_to() {
         let mut state = plan_of(&["One"]);
-        Cmd::ShowColumn {
-            field: Field::Cost,
-            at: Row(1),
-        }
-        .apply(&mut state)
-        .expect("first position");
-        assert_eq!(state.columns[0].field, Field::Cost);
+        let cost = ColumnKey::Core(Field::Cost);
+        ViewCmd::ShowColumn { field: cost, at: Row(1) }.apply(&mut state).expect("first position");
+        assert_eq!(state.columns[0].key, cost);
 
-        let error = Cmd::ShowColumn {
-            field: Field::Cost,
-            at: Row(1),
-        }
-        .apply(&mut state)
-        .expect_err("it is already there");
-        assert_eq!(error, MacroError::ColumnAlreadyShown { field: Field::Cost });
-
-        Cmd::HideColumn { field: Field::Cost }
+        let error = ViewCmd::ShowColumn { field: cost, at: Row(1) }
             .apply(&mut state)
-            .expect("and off again");
-        assert!(!state.columns.iter().any(|c| c.field == Field::Cost));
+            .expect_err("it is already there");
+        assert_eq!(error, MacroError::ColumnAlreadyShown { field: cost });
+
+        ViewCmd::HideColumn { field: cost }.apply(&mut state).expect("and off again");
+        assert!(!state.columns.iter().any(|c| c.key == cost));
+    }
+
+    #[test]
+    fn a_task_field_column_does_not_stand_in_for_indicators() {
+        // A column of a field `Field` does not list used to carry Indicators
+        // as a placeholder, so with one on screen the real Indicators column
+        // was refused as already shown, and hiding the task field hid
+        // Indicators on replay.
+        let mut state = plan_of(&["One"]);
+        let indicators = ColumnKey::Core(Field::Indicators);
+        let priority = ColumnKey::Task(crate::taskfields::TaskField::Priority);
+        state.columns.retain(|c| c.key != indicators);
+        state.insert_column(1, priority);
+        state.insert_column(1, indicators);
+        assert!(state.columns.iter().any(|c| c.key == indicators));
+        assert!(state.columns.iter().any(|c| c.key == priority));
+
+        ViewCmd::HideColumn { field: priority }.apply(&mut state).expect("the task field goes");
+        assert!(state.columns.iter().any(|c| c.key == indicators), "and Indicators stays");
+    }
+
+    #[test]
+    fn every_column_key_has_a_script_name_of_its_own() {
+        let keys = Field::ALL
+            .into_iter()
+            .map(ColumnKey::Core)
+            .chain(crate::taskfields::TaskField::every().into_iter().map(ColumnKey::Task));
+        for key in keys {
+            assert_eq!(ColumnKey::parse(&key.render()), Ok(key), "{}", key.render());
+        }
     }
 
     #[test]
@@ -841,7 +808,7 @@ mod tests {
         // A fresh plan has nothing behind it, which is what makes the last
         // assertion mean anything.
         let mut state = AppState::new();
-        Cmd::SetViewOption {
+        ViewCmd::SetViewOption {
             option: ViewOption::CriticalPath,
             on: true,
         }

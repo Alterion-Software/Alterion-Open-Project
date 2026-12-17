@@ -1,0 +1,16 @@
+[package]
+name = "aop-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The Alterion Open Project splash launcher"
+
+[[bin]]
+name = "alterion-launcher"
+path = "src/main.rs"
+
+[dependencies]
+# The launcher itself lives in the shell; this binary names the application
+# and hands it its drawing.
+alterion-open-app-shell = { path = "../../../alterion-open-app-shell/crates/alterion-open-app-shell", default-features = false }
+gpui = "0.3.0"

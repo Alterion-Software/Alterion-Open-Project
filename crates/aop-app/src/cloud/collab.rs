@@ -25,7 +25,7 @@ use aop_core::Project;
 use aop_core::history::Change;
 use serde::{Deserialize, Serialize};
 
-use crate::cloud::oauth::describe;
+use alterion_shell::net::describe;
 
 /// How long to wait on the server before giving up.
 ///
@@ -149,6 +149,22 @@ pub struct Standing {
     pub head: i64,
     /// How many other connections have this plan open.
     pub connected: usize,
+    /// What this account may do with it: owner, editor or viewer. Empty from
+    /// a server that does not say, which is read as no news rather than as a
+    /// refusal.
+    pub role: String,
+}
+
+/// One project this account can open, as the server lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub id: String,
+    pub name: String,
+    /// owner, editor or viewer.
+    pub role: String,
+    pub head: i64,
+    /// When it last changed, as the server wrote it.
+    pub updated_at: String,
 }
 
 /// Where a newly created plan landed.
@@ -518,6 +534,8 @@ struct AboutAnswer {
     head: i64,
     #[serde(default)]
     connected: usize,
+    #[serde(default)]
+    role: String,
 }
 
 /// Ask the server where a plan has got to.
@@ -536,7 +554,64 @@ pub fn about(server: &str, token: &str, project: &str) -> Result<Standing, Colla
         name: answer.name,
         head: answer.head,
         connected: answer.connected,
+        role: answer.role,
     })
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectsAnswer {
+    #[serde(default)]
+    projects: Vec<ProjectRow>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectRow {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    role: String,
+    #[serde(default)]
+    head: i64,
+    #[serde(default)]
+    updated_at: String,
+}
+
+/// The projects this account can open on the server.
+///
+/// Also the cheapest way to ask whether a token is any good: it answers 200
+/// for one that is and 401 for one that is not, and needs no project id to
+/// ask about.
+pub fn projects(server: &str, token: &str) -> Result<Vec<Listed>, CollabError> {
+    let base = base(server)?;
+    let (status, body) = call(
+        ureq::get(format!("{base}/api/projects")).header("Authorization", bearer(token)),
+        &base,
+    )?;
+    read_status(status, &body)?;
+    read_projects(&body)
+}
+
+/// Split from the call so the shape can be exercised without a server.
+///
+/// The most recently changed first, because the plan somebody is looking for
+/// is usually the one they were in yesterday.
+pub fn read_projects(body: &str) -> Result<Vec<Listed>, CollabError> {
+    let answer: ProjectsAnswer =
+        serde_json::from_str(body).map_err(|error| CollabError::Unreadable(error.to_string()))?;
+    let mut listed: Vec<Listed> = answer
+        .projects
+        .into_iter()
+        .map(|row| Listed {
+            id: row.id,
+            name: row.name,
+            role: row.role,
+            head: row.head,
+            updated_at: row.updated_at,
+        })
+        .collect();
+    listed.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Ok(listed)
 }
 
 // -------------------------------------------------------------- sharing
@@ -1090,5 +1165,25 @@ mod tests {
     fn a_trailing_slash_does_not_produce_a_double_one_in_every_url() {
         assert_eq!(base("https://sync.example.org/"), Ok("https://sync.example.org".into()));
         assert_eq!(base("  "), Err(CollabError::NoServer));
+    }
+
+    // ------------------------------------------------------------- listing
+
+    #[test]
+    fn the_project_list_reads_and_puts_the_latest_first() {
+        let body = r#"{ "projects": [
+            { "id": "a", "name": "Bridge", "owner": "u1", "role": "owner", "head": 4,
+              "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-02-01T00:00:00Z" },
+            { "id": "b", "name": "Tunnel", "owner": "u2", "role": "viewer", "head": 9,
+              "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-03-01T00:00:00Z" }
+        ] }"#;
+        let listed = read_projects(body).expect("the shape aop-collaborate sends");
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].name, "Tunnel");
+        assert_eq!(listed[0].role, "viewer");
+        assert_eq!(listed[1].id, "a");
+        assert_eq!(listed[1].head, 4);
+        assert_eq!(read_projects(r#"{ "projects": [] }"#), Ok(Vec::new()));
+        assert!(read_projects("<html>").is_err());
     }
 }

@@ -35,3 +35,8 @@ serde_json.workspace = true
 sha2         = "0.11"
 tokio        = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 uuid         = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+# The mock connection, so the host adapter's gating can be exercised end to end
+# through the real handlers without a Postgres running.
+sea-orm = { version = "1.1", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros", "mock"] }

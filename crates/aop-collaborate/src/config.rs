@@ -82,6 +82,16 @@ pub fn config_path() -> PathBuf {
 }
 
 impl Config {
+    /// The settings an application embedding the handlers runs them with:
+    /// the defaults. Only the sync settings mean anything there, the address,
+    /// database and identity provider being the host's.
+    pub fn embedded() -> Self {
+        let mut ini = Ini::new();
+        // The text is a constant in this file, so it always reads.
+        let _ = ini.read(DEFAULT_CONFIG.to_string());
+        Self::from_ini(&ini)
+    }
+
     pub fn create_if_missing(path: &Path) -> Result<()> {
         if !path.exists() {
             std::fs::write(path, DEFAULT_CONFIG)

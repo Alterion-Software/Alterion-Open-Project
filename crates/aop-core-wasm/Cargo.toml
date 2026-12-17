@@ -1,0 +1,17 @@
+[package]
+name = "aop-core-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "aop-core for the browser: the same plan, commands and scenes the desktop application uses."
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aop-core = { path = "../aop-core" }
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen = "0.2.127"

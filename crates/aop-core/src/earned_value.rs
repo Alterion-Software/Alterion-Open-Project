@@ -4,38 +4,34 @@
 //! "what has it cost so far, and what is that worth?", which is the question a
 //! plan is actually kept for once work has started.
 //!
-//! The keystone is timephasing: spreading a single number, a cost or an amount
-//! of work, across the working calendar between two instants. Nothing else here
-//! spreads anything, so every curve in the product, cash flow, usage views and
-//! the earned value primitives below, comes out of `spread`.
+//! The keystone is timephasing: placing a cost or an amount of work on the
+//! days it falls on. The planned curves come from `cost`, which lays every
+//! assignment across the row's effective calendar (task and resource calendars
+//! intersected) and prices it day by day at the rate in force, with each
+//! resource's accrual and each task's fixed cost accrual applied. That is what
+//! Microsoft does, and it is why a rate change, a start or end accrual or a
+//! person on leave moves planned value and earned value the way it does there.
 //!
-//! Two things are worth stating plainly, because they change how the figures
-//! should be read.
+//! `spread`, an even spread across working time, is left for the two figures
+//! that arrive as bare totals with no shape of their own: an actual cost typed
+//! in by hand, and a baseline whose task has nothing left to shape it by.
 //!
-//! The first is that a quantity is spread **evenly across working time**. A
-//! task's cost accrues at a constant rate per working minute, so a short
-//! Friday takes a smaller share than a full Monday and a weekend takes none.
-//! Microsoft can do better than this because it timephases every assignment
-//! separately and lets a resource's contour vary; this model books a resource
-//! at flat units for the whole task, so an even spread is not an approximation
-//! of what the model says, it is exactly what the model says.
-//!
-//! The second is about whose calendar the spreading is done against. The
-//! scheduler now works each task to the intersection of its own calendar and
-//! its resources' (see `effective`), but everything here is still spread across
-//! the **project** calendar, for everyone. That is a known gap rather than a
-//! decision: a cost curve for a task somebody is away in the middle of will put
-//! money on days they were not there, even though the task's *dates* now step
-//! over those days correctly. Closing it means threading `EffectiveCalendars`
-//! through `spread`, and it is the one place left that still holds the old
-//! assumption.
+//! One approximation remains, and it is the model's rather than this module's:
+//! a baseline keeps its cost as a single number, not timephased as Microsoft
+//! keeps it. The baseline curve is therefore the task's current assignments
+//! laid across the baseline's own dates and scaled to the baseline's cost. On
+//! a plan whose assignments have not changed since the baseline was saved,
+//! which is the ordinary case, that is exactly Microsoft's curve.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::WorkCalendar;
+use crate::cost::{phase_task, row_calendar, CostSheet};
+use crate::effective::EffectiveCalendars;
 use crate::model::{Project, ResourceId, ResourceKind};
 
 /// Ceiling on period-by-period iteration, mirroring the calendar's own guard so
@@ -181,7 +177,13 @@ impl Timephased {
     /// wall time, so a status date at Wednesday lunchtime reads half of
     /// Wednesday rather than a little over half of the week.
     pub fn cumulative_at(&self, calendar: &WorkCalendar, at: NaiveDateTime) -> f64 {
-        let mut total = 0.0;
+        self.until(calendar, at).total()
+    }
+
+    /// The part of the curve that has accrued by `at`, prorating the period
+    /// the instant falls inside the same way `cumulative_at` does.
+    pub fn until(&self, calendar: &WorkCalendar, at: NaiveDateTime) -> Timephased {
+        let mut buckets = BTreeMap::new();
         for entry in &self.entries {
             let from = midnight(entry.start);
             if at <= from {
@@ -189,20 +191,21 @@ impl Timephased {
             }
             let to = midnight(self.period.next(entry.start));
             if at >= to {
-                total += entry.value;
+                buckets.insert(entry.start, entry.value);
                 continue;
             }
             let span = calendar.work_minutes_between(from, to);
-            total += if span > 0 {
+            let value = if span > 0 {
                 entry.value * calendar.work_minutes_between(from, at) as f64 / span as f64
             } else {
                 // No working time to prorate against, so whatever sits in this
                 // period sits at its start. A milestone lands here.
                 entry.value
             };
+            buckets.insert(entry.start, value);
             break;
         }
-        total
+        from_buckets(self.period, &buckets)
     }
 }
 
@@ -284,7 +287,12 @@ pub fn combine(period: Period, curves: &[Timephased]) -> Timephased {
             *buckets.entry(period.start_of(entry.start)).or_insert(0.0) += entry.value;
         }
     }
+    from_buckets(period, &buckets)
+}
 
+/// A contiguous curve from amounts keyed by the first day of their period.
+/// Periods between the first and last key that hold nothing appear as zero.
+pub(crate) fn from_buckets(period: Period, buckets: &BTreeMap<NaiveDate, f64>) -> Timephased {
     let mut combined = Timephased::empty(period);
     let (Some(&first), Some(&last)) = (
         buckets.keys().next(),
@@ -317,73 +325,152 @@ pub fn combine(period: Period, curves: &[Timephased]) -> Timephased {
 
 // ---- the curves a plan can draw ----------------------------------------
 
-/// Baseline cost spread across the baseline's own dates.
+/// The shape every per-row curve below shares: laid out on one row's
+/// calendar, for one leaf.
+type RowCurve = fn(&Project, &WorkCalendar, usize, Period) -> Timephased;
+
+/// A row's curve: its own when it is a leaf, its leaves' added together when
+/// it is a summary. A summary owns no assignments, and its stored figures
+/// are a rolled-up copy of its children's, so reading the children is the
+/// only way to get their shape rather than a flat spread of their total.
+fn over_leaves(project: &Project, index: usize, period: Period, of: RowCurve) -> Timephased {
+    if project.tasks.get(index).is_none() {
+        return Timephased::empty(period);
+    }
+    let curves: Vec<Timephased> = project
+        .leaf_indices(index)
+        .into_iter()
+        .map(|leaf| of(project, &row_calendar(project, leaf), leaf, period))
+        .collect();
+    combine(period, &curves)
+}
+
+/// Baseline cost by period.
 ///
 /// Empty when the task has no baseline, which is the honest answer: there is no
 /// budget to spread, and a flat zero would read as one that happened to be nil.
 pub fn baseline_cost_curve(project: &Project, index: usize, period: Period) -> Timephased {
-    let Some(baseline) = project.tasks.get(index).and_then(|task| task.baseline) else {
-        return Timephased::empty(period);
-    };
-    spread(
-        &project.calendar,
-        baseline.start,
-        baseline.finish,
-        baseline.cost,
-        period,
-    )
+    over_leaves(project, index, period, baseline_on)
 }
 
-/// Actual cost incurred, spread across the actual dates so far.
+/// The task's assignments laid across the baseline's dates, scaled to the
+/// baseline's cost (see the module notes for why it is scaled). A task with
+/// nothing left to shape it by, every assignment removed since the
+/// baseline was saved, falls back to an even spread of the budget.
+fn baseline_on(project: &Project, calendar: &WorkCalendar, index: usize, period: Period) -> Timephased {
+    baseline_slot_on(project, calendar, index, period, 0)
+}
+
+/// Which of the eleven baselines earned value is measured against: Project's
+/// "Baseline for Earned Value calculations" option, Baseline (slot 0) unless
+/// the plan says otherwise. The Baseline Cost curves above stay on slot 0,
+/// because that is the field they draw.
+pub fn earned_value_baseline(project: &Project) -> usize {
+    usize::from(project.options.earned_value_baseline).min(crate::BASELINE_COUNT - 1)
+}
+
+/// `baseline_on` for any of the eleven baselines.
+fn baseline_slot_on(
+    project: &Project,
+    calendar: &WorkCalendar,
+    index: usize,
+    period: Period,
+    slot: usize,
+) -> Timephased {
+    let Some(baseline) = project.tasks.get(index).and_then(|task| task.baselines[slot]) else {
+        return Timephased::empty(period);
+    };
+    let shaped = phase_task(project, calendar, index, baseline.start, baseline.finish).cost_curve(period);
+    let planned = shaped.total();
+    if planned.abs() < f64::EPSILON {
+        return spread(calendar, baseline.start, baseline.finish, baseline.cost, period);
+    }
+    scaled(shaped, baseline.cost / planned)
+}
+
+fn scaled(mut curve: Timephased, factor: f64) -> Timephased {
+    let mut cumulative = 0.0;
+    for entry in &mut curve.entries {
+        entry.value *= factor;
+        cumulative += entry.value;
+        entry.cumulative = cumulative;
+    }
+    curve
+}
+
+/// Actual cost incurred so far, by period.
 ///
 /// Empty until the task has started, since nothing has been spent on it yet.
 pub fn actual_cost_curve(project: &Project, index: usize, period: Period) -> Timephased {
-    let Some((from, to)) = actual_window(project, index) else {
-        return Timephased::empty(period);
-    };
-    let cost = project
-        .tasks
-        .get(index)
-        .map(|task| task.reported_actual_cost())
-        .unwrap_or(0.0);
-    spread(&project.calendar, from, to, cost, period)
+    over_leaves(project, index, period, actual_on)
 }
 
-/// Cost as the plan currently stands, spread across the scheduled dates. This
-/// is the cash flow line, the one a finance team asks for.
+/// Where actual cost falls: from when work really started to where it has
+/// got to. A plan that tracks nothing but percent complete has no actual start
+/// typed in, so the scheduled start stands in for one, and progress against
+/// the scheduled duration says where the work has reached.
+///
+/// A cost somebody typed in arrives as a bare total, so it is spread evenly
+/// over that window. Otherwise actual cost is what Microsoft derives when it
+/// calculates actuals for you: the planned cost of the work done, phased as
+/// planned. That carries accrual with it, as it does in Project: a resource
+/// that accrues at start is wholly spent once its task has begun, one that
+/// accrues at end not until the task is finished.
+fn actual_on(project: &Project, calendar: &WorkCalendar, index: usize, period: Period) -> Timephased {
+    let Some(task) = project.tasks.get(index) else {
+        return Timephased::empty(period);
+    };
+    if !task.has_started() {
+        return Timephased::empty(period);
+    }
+    let from = task.actual_start.unwrap_or(task.scheduled.start);
+    let reached = task
+        .actual_finish
+        .unwrap_or_else(|| calendar.add_minutes(from, task.completed_minutes()))
+        .max(from);
+    if task.actual_cost != 0.0 {
+        return spread(calendar, from, reached, task.actual_cost, period);
+    }
+
+    let to = if from == task.scheduled.start {
+        task.scheduled.finish
+    } else {
+        calendar.add_minutes(from, task.scheduled.duration_minutes)
+    };
+    let planned = phase_task(project, calendar, index, from, to).cost_curve(Period::Day);
+    let spent = if task.is_complete() {
+        planned
+    } else {
+        planned.until(calendar, reached)
+    };
+    combine(period, &[spent])
+}
+
+/// Cost as the plan currently stands, by period. This is the cash flow line,
+/// the one a finance team asks for.
 pub fn scheduled_cost_curve(project: &Project, index: usize, period: Period) -> Timephased {
-    let Some(task) = project.tasks.get(index) else {
-        return Timephased::empty(period);
-    };
-    spread(
-        &project.calendar,
-        task.scheduled.start,
-        task.scheduled.finish,
-        task.scheduled.cost,
-        period,
-    )
+    over_leaves(project, index, period, |project, calendar, index, period| {
+        let task = &project.tasks[index];
+        phase_task(project, calendar, index, task.scheduled.start, task.scheduled.finish)
+            .cost_curve(period)
+    })
 }
 
-/// Scheduled work spread across the scheduled dates, in minutes. This is what
-/// a Task Usage view draws.
+/// Scheduled work by period, in minutes. This is what a Task Usage view
+/// draws.
 pub fn work_curve(project: &Project, index: usize, period: Period) -> Timephased {
-    let Some(task) = project.tasks.get(index) else {
-        return Timephased::empty(period);
-    };
-    spread(
-        &project.calendar,
-        task.scheduled.start,
-        task.scheduled.finish,
-        task.scheduled.work_minutes as f64,
-        period,
-    )
+    over_leaves(project, index, period, |project, calendar, index, period| {
+        let task = &project.tasks[index];
+        phase_task(project, calendar, index, task.scheduled.start, task.scheduled.finish)
+            .work_curve(period)
+    })
 }
 
 /// One resource's booked work across the plan, in minutes, which is what a
 /// Resource Usage view draws.
 ///
 /// Only work resources contribute: material and cost resources are bought, not
-/// staffed, so they carry money rather than hours.
+/// staffed, so they carry money rather than hours. `CostSheet` has their units.
 pub fn resource_work_curve(project: &Project, resource: ResourceId, period: Period) -> Timephased {
     let is_work_resource = project
         .resource(resource)
@@ -391,52 +478,28 @@ pub fn resource_work_curve(project: &Project, resource: ResourceId, period: Peri
     if !is_work_resource {
         return Timephased::empty(period);
     }
-
-    let curves: Vec<Timephased> = leaves(project)
-        .into_iter()
-        .filter_map(|index| {
-            let task = &project.tasks[index];
-            let units: f64 = task
-                .assignments
-                .iter()
-                .filter(|a| a.resource == resource)
-                .map(|a| a.units)
-                .sum();
-            if units <= 0.0 {
-                return None;
-            }
-            Some(spread(
-                &project.calendar,
-                task.scheduled.start,
-                task.scheduled.finish,
-                task.duration_minutes as f64 * units,
-                period,
-            ))
-        })
-        .collect();
-    combine(period, &curves)
+    CostSheet::build(project).resource_work_curve(resource, period)
 }
 
 pub fn project_baseline_cost_curve(project: &Project, period: Period) -> Timephased {
-    combine(period, &leaf_curves(project, period, baseline_cost_curve))
+    combine(period, &leaf_curves(project, period, baseline_on))
 }
 
 pub fn project_actual_cost_curve(project: &Project, period: Period) -> Timephased {
-    combine(period, &leaf_curves(project, period, actual_cost_curve))
+    combine(period, &leaf_curves(project, period, actual_on))
 }
 
 pub fn project_scheduled_cost_curve(project: &Project, period: Period) -> Timephased {
-    combine(period, &leaf_curves(project, period, scheduled_cost_curve))
+    CostSheet::build(project).project_cost_curve(period)
 }
 
-fn leaf_curves(
-    project: &Project,
-    period: Period,
-    of: fn(&Project, usize, Period) -> Timephased,
-) -> Vec<Timephased> {
+/// Every leaf's curve, with calendars composed once for the whole plan
+/// rather than once per row.
+fn leaf_curves(project: &Project, period: Period, of: RowCurve) -> Vec<Timephased> {
+    let calendars = EffectiveCalendars::build(project);
     leaves(project)
         .into_iter()
-        .map(|index| of(project, index, period))
+        .map(|index| of(project, calendars.for_row(index), index, period))
         .collect()
 }
 
@@ -446,24 +509,6 @@ fn leaves(project: &Project) -> Vec<usize> {
     (0..project.tasks.len())
         .filter(|&index| !project.is_summary(index))
         .collect()
-}
-
-/// Where actual cost is spread: from when work really started to where it has
-/// got to.
-///
-/// A plan that tracks nothing but percent complete has no actual start typed
-/// in, so the scheduled start stands in for one, and progress against the
-/// scheduled duration says where the work has reached.
-fn actual_window(project: &Project, index: usize) -> Option<(NaiveDateTime, NaiveDateTime)> {
-    let task = project.tasks.get(index)?;
-    if !task.has_started() {
-        return None;
-    }
-    let from = task.actual_start.unwrap_or(task.scheduled.start);
-    let to = task
-        .actual_finish
-        .unwrap_or_else(|| project.calendar.add_minutes(from, task.completed_minutes()));
-    Some((from, to.max(from)))
 }
 
 // ---- earned value -------------------------------------------------------
@@ -499,7 +544,7 @@ impl EarnedValueMethod {
 
 /// The three earned value primitives and the budget they are measured against,
 /// all currency, all as at `status_date`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct EarnedValue {
     /// The moment everything here was measured at.
     pub status_date: NaiveDateTime,
@@ -601,7 +646,8 @@ pub fn status_date(project: &Project) -> NaiveDateTime {
 
 /// Whether the plan can be measured at all.
 pub fn is_available(project: &Project) -> bool {
-    project.has_baseline()
+    let slot = earned_value_baseline(project);
+    project.tasks.iter().any(|t| t.baselines[slot].is_some())
 }
 
 /// Earned value for the whole plan, or `None` when no baseline has been saved.
@@ -612,7 +658,10 @@ pub fn project_earned_value(project: &Project) -> Option<EarnedValue> {
     if !is_available(project) {
         return None;
     }
-    Some(accumulate(project, &leaves(project), status_date(project)))
+    let calendars = EffectiveCalendars::build(project);
+    Some(accumulate(project, &leaves(project), status_date(project), |index| {
+        Cow::Borrowed(calendars.for_row(index))
+    }))
 }
 
 /// Earned value for one row.
@@ -629,14 +678,25 @@ pub fn task_earned_value(project: &Project, index: usize) -> Option<EarnedValue>
     let rows = project.leaf_indices(index);
     if !rows
         .iter()
-        .any(|&row| project.tasks.get(row).is_some_and(|t| t.baseline.is_some()))
+        .any(|&row| project.tasks.get(row).is_some_and(|t| t.baselines[earned_value_baseline(project)].is_some()))
     {
         return None;
     }
-    Some(accumulate(project, &rows, status_date(project)))
+    // Composed per leaf rather than for the whole plan: this is asked once per
+    // row by the sheet, and a whole-plan composition per row would make the
+    // sheet quadratic.
+    Some(accumulate(project, &rows, status_date(project), |index| {
+        row_calendar(project, index)
+    }))
 }
 
-fn accumulate(project: &Project, rows: &[usize], status: NaiveDateTime) -> EarnedValue {
+/// Gather the primitives over `rows`, each read on its own calendar.
+fn accumulate<'c>(
+    project: &Project,
+    rows: &[usize],
+    status: NaiveDateTime,
+    calendar_of: impl Fn(usize) -> Cow<'c, WorkCalendar>,
+) -> EarnedValue {
     let mut totals = EarnedValue {
         status_date: status,
         bac: 0.0,
@@ -645,54 +705,38 @@ fn accumulate(project: &Project, rows: &[usize], status: NaiveDateTime) -> Earne
         actual_cost: 0.0,
     };
 
+    let slot = earned_value_baseline(project);
     for &index in rows {
         let Some(task) = project.tasks.get(index) else {
             continue;
         };
+        let calendar = calendar_of(index);
 
         // Money spent is money spent whether or not anyone saved a baseline for
         // the row it was spent on, so ACWP is collected before the baseline
         // check rather than after it.
-        totals.actual_cost += actual_cost_curve(project, index, Period::Day)
-            .cumulative_at(&project.calendar, status);
+        totals.actual_cost += actual_on(project, &calendar, index, Period::Day)
+            .cumulative_at(&calendar, status);
 
-        let Some(baseline) = task.baseline else {
+        let Some(baseline) = task.baselines[slot] else {
             continue;
         };
+        // BCWS is the timephased baseline cost up to the status date, read off
+        // the same curve BCWP walks, so a start or end accrual or a rate change
+        // moves planned value the way it does in Project.
+        let curve = baseline_slot_on(project, &calendar, index, Period::Day, slot);
         totals.bac += baseline.cost;
-        totals.planned_value += baseline.cost
-            * elapsed_fraction(&project.calendar, baseline.start, baseline.finish, status);
-
-        let curve = baseline_cost_curve(project, index, Period::Day);
-        totals.earned_value += earned_at_percent(
+        totals.planned_value += curve.cumulative_at(&calendar, status);
+        totals.earned_value += earned_over(
             &curve,
-            &project.calendar,
+            &calendar,
+            baseline.start,
+            baseline.finish,
             task.earned_percent() as f64,
         );
     }
 
     totals
-}
-
-/// How much of the working time in `[from, to)` has passed by `at`, from 0.0
-/// to 1.0. A span with no working time in it is all or nothing.
-fn elapsed_fraction(
-    calendar: &WorkCalendar,
-    from: NaiveDateTime,
-    to: NaiveDateTime,
-    at: NaiveDateTime,
-) -> f64 {
-    if at <= from {
-        return 0.0;
-    }
-    if at >= to {
-        return 1.0;
-    }
-    let total = calendar.work_minutes_between(from, to);
-    if total <= 0 {
-        return 1.0;
-    }
-    (calendar.work_minutes_between(from, at) as f64 / total as f64).clamp(0.0, 1.0)
 }
 
 /// Microsoft's BCWP, and the one place a clone usually gets this wrong.
@@ -715,11 +759,31 @@ fn elapsed_fraction(
 /// period it lands in, so the answer is continuous rather than stepping a whole
 /// period at a time.
 pub fn earned_at_percent(curve: &Timephased, calendar: &WorkCalendar, percent: f64) -> f64 {
-    let Some(from) = curve.first_instant() else {
+    let (Some(from), Some(to)) = (curve.first_instant(), curve.last_instant()) else {
         return 0.0;
     };
+    earned_over(curve, calendar, from, to, percent)
+}
+
+/// `earned_at_percent` along a given duration axis rather than the curve's
+/// own extent.
+///
+/// The axis is the baseline's dates. A curve's entries need not cover them:
+/// cost accrued at start sits on the first day alone, yet a task half done is
+/// still half way along its baseline duration, and has earned everything that
+/// had accrued by then, which with start accrual is all of it.
+fn earned_over(
+    curve: &Timephased,
+    calendar: &WorkCalendar,
+    from: NaiveDateTime,
+    to: NaiveDateTime,
+    percent: f64,
+) -> f64 {
+    if curve.is_empty() {
+        return 0.0;
+    }
     let percent = percent.clamp(0.0, 100.0);
-    let span = curve.span_minutes(calendar);
+    let span = calendar.work_minutes_between(from, to);
     if span <= 0 {
         // A milestone has no duration axis to walk along, so it is worth its
         // budget once it is done and nothing before that.
@@ -953,10 +1017,12 @@ mod tests {
         project.tasks[1].assignments = vec![Assignment {
             resource: dear,
             units: 1.0,
+            ..Default::default()
         }];
         project.tasks[2].assignments = vec![Assignment {
             resource: cheap,
             units: 1.0,
+            ..Default::default()
         }];
         schedule(&mut project).expect("a plan with no cycles schedules");
         project.set_baseline();
@@ -1032,6 +1098,35 @@ mod tests {
         let after = project_earned_value(&project).expect("baselined");
         assert!((after.planned_value - 400.0).abs() < 1e-6, "all of it");
         assert!((after.bac - 400.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn planned_and_actual_cost_follow_the_accrual_and_not_an_even_spread() {
+        // Four days at 10 an hour, 320 in all. Halfway through, an even spread
+        // would say 160 planned and 160 spent. Project says it depends on when
+        // the resource's cost accrues.
+        for (accrual, planned, spent) in [
+            (crate::parity::AccrueAt::Prorated, 160.0, 160.0),
+            (crate::parity::AccrueAt::Start, 320.0, 320.0),
+            (crate::parity::AccrueAt::End, 0.0, 0.0),
+        ] {
+            let mut project = plan(&[(0, "Build", 4 * MINUTES_PER_DAY, 50)]);
+            let ada = project.add_resource("Ada");
+            if let Some(r) = project.resources.iter_mut().find(|r| r.id == ada) {
+                r.standard_rate = 10.0;
+                r.accrue_at = accrual;
+            }
+            project.tasks[0].assignments = vec![Assignment::new(ada, 1.0)];
+            schedule(&mut project).expect("it schedules");
+            project.set_baseline();
+            project.status_date = Some(at(2026, 1, 7));
+
+            let ev = project_earned_value(&project).expect("baselined");
+            assert!((ev.bac - 320.0).abs() < 1e-6, "{accrual:?}");
+            assert!((ev.planned_value - planned).abs() < 1e-6, "{accrual:?} PV {}", ev.planned_value);
+            assert!((ev.actual_cost - spent).abs() < 1e-6, "{accrual:?} AC {}", ev.actual_cost);
+            assert!((ev.earned_value - planned).abs() < 1e-6, "{accrual:?} EV {}", ev.earned_value);
+        }
     }
 
     #[test]
@@ -1187,6 +1282,7 @@ mod tests {
         project.tasks[0].assignments = vec![Assignment {
             resource,
             units: 1.0,
+            ..Default::default()
         }];
         schedule(&mut project).expect("it schedules");
 
@@ -1235,6 +1331,7 @@ mod tests {
             project.tasks[index].assignments = vec![Assignment {
                 resource: ana,
                 units: 0.5,
+                ..Default::default()
             }];
         }
         schedule(&mut project).expect("it schedules");
@@ -1310,7 +1407,7 @@ mod tests {
         task.remaining_work_minutes = 180;
         task.physical_percent_complete = Some(40);
         task.earned_value_method = EarnedValueMethod::PhysicalPercentComplete;
-        task.baseline = Some(Baseline {
+        task.baselines[0] = Some(Baseline {
             start: at(2026, 1, 5),
             finish: at(2026, 1, 6),
             duration_minutes: MINUTES_PER_DAY,
@@ -1332,5 +1429,31 @@ mod tests {
             EarnedValueMethod::PhysicalPercentComplete
         );
         assert_eq!(task.earned_percent(), 40);
+    }
+
+    #[test]
+    fn earned_value_measures_against_the_baseline_the_plan_names() {
+        let mut project = plan(&[(0, "Build", 4 * MINUTES_PER_DAY, 50)]);
+        project.tasks[0].fixed_cost = 400.0;
+        schedule(&mut project).expect("it schedules");
+        project.set_baseline();
+        project.status_date = Some(at(2026, 1, 7));
+        let first = project_earned_value(&project).expect("baselined");
+        assert!((first.bac - 400.0).abs() < 1e-6);
+
+        // Baseline 3 holds a budget twice the size.
+        let mut doubled = project.tasks[0].baselines[0].expect("baseline 0");
+        doubled.cost = 800.0;
+        project.tasks[0].baselines[3] = Some(doubled);
+        project.options.earned_value_baseline = 3;
+        let third = project_earned_value(&project).expect("baseline 3 is set");
+        assert!((third.bac - 800.0).abs() < 1e-6, "BAC {}", third.bac);
+        assert!((third.earned_value - 2.0 * first.earned_value).abs() < 1e-6);
+
+        // A baseline nobody saved leaves nothing to measure against, even
+        // though Baseline itself is there.
+        project.options.earned_value_baseline = 5;
+        assert!(!is_available(&project));
+        assert!(task_earned_value(&project, 0).is_none());
     }
 }

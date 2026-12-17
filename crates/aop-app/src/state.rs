@@ -1,6 +1,6 @@
 //! Application state and every command the ribbon can fire.
 //!
-//! One `Signal<AppState>` is provided at the root and read by every component.
+//! One `Entity<AppState>` is created at the root and handed to every view.
 //! Mutations go through methods here rather than being written inline in the
 //! views, so undo snapshots and rescheduling can never be forgotten.
 
@@ -12,14 +12,14 @@ use aop_core::draw::{
 };
 use aop_core::grouping::GroupRow;
 use aop_core::{
-    persist, schedule, templates, CalendarTarget, ConstraintType, Field, Link, LinkType, Project,
-    ResourceId, ScheduleReport, Task, TaskId, TaskMode, WorkCalendar,
+    persist, templates, CalendarTarget, ConstraintType, Field, Link, LinkType, Project,
+    ScheduleReport, Task, TaskId, TaskMode, WorkCalendar,
 };
-use chrono::{Datelike, Local, NaiveDate, NaiveDateTime};
+use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
 
 use crate::cloud::collab::CollabError;
 use crate::gantt::{bar_edges, chart_range, Scale, ROW_H};
-use crate::macros::cmd::{Cmd, ResourceField, Row, ViewOption};
+use crate::macros::cmd::{Apply, Cmd, ResourceField, Row, ViewCmd, ViewOption};
 
 const UNDO_LIMIT: usize = 60;
 
@@ -75,6 +75,24 @@ pub enum ViewKind {
     Burnup,
     Velocity,
     CriticalPath,
+    /// The Report tab's dashboards; which one is `AppState::report_page`.
+    Report,
+    // ---- Gantt variants, drawn by the chart (`gantt`) ----
+    DetailGantt,
+    LevelingGantt,
+    MultipleBaselinesGantt,
+    BarRollup,
+    MilestoneRollup,
+    // ---- drawn by modules under `views/` ----
+    ResourceGraph,
+    DescriptiveNetwork,
+    RelationshipDiagram,
+    TaskForm,
+    ResourceForm,
+    /// Gantt Chart above, Task Form below.
+    TaskEntry,
+    /// Resource Usage above, Leveling Gantt below.
+    ResourceAllocation,
 }
 
 impl ViewKind {
@@ -93,6 +111,19 @@ impl ViewKind {
             ViewKind::Burnup => "Burnup",
             ViewKind::Velocity => "Velocity",
             ViewKind::CriticalPath => "Critical Path",
+            ViewKind::Report => "Reports",
+            ViewKind::DetailGantt => "Detail Gantt",
+            ViewKind::LevelingGantt => "Leveling Gantt",
+            ViewKind::MultipleBaselinesGantt => "Multiple Baselines Gantt",
+            ViewKind::BarRollup => "Bar Rollup",
+            ViewKind::MilestoneRollup => "Milestone Rollup",
+            ViewKind::ResourceGraph => "Resource Graph",
+            ViewKind::DescriptiveNetwork => "Descriptive Network Diagram",
+            ViewKind::RelationshipDiagram => "Relationship Diagram",
+            ViewKind::TaskForm => "Task Form",
+            ViewKind::ResourceForm => "Resource Form",
+            ViewKind::TaskEntry => "Task Entry",
+            ViewKind::ResourceAllocation => "Resource Allocation",
         }
     }
 
@@ -108,16 +139,41 @@ impl ViewKind {
             ViewKind::ResourceSheet => "Resource Sheet Tools",
             ViewKind::ResourceUsage => "Resource Usage Tools",
             ViewKind::TeamPlanner => "Team Planner Tools",
+            ViewKind::DetailGantt
+            | ViewKind::LevelingGantt
+            | ViewKind::MultipleBaselinesGantt
+            | ViewKind::BarRollup
+            | ViewKind::MilestoneRollup
+            | ViewKind::TaskEntry => "Gantt Chart Tools",
+            ViewKind::ResourceGraph => "Resource Graph Tools",
+            ViewKind::DescriptiveNetwork | ViewKind::RelationshipDiagram => "Network Diagram Tools",
+            ViewKind::TaskForm | ViewKind::ResourceForm => "Form Tools",
+            ViewKind::ResourceAllocation => "Resource Usage Tools",
             ViewKind::Burndown
             | ViewKind::Burnup
             | ViewKind::Velocity
-            | ViewKind::CriticalPath => "Report Tools",
+            | ViewKind::CriticalPath
+            | ViewKind::Report => "Report Tools",
         }
     }
 
     /// Whether the view draws a timescale down the right-hand side.
     pub fn has_chart(self) -> bool {
-        matches!(self, ViewKind::GanttChart | ViewKind::TrackingGantt)
+        matches!(self, ViewKind::GanttChart | ViewKind::TrackingGantt) || self.is_gantt_variant()
+    }
+
+    /// The Gantt charts Project offers beyond the two above. Each is drawn
+    /// by the same table and chart (`panes` and `gantt`); what tells them
+    /// apart is the chart's business.
+    pub fn is_gantt_variant(self) -> bool {
+        matches!(
+            self,
+            ViewKind::DetailGantt
+                | ViewKind::LevelingGantt
+                | ViewKind::MultipleBaselinesGantt
+                | ViewKind::BarRollup
+                | ViewKind::MilestoneRollup
+        )
     }
 }
 
@@ -127,6 +183,8 @@ pub enum BackstagePage {
     Info,
     New,
     Open,
+    /// The projects on the connected DuneSpan, to open one.
+    DuneSpan,
     Save,
     SaveAs,
     Print,
@@ -143,6 +201,7 @@ impl BackstagePage {
             BackstagePage::Info => "Info",
             BackstagePage::New => "New",
             BackstagePage::Open => "Open",
+            BackstagePage::DuneSpan => "Open from DuneSpan",
             BackstagePage::Save => "Save",
             BackstagePage::SaveAs => "Save As",
             BackstagePage::Print => "Print",
@@ -160,6 +219,7 @@ impl BackstagePage {
             BackstagePage::Info => "info-circle",
             BackstagePage::New => "file-new",
             BackstagePage::Open => "folder-open",
+            BackstagePage::DuneSpan => "cloud",
             BackstagePage::Save => "save-mono",
             BackstagePage::SaveAs => "save-as",
             BackstagePage::Print => "printer",
@@ -169,15 +229,32 @@ impl BackstagePage {
             BackstagePage::Options => "settings",
         }
     }
-}
 
-/// The window's inner size, so a floating panel can tell how much room it has
-/// before an edge. Nothing in a click event says where the screen edges are.
-///
-/// Held in a signal of its own rather than on the plan: it changes for reasons
-/// that have nothing to do with the document, and sharing a signal would mean
-/// every window resize re-rendered the whole application.
-pub type Viewport = (f64, f64);
+    /// The document entries down the File menu, in order.
+    ///
+    /// Open from DuneSpan is there only while a DuneSpan is connected. Without
+    /// one it would be a page whose only content is "go and connect first",
+    /// and that is said once, on the Options page where connecting happens.
+    pub fn file_menu(dunespan: bool) -> Vec<BackstagePage> {
+        let mut entries = vec![
+            BackstagePage::Home,
+            BackstagePage::Info,
+            BackstagePage::New,
+            BackstagePage::Open,
+        ];
+        if dunespan {
+            entries.push(BackstagePage::DuneSpan);
+        }
+        entries.extend([
+            BackstagePage::Save,
+            BackstagePage::SaveAs,
+            BackstagePage::Print,
+            BackstagePage::Export,
+            BackstagePage::Import,
+        ]);
+        entries
+    }
+}
 
 /// Where a dragged row will land relative to the row under the pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,13 +277,19 @@ pub enum OptionsPage {
     Keyboard,
     CustomizeRibbon,
     QuickAccess,
+    /// Drawn by `project_options`, as are the parts of Schedule and Advanced
+    /// added after the Options page was ported.
+    Calculation,
+    Proofing,
 }
 
 impl OptionsPage {
-    pub const ORDER: [OptionsPage; 9] = [
+    pub const ORDER: [OptionsPage; 11] = [
         OptionsPage::General,
         OptionsPage::Display,
         OptionsPage::Schedule,
+        OptionsPage::Calculation,
+        OptionsPage::Proofing,
         OptionsPage::Save,
         OptionsPage::Advanced,
         OptionsPage::Collaborate,
@@ -226,6 +309,31 @@ impl OptionsPage {
             OptionsPage::Keyboard => "Keyboard",
             OptionsPage::CustomizeRibbon => "Customize Ribbon",
             OptionsPage::QuickAccess => "Quick Access Toolbar",
+            OptionsPage::Calculation => "Calculation",
+            OptionsPage::Proofing => "Proofing",
+        }
+    }
+}
+
+/// Which field a column shows: one `aop_core::Field` lists, or one of the
+/// task fields it does not.
+///
+/// One key rather than a `Field` with an override beside it, because a column
+/// that has to carry some `Field` for a field it does not show sooner or later
+/// gets mistaken for a column showing that `Field`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnKey {
+    Core(Field),
+    Task(crate::taskfields::TaskField),
+}
+
+impl ColumnKey {
+    /// The field's name as the planner knows it, a renamed custom field
+    /// under its new name.
+    pub fn name(self, project: &aop_core::Project) -> String {
+        match self {
+            ColumnKey::Core(field) => field.label().to_string(),
+            ColumnKey::Task(field) => field.label(project),
         }
     }
 }
@@ -233,8 +341,10 @@ impl OptionsPage {
 /// A column in the task table: which field it shows and how wide it is.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColumnSpec {
-    pub field: Field,
+    pub key: ColumnKey,
     pub width: f64,
+    /// The Field Settings applied.
+    pub extra: crate::taskfields::ColumnExtra,
 }
 
 /// The task the pointer is over, shared by every pane that draws it.
@@ -247,8 +357,8 @@ pub struct ColumnSpec {
 /// Shared rather than per pane, because that is the point: a report and the
 /// chart beside it are two views of one row, and pointing at either should
 /// light up both.
-#[derive(Clone, Copy)]
-pub struct Hovered(pub dioxus::prelude::Signal<Option<usize>>);
+#[derive(Clone)]
+pub struct Hovered(pub gpui::Entity<Option<usize>>);
 
 /// Where this planner's own pointer is, in plan coordinates, for the others.
 ///
@@ -258,8 +368,8 @@ pub struct Hovered(pub dioxus::prelude::Signal<Option<usize>>);
 /// whenever the pointer moved a pixel. Nothing renders from it. The timer that
 /// already reads the live socket picks it up, which is also what throttles it
 /// to a few messages a second rather than one per movement.
-#[derive(Clone, Copy)]
-pub struct Pointing(pub dioxus::prelude::Signal<Option<crate::cloud::live::Pointer>>);
+#[derive(Clone)]
+pub struct Pointing(pub gpui::Entity<Option<crate::cloud::live::Pointer>>);
 
 /// What this planner has typed into a cell and not committed yet.
 ///
@@ -272,14 +382,54 @@ pub struct Pointing(pub dioxus::prelude::Signal<Option<crate::cloud::live::Point
 /// It must never reach the change log. An abandoned edit would otherwise
 /// become a permanent record of something that never happened, with an author
 /// and a moment against it.
-#[derive(Clone, Copy)]
-pub struct Drafting(pub dioxus::prelude::Signal<Option<String>>);
+#[derive(Clone)]
+pub struct Drafting(pub gpui::Entity<Option<String>>);
+
+/// Writing the plan's state from outside a view of it.
+///
+/// `update` followed by `notify`, because every write to the plan is
+/// something the window has to redraw for, and a write that forgets the
+/// notify is a change nobody sees until something else happens to redraw.
+/// The same job `Signal::write` did implicitly in the old build.
+pub trait Edit {
+    fn edit<R>(&self, cx: &mut gpui::App, f: impl FnOnce(&mut AppState) -> R) -> R;
+}
+
+impl Edit for gpui::Entity<AppState> {
+    fn edit<R>(&self, cx: &mut gpui::App, f: impl FnOnce(&mut AppState) -> R) -> R {
+        self.update(cx, |state, cx| {
+            let out = f(state);
+            // Every edit from the interface passes here, so an edit no
+            // command names is written down here, once it is complete.
+            state.write_unscripted();
+            cx.notify();
+            out
+        })
+    }
+}
 
 impl ColumnSpec {
     pub fn new(field: Field) -> Self {
         Self {
             width: field.default_width(),
-            field,
+            key: ColumnKey::Core(field),
+            extra: Default::default(),
+        }
+    }
+
+    /// A column of the field `key` names, at that field's usual width.
+    pub fn of(key: ColumnKey) -> Self {
+        match key {
+            ColumnKey::Core(field) => ColumnSpec::new(field),
+            ColumnKey::Task(field) => ColumnSpec::of_task_field(field),
+        }
+    }
+
+    /// The `aop_core::Field` the column shows, when it shows one.
+    pub fn field(&self) -> Option<Field> {
+        match self.key {
+            ColumnKey::Core(field) => Some(field),
+            ColumnKey::Task(_) => None,
         }
     }
 }
@@ -437,24 +587,7 @@ const DEFAULT_QAT: [QatCommand; 7] = [
 ];
 
 /// Which rows the views show.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskFilter {
-    All,
-    Critical,
-    Milestones,
-    Incomplete,
-}
-
-impl TaskFilter {
-    pub fn label(self) -> &'static str {
-        match self {
-            TaskFilter::All => "All Tasks",
-            TaskFilter::Critical => "Critical",
-            TaskFilter::Milestones => "Milestones",
-            TaskFilter::Incomplete => "Incomplete",
-        }
-    }
-}
+pub use aop_core::view::filter::TaskFilter;
 
 /// What dragging a Gantt bar is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -622,6 +755,11 @@ pub enum Dialog {
     InsertColumn(usize),
     /// Who changed what, and when, newest first.
     History,
+    /// An AI assistant asks to read and edit the plans, and the planner
+    /// decides. See `mcp`.
+    AiConsent,
+    /// What the "AI connected" chip opens: who is connected, and Disconnect.
+    AiSession,
     /// Somebody pushed first. What they did, and the choice about it.
     SyncBehind {
         /// The server's head, which is what this copy syncs to if it takes
@@ -671,6 +809,81 @@ pub enum Dialog {
     /// afterwards.
     OpenLink(crate::cloud::share::Share),
     Message { title: String, body: String },
+    /// Three-point estimates, one row per task (Project's PERT Entry Sheet).
+    PertEntry,
+    /// How much each of the three estimates counts.
+    PertWeights,
+    /// Monte Carlo finish dates from the three-point estimates.
+    ScheduleRisk,
+    /// Find, or Find and Replace when `replace`.
+    FindReplace { replace: bool },
+    /// More Filters: the built-in and custom filters, and defining one.
+    Filters,
+    /// More Groups: the built-in and custom groups, and defining one.
+    Groups,
+    /// Project's Recurring Task Information: a new series, or the one on the
+    /// given row.
+    RecurringTask(Option<usize>),
+    /// Field Settings for the table column at this position.
+    FieldSettings(usize),
+    /// Set Baseline: a baseline or interim plan, for the plan or the selection.
+    SetBaseline,
+    /// Clear Baseline: the same choices, emptied.
+    ClearBaseline,
+    /// Clear Leveling for the entire project or the selected tasks.
+    ClearLeveling,
+    /// One resource's booking on the task at `row`.
+    AssignmentInformation { row: usize, resource: aop_core::ResourceId },
+    /// Outline Code1 to Outline Code10: name, mask and lookup table.
+    OutlineCodes,
+    /// WBS Code Definition: the prefix and mask WBS codes are written in.
+    WbsCode,
+
+    // ---- dialogs each owned by one module, drawn by `extra_dialogs` ----
+    /// Update Tasks: progress, actuals and remaining for the selection.
+    UpdateTasks,
+    /// Move Project: shift the whole plan to a new start.
+    MoveProject,
+    /// Move Task: forward or back by a span, or around the status date.
+    MoveTasks,
+    /// Status Date, on its own rather than inside Project Information.
+    StatusDate,
+    /// Go To (F5): a task by its ID, or a date on the chart.
+    GoTo,
+    /// Sort By: up to three keys, and whether to renumber.
+    SortBy,
+    /// More Tables.
+    Tables,
+    /// Table Definition, for a new table or the one named.
+    TableDefinition,
+    /// More Views.
+    Views,
+    /// View Definition, single or combination.
+    ViewDefinition,
+    /// Timescale: tiers, units, labels and nonworking shading.
+    Timescale,
+    /// Gridlines: type, colour and interval per line.
+    Gridlines,
+    /// Progress Lines.
+    ProgressLines,
+    /// Organizer: copy definitions between plans.
+    Organizer,
+    /// Share Resources: own resources or a pool.
+    ShareResources,
+    /// Compare Projects: two versions side by side.
+    CompareProjects,
+    /// New Report: blank, chart, table or comparison.
+    NewReport,
+    /// Paste Special.
+    PasteSpecial,
+    /// Insert or edit a hyperlink on the selection.
+    Hyperlink,
+    /// AutoCorrect options.
+    AutoCorrect,
+    /// Page Setup, before printing a view.
+    PageSetup,
+    /// Macro security: which macros may run.
+    MacroSecurity,
 }
 
 /// What the user was doing when unsaved work got in the way.
@@ -877,6 +1090,8 @@ pub enum Working {
     ReadingAccount,
     ReadingSharing,
     ChangingSharing,
+    ConnectingDuneSpan,
+    ListingDuneSpan,
 }
 
 impl Working {
@@ -895,6 +1110,8 @@ impl Working {
             Working::ReadingAccount => "Reading your account details again...",
             Working::ReadingSharing => "Asking the server who this plan is shared with...",
             Working::ChangingSharing => "Telling the server who this plan is shared with...",
+            Working::ConnectingDuneSpan => "Checking the token with DuneSpan...",
+            Working::ListingDuneSpan => "Asking DuneSpan which projects you can open...",
         }
     }
 }
@@ -1104,6 +1321,11 @@ pub struct AppState {
     /// done, and the run writes one entry of its own, so recording them again
     /// would count the same work twice.
     replaying: bool,
+    /// The plan before an edit no command describes, until the edit is done
+    /// and its log entry written. See `checkpoint_unscripted`.
+    unscripted_before: Option<Project>,
+    /// The commands taken note of since Record Macro, while it is on.
+    recording: Option<Vec<Cmd>>,
     /// How the rows are banded, when the planner has asked for that.
     pub group_by: Option<aop_core::grouping::GroupBy>,
     /// The look each category of row gets, before any row's own formatting.
@@ -1137,6 +1359,8 @@ pub struct AppState {
     /// The drawing tool the ribbon has armed, if any. While one is armed the
     /// chart takes a drag as a shape rather than as a bar move.
     pub draw_tool: Option<ShapeKind>,
+    /// Split Task is armed: the next click on a bar splits it there.
+    pub splitting: bool,
     pub selected_drawing: Option<DrawingId>,
     pub draw_drag: Option<DrawDrag>,
     pub show_drawings: bool,
@@ -1170,6 +1394,9 @@ pub struct AppState {
     /// the file so the pages that must show it can, and so the offer can be
     /// suppressed without reading the disk on every check.
     pub skip_version: String,
+    /// The font families picked lately, the latest first, for the font list's
+    /// Recently Used section. A preference, so it is kept in the settings.
+    pub recent_fonts: Vec<String>,
     /// A newer release, once one has been found.
     pub update_found: Option<crate::updates::Found>,
     /// The last thing the updater had to say, for the page that asked. Never
@@ -1200,6 +1427,28 @@ pub struct AppState {
     pub cloud_message: Option<String>,
     /// Where this plan lives on a server, once it has been put on one.
     pub link: Option<crate::cloud::link::Link>,
+    /// The DuneSpan this copy is connected to, if any.
+    ///
+    /// A key beside the session rather than instead of it: a planner can be
+    /// signed in to Alterion and connected to DuneSpan at once, and which one
+    /// a call uses is decided by the server it is going to.
+    pub dunespan: Option<crate::cloud::dunespan::Connection>,
+    /// The projects DuneSpan last listed, for Open from DuneSpan. `None` until
+    /// they have been asked for.
+    pub dunespan_projects: Option<Vec<crate::cloud::collab::Listed>>,
+    /// The last thing connecting to DuneSpan or listing its projects had to
+    /// say, kept apart from the plan's own sync messages so one does not
+    /// overwrite the other.
+    pub dunespan_message: Option<String>,
+    /// Whether this account may only look at the plan on screen.
+    ///
+    /// Set when the server says the role is viewer, or refuses a push as not
+    /// allowed. Edits still work here, because the plan is still this
+    /// planner's copy, but nothing is offered to the server: a viewer's push is
+    /// refused every time, and offering it on a timer would be a retry loop
+    /// against a server that has already answered. The work stays in the log
+    /// as unsent, so nothing is lost if the role changes.
+    pub watching_only: bool,
     /// The live socket, while there is one.
     pub live: Option<crate::cloud::live::Live>,
     /// Whether live editing has been asked for. Separate from the socket,
@@ -1328,6 +1577,10 @@ pub struct AppState {
     pub drop_target: Option<(usize, DropWhere)>,
     /// A confirmation shown on the current Backstage page.
     pub backstage_message: Option<String>,
+    /// A file the File menu just wrote, shown as a card over the window
+    /// until it is closed or times out. The status bar is under the File
+    /// menu, so it cannot be what says a save from there worked.
+    pub saved: Option<alterion_shell::notice::Saved>,
     /// A plan the Import page has read out of a spreadsheet, waiting for the
     /// word. Nothing is imported until somebody says so, and unsaved work in
     /// the open plan gets its question asked first, so the built plan has to
@@ -1410,10 +1663,35 @@ pub struct AppState {
     clipboard: Vec<Task>,
     undo: Vec<Project>,
     redo: Vec<Project>,
+    /// Which dashboard the Report view shows.
+    pub report_page: crate::reporting::ReportKind,
+    /// The PERT Weights dialog's split, used by Calculate PERT and by the
+    /// beta-PERT risk distribution.
+    pub pert_weights: aop_core::pert::PertWeights,
+    /// A filter from More Filters, applied or highlighting. Replaces the
+    /// simple `filter` while it is set.
+    pub applied_filter: Option<crate::filters::ActiveFilter>,
+
+    // ---- the AI assistant -----------------------------------------------
+    /// Whether an AI assistant may connect. A preference; see `settings`.
+    pub ai_access: bool,
+    /// Whether "Always allow" was chosen. A preference; see `settings`.
+    pub ai_always_allow: bool,
+    /// Whether an assistant is connected and allowed now, for the title bar.
+    /// Written by `mcp::tick` only when it changes, so the window redraws for
+    /// the change and not on every tick of the timer.
+    pub ai_connected: bool,
+    /// Who the change log credits for the entry being written, when that is
+    /// not the person at the keyboard. See `as_author`.
+    writing_as: Option<String>,
 }
 
 impl AppState {
     pub fn new() -> Self {
+        // `main` names the application before anything else; a test starts
+        // here instead, and the plan reads the shell's configuration folder.
+        #[cfg(test)]
+        crate::named();
         let start = default_start();
 
         let mut state = Self {
@@ -1430,6 +1708,8 @@ impl AppState {
             reschedule_owed: false,
             pending: Vec::new(),
             replaying: false,
+            unscripted_before: None,
+            recording: None,
             group_by: None,
             text_styles: aop_core::textstyle::TextStyles::new(),
             painter: None,
@@ -1455,6 +1735,7 @@ impl AppState {
             context_menu: None,
             bar_drag: None,
             draw_tool: None,
+            splitting: false,
             selected_drawing: None,
             draw_drag: None,
             show_drawings: true,
@@ -1471,6 +1752,7 @@ impl AppState {
             support_page: true,
             update_check: true,
             skip_version: String::new(),
+            recent_fonts: Vec::new(),
             update_found: None,
             update_message: None,
             updating: false,
@@ -1481,6 +1763,10 @@ impl AppState {
             working: None,
             cloud_message: None,
             link: None,
+            dunespan: None,
+            dunespan_projects: None,
+            dunespan_message: None,
+            watching_only: false,
             live: None,
             taken_from_server: std::collections::HashSet::new(),
             live_connection: None,
@@ -1510,6 +1796,7 @@ impl AppState {
             drag_row: None,
             drop_target: None,
             backstage_message: None,
+            saved: None,
             pending_import: None,
             zoom: Zoom::Days,
             filter: TaskFilter::All,
@@ -1542,6 +1829,13 @@ impl AppState {
             clipboard: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            report_page: crate::reporting::ReportKind::ProjectOverview,
+            pert_weights: aop_core::pert::PertWeights::default(),
+            applied_filter: None,
+            ai_access: true,
+            ai_always_allow: false,
+            ai_connected: false,
+            writing_as: None,
         };
         state.reschedule();
         state
@@ -1550,6 +1844,11 @@ impl AppState {
     // ---- scheduling -----------------------------------------------------
 
     /// Recalculate the plan. Called after every mutation.
+    ///
+    /// Honours the plan's Calculation options as Project does: nothing
+    /// happens in manual calculation until the planner asks with Calculate
+    /// Project, and in automatic calculation the plan is levelled as well
+    /// when "Level resources automatically" is on.
     pub fn reschedule(&mut self) {
         // Deferred until the macro finishes, then run once. Scheduling after
         // every command would be the same answer computed thousands of times.
@@ -1557,10 +1856,10 @@ impl AppState {
             self.reschedule_owed = true;
             return;
         }
-        self.report = schedule(&mut self.project).map_err(|e| e.to_string());
-        if let Err(message) = &self.report {
-            self.status = message.clone();
+        if self.project.options.manual_calculation {
+            return;
         }
+        self.calculate_project();
     }
 
     pub fn schedule_error(&self) -> Option<String> {
@@ -1618,6 +1917,58 @@ impl AppState {
         if std::mem::take(&mut self.reschedule_owed) {
             self.reschedule();
         }
+    }
+
+    /// Snapshot the plan before an edit that no command in the macro
+    /// vocabulary describes, and owe the change log an entry for it.
+    ///
+    /// The entry cannot be written here, because the edit has not happened
+    /// yet; `write_unscripted` writes it once the edit is done, as what the
+    /// edit left different. The first snapshot of a run is the one kept, so a
+    /// dialog that changes three things is one entry.
+    pub fn checkpoint_unscripted(&mut self) {
+        self.owe_unscripted();
+        self.checkpoint();
+    }
+
+    /// Owe the change log an entry for an edit no command describes, without
+    /// a snapshot of its own: for the second half of an edit whose first half
+    /// already took the undo checkpoint.
+    pub fn owe_unscripted(&mut self) {
+        if !self.replaying && self.unscripted_before.is_none() {
+            self.unscripted_before = Some(self.project.clone());
+        }
+    }
+
+    /// Write the entry `checkpoint_unscripted` owed, if it owed one and the
+    /// edit changed anything, under the sentence the edit put in the status
+    /// bar.
+    pub fn write_unscripted(&mut self) {
+        let Some(mut before) = self.unscripted_before.take() else {
+            return;
+        };
+        let change = aop_core::patch::Patch::between(&mut before, &mut self.project);
+        if change.is_empty() {
+            return;
+        }
+        let summary = match self.status.trim() {
+            "" => "Changed the plan".to_string(),
+            said => said.to_string(),
+        };
+        self.record_as(Cmd::Patch { change }, summary);
+    }
+
+    /// Make a change written down by `write_unscripted`, from the log or from
+    /// another copy of the plan.
+    pub fn apply_patch(&mut self, change: &aop_core::patch::Patch) -> Result<(), aop_core::patch::PatchError> {
+        let mut trial = self.project.clone();
+        change.apply(&mut trial)?;
+        self.checkpoint();
+        trial.history = std::mem::take(&mut self.project.history);
+        self.project = trial;
+        self.clamp_selection();
+        self.reschedule();
+        Ok(())
     }
 
     /// Snapshot the plan before changing it. Every mutating command calls this.
@@ -1726,7 +2077,8 @@ impl AppState {
     /// were selected, who was already booked, whether a task was active. Half
     /// the sentences in the panel are read off the plan, and after the edit
     /// they would describe the answer rather than the question.
-    fn record(&mut self, cmd: Cmd) {
+    fn record(&mut self, cmd: impl Into<Cmd>) {
+        let cmd = cmd.into();
         // Checked here as well as in `record_as` so a replay does not pay for
         // a sentence nobody will read.
         if self.replaying {
@@ -1752,6 +2104,9 @@ impl AppState {
                 .is_some_and(|(held, _)| is_selecting(held))
         {
             self.pending.pop();
+        }
+        if let Some(recording) = &mut self.recording {
+            recording.push(cmd.clone());
         }
         self.pending.push((cmd, summary));
 
@@ -1788,10 +2143,13 @@ impl AppState {
     /// Put one entry in the plan's log, under whoever is at the keyboard.
     pub(crate) fn write_change(&mut self, script: String, summary: String) {
         // A blank name is what a fresh install has. Saying so is better than
-        // signing somebody else's work with a guess.
-        let author = match self.display_name().as_str() {
-            "" => "Unknown".to_string(),
-            name => name.to_string(),
+        // signing somebody else's work with a guess. An edit made on somebody
+        // else's behalf (the AI assistant's) is credited to them instead, so
+        // the log never puts the planner's name against work they did not do.
+        let author = match (&self.writing_as, self.display_name().as_str()) {
+            (Some(author), _) => author.clone(),
+            (None, "") => "Unknown".to_string(),
+            (None, name) => name.to_string(),
         };
         self.project
             .history
@@ -1801,6 +2159,86 @@ impl AppState {
         // record is what makes a message somebody missed recoverable rather
         // than lost.
         self.work_to_offer();
+    }
+
+    /// Carry something out on somebody else's behalf, so whatever it writes
+    /// in the change log is credited to `author` rather than to the planner.
+    pub fn as_author<T>(&mut self, author: &str, work: impl FnOnce(&mut Self) -> T) -> T {
+        let was = self.writing_as.replace(author.to_string());
+        let out = work(self);
+        self.writing_as = was;
+        out
+    }
+
+    /// One edit by the AI assistant: one undo step, one entry in the change
+    /// log credited to `author`, replayed to collaborators like any other.
+    ///
+    /// `work` changes the plan however it likes, through the model or through
+    /// the methods a click uses; what reaches the log is what it left
+    /// different, as a patch (rule 9 in ARCHITECTURE.md), so the assistant
+    /// needs no command vocabulary of its own and cannot reach the plan by
+    /// any path that skips the log. The commands inside are not recorded one
+    /// by one, and rescheduling waits until the end, so a batch of a hundred
+    /// tasks is one step and one pass of the scheduler.
+    ///
+    /// All or nothing. If `work` fails, or leaves a plan that schedules no
+    /// longer (a link loop), the plan is put back exactly as it was, nothing
+    /// is written down, and the reason comes back for the assistant to read.
+    pub fn assistant_step<T>(
+        &mut self,
+        author: &str,
+        summary: &str,
+        work: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        // Whatever the planner did by hand and is still held belongs to them,
+        // so it is written before this step rather than swept into it.
+        self.write_pending();
+        let mut before = self.project.clone();
+        let scheduled_before = self.report.is_ok();
+        let selection = self.selection.clone();
+        let dirty = self.dirty;
+        let status = self.status.clone();
+        self.macro_depth += 1;
+        let out = self.unrecorded(work);
+        self.macro_depth -= 1;
+        self.reschedule_owed = false;
+        self.reschedule();
+        // Manual calculation leaves the report as it was, so a loop would go
+        // unnoticed until the planner pressed Calculate. A trial run on a copy
+        // finds it now.
+        let schedules = if self.project.options.manual_calculation {
+            aop_core::schedule(&mut self.project.clone()).map(|_| ()).map_err(|e| e.to_string())
+        } else {
+            self.report.as_ref().map(|_| ()).map_err(Clone::clone)
+        };
+        let refused = match (&out, schedules) {
+            (Err(why), _) => Some(why.clone()),
+            (Ok(_), Err(why)) if scheduled_before => Some(format!("Nothing was changed, because the plan would no longer schedule: {why}")),
+            _ => None,
+        };
+        if let Some(why) = refused {
+            let log = std::mem::take(&mut self.project.history);
+            self.project = before;
+            self.project.history = log;
+            self.selection = selection;
+            self.dirty = dirty;
+            self.clamp_selection();
+            self.reschedule();
+            self.status = status;
+            return Err(why);
+        }
+        let change = aop_core::patch::Patch::between(&mut before, &mut self.project);
+        if !change.is_empty() {
+            self.undo.push(before);
+            if self.undo.len() > UNDO_LIMIT {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+            self.dirty = true;
+            self.status = summary.to_string();
+            self.as_author(author, |s| s.record_as(Cmd::Patch { change }, summary.to_string()));
+        }
+        out
     }
 
     /// Carry something out without recording the commands inside it.
@@ -1936,6 +2374,9 @@ impl AppState {
     /// have this one syncing into somebody else's project, and versions left
     /// over would offer the wrong plan back.
     fn plan_changed(&mut self) {
+        // The views show this plan as it was last set out, or as Project
+        // sets them out by default.
+        crate::views::persisted::restore(&self.project);
         // The local copy belongs to whichever plan was on screen, not to this
         // one. Let go of it rather than delete it: that plan is still shared,
         // still on the server, and its copy is still its home.
@@ -1973,7 +2414,28 @@ impl AppState {
                 self.file_path = Some(path);
                 self.backstage = None;
                 self.plan_changed();
-                self.reschedule();
+                // Project re-reads every linked inserted project when a
+                // master opens, so the rows show what those files hold now.
+                let unreadable: Vec<String> = aop_core::subproject::refresh_all(&mut self.project)
+                    .into_iter()
+                    .filter_map(|(path, outcome)| outcome.err().map(|e| format!("{path}: {e}")))
+                    .collect();
+                // An opened plan is calculated once whatever its Calculation
+                // option says: what it shows has to be consistent with what
+                // it holds before anyone edits it.
+                self.calculate_project();
+                if aop_core::pool::pool_of(&self.project).is_some() {
+                    self.refresh_resource_pool();
+                }
+                if !unreadable.is_empty() {
+                    self.dialog = Some(Dialog::Message {
+                        title: "Inserted projects".into(),
+                        body: format!(
+                            "These inserted projects could not be read again and show what was last saved:\n{}",
+                            unreadable.join("\n")
+                        ),
+                    });
+                }
             }
             Err(error) => {
                 self.dialog = Some(Dialog::Message {
@@ -2004,7 +2466,8 @@ impl AppState {
                 };
                 self.push_recent(&path);
                 self.backstage = None;
-                self.reschedule();
+                crate::views::persisted::restore(&self.project);
+                self.calculate_project();
                 let tasks = self.project.tasks.len();
                 self.status = format!(
                     "Imported {tasks} tasks from {}. Save As to keep it as a .{} file.",
@@ -2052,7 +2515,7 @@ impl AppState {
         self.push_recent(&source);
         self.backstage = None;
         self.plan_changed();
-        self.reschedule();
+        self.calculate_project();
         self.status = note;
     }
 
@@ -2123,7 +2586,8 @@ impl AppState {
                 // `file_path` stays empty while the recent entry does not.
                 self.push_recent(&path);
                 self.backstage = None;
-                self.reschedule();
+                crate::views::persisted::restore(&self.project);
+                self.calculate_project();
                 let tasks = self.project.tasks.len();
                 self.status = format!(
                     "Imported {tasks} tasks from {}. Save As to keep it as a .{} file.",
@@ -2147,7 +2611,7 @@ impl AppState {
         // past means somebody updated by another route, and the record is
         // spent. Clearing it here also gets it written back, since the copy
         // start up compares against was read from the file before this ran.
-        settings.forget_a_spent_skip(crate::welcome::RUNNING);
+        settings.forget_a_spent_skip(crate::identity::IDENTITY.version);
         self.user_name = settings.user_name.clone();
         self.user_initials = settings.user_initials.clone();
         if !settings.company.is_empty() {
@@ -2173,7 +2637,7 @@ impl AppState {
         self.idp_client_id = settings.idp_client_id.clone();
         self.idp_account_url = settings.idp_account_url.clone();
         self.collaborate_server = settings.collaborate_server.clone();
-        self.collaborate = settings.collaborate;
+        self.collaborate = settings.sign_in;
         self.licence_acknowledged = settings.licence_acknowledged.clone();
         self.licence_acknowledged_at = settings.licence_acknowledged_at.clone();
         self.last_version = settings.last_version.clone();
@@ -2181,16 +2645,33 @@ impl AppState {
         self.support_page = settings.support_page;
         self.update_check = settings.update_check;
         self.skip_version = settings.skip_version.clone();
+        self.recent_fonts = settings.recent_fonts.clone();
+        self.ai_access = settings.ai_access;
+        self.ai_always_allow = settings.ai_always_allow;
         self.keys = settings.keys;
     }
 
     /// What to remember for next time.
     pub fn settings(&self) -> crate::settings::Settings {
         crate::settings::Settings {
-            user_name: self.user_name.clone(),
-            user_initials: self.user_initials.clone(),
-            company: self.project.company.clone(),
-            theme: self.theme,
+            core: alterion_shell::settings::CoreSettings {
+                user_name: self.user_name.clone(),
+                user_initials: self.user_initials.clone(),
+                company: self.project.company.clone(),
+                theme: self.theme,
+                idp_issuer: self.idp_issuer.clone(),
+                idp_client_id: self.idp_client_id.clone(),
+                idp_account_url: self.idp_account_url.clone(),
+                sign_in: self.collaborate,
+                licence_acknowledged: self.licence_acknowledged.clone(),
+                licence_acknowledged_at: self.licence_acknowledged_at.clone(),
+                last_version: self.last_version.clone(),
+                patch_notes: self.patch_notes,
+                support_page: self.support_page,
+                update_check: self.update_check,
+                skip_version: self.skip_version.clone(),
+                recent_fonts: self.recent_fonts.clone(),
+            },
             date_format: self.date_format,
             show_timeline: self.show_timeline,
             show_outline_number: self.show_outline_number,
@@ -2202,18 +2683,9 @@ impl AppState {
             show_links: self.show_links,
             bar_text: self.bar_text,
             show_drawings: self.show_drawings,
-            idp_issuer: self.idp_issuer.clone(),
-            idp_client_id: self.idp_client_id.clone(),
-            idp_account_url: self.idp_account_url.clone(),
             collaborate_server: self.collaborate_server.clone(),
-            collaborate: self.collaborate,
-            licence_acknowledged: self.licence_acknowledged.clone(),
-            licence_acknowledged_at: self.licence_acknowledged_at.clone(),
-            last_version: self.last_version.clone(),
-            patch_notes: self.patch_notes,
-            support_page: self.support_page,
-            update_check: self.update_check,
-            skip_version: self.skip_version.clone(),
+            ai_access: self.ai_access,
+            ai_always_allow: self.ai_always_allow,
             keys: self.keys.clone(),
         }
     }
@@ -2229,15 +2701,15 @@ impl AppState {
     /// still been shown them, and reopening does not begin again.
     pub fn begin_greetings(&mut self) {
         let settings = self.settings();
-        self.greetings = crate::welcome::on_start(&settings, crate::welcome::RUNNING);
-        self.last_version = crate::welcome::RUNNING.to_string();
+        self.greetings = crate::welcome::on_start(&settings, crate::identity::IDENTITY.version);
+        self.last_version = crate::identity::IDENTITY.version.to_string();
     }
 
     /// The licence has been read. Recorded with the version it was shown for
     /// and the moment, since a record with only one of those answers half the
     /// question.
     pub fn acknowledge_licence(&mut self) {
-        self.licence_acknowledged = crate::welcome::RUNNING.to_string();
+        self.licence_acknowledged = crate::identity::IDENTITY.version.to_string();
         self.licence_acknowledged_at = chrono::Utc::now().to_rfc3339();
         self.greeting_answered();
     }
@@ -2294,7 +2766,7 @@ impl AppState {
                 self.update_found = None;
                 self.update_message = Some(format!(
                     "Version {} is the newest there is.",
-                    crate::welcome::RUNNING
+                    crate::identity::IDENTITY.version
                 ));
             }
             Err(why) => {
@@ -2460,6 +2932,7 @@ impl AppState {
             crate::cloud::link::forget(&path);
         }
         self.link = None;
+        self.watching_only = false;
         self.checked = None;
         self.sharing = None;
         self.sharing_for = None;
@@ -2501,6 +2974,7 @@ impl AppState {
     }
 
     pub fn restore_link(&mut self) {
+        self.watching_only = false;
         self.link = self
             .file_path
             .as_deref()
@@ -2533,6 +3007,225 @@ impl AppState {
         self.account = Some(session.account().clone());
         self.session = Some(session);
         self.working = None;
+    }
+
+    /// Which key a server takes, from what this copy is connected to.
+    pub fn key_for(&self, server: &str) -> crate::cloud::dunespan::Key {
+        crate::cloud::dunespan::key_for(
+            server,
+            self.dunespan.as_ref().map(|connection| connection.origin.as_str()),
+        )
+    }
+
+    /// Take the key a server needs for a worker, and say what it is doing.
+    ///
+    /// The session is moved, as [`Self::hand_over`] says why; a DuneSpan token
+    /// is copied, because it never renews and there is nothing a second copy
+    /// could spend. A DuneSpan this copy is not connected to gets no key at
+    /// all, and the reason is said rather than the Alterion token being sent
+    /// somewhere that never issued it.
+    pub fn hand_over_for(
+        &mut self,
+        server: &str,
+        working: Working,
+    ) -> Option<crate::cloud::work::Pass> {
+        use crate::cloud::dunespan::Key;
+        use crate::cloud::work::Pass;
+
+        match self.key_for(server) {
+            Key::Account => self.hand_over(working).map(|session| Pass::Account(Box::new(session))),
+            Key::DuneSpan => {
+                if self.working.is_some() {
+                    return None;
+                }
+                let token = self.dunespan.as_ref()?.token().to_string();
+                self.working = Some(working);
+                self.cloud_message = None;
+                Some(Pass::DuneSpan(token))
+            }
+            Key::ConnectFirst => {
+                self.cloud_message = Some(crate::cloud::dunespan::connect_first(server));
+                None
+            }
+        }
+    }
+
+    /// Take a key back when the work is done.
+    pub fn hand_back_pass(&mut self, pass: crate::cloud::work::Pass) {
+        match pass {
+            crate::cloud::work::Pass::Account(session) => self.hand_back(*session),
+            crate::cloud::work::Pass::DuneSpan(_) => self.working = None,
+        }
+    }
+
+    /// Why there is no key for the server this plan syncs with, if there is
+    /// none.
+    fn key_missing(&self) -> Option<String> {
+        use crate::cloud::dunespan::Key;
+        let server = self.collaborate_server.trim();
+        match self.key_for(server) {
+            Key::Account if self.account.is_none() => Some(
+                "Not signed in. Sign in from Options, under Alterion Collaborate.".into(),
+            ),
+            Key::ConnectFirst => Some(crate::cloud::dunespan::connect_first(server)),
+            Key::Account | Key::DuneSpan => None,
+        }
+    }
+
+    /// Whether the plan on screen lives on a DuneSpan, connected or not.
+    pub fn on_dunespan(&self) -> bool {
+        crate::cloud::dunespan::names_dunespan(self.collaborate_server.trim())
+    }
+
+    // ---- DuneSpan ----------------------------------------------------------
+
+    /// Pick up the last run's DuneSpan connection.
+    ///
+    /// Reads a file and no more, like the session beside it, so start up is
+    /// never held up by a DuneSpan that is slow or absent. A token revoked
+    /// since shows up on the first thing that uses it.
+    pub fn restore_dunespan(&mut self) {
+        self.dunespan = crate::cloud::dunespan::load();
+        if let Some(connection) = &self.dunespan {
+            crate::applog::applog!("restore: connected to DuneSpan at {}", connection.origin);
+        }
+    }
+
+    /// What Connect needs, checked here so a mistake is answered without a
+    /// round trip.
+    pub fn start_connecting_dunespan(
+        &mut self,
+        typed_origin: &str,
+        typed_token: &str,
+    ) -> Option<(String, String)> {
+        if self.working.is_some() {
+            self.dunespan_message =
+                Some("Something else is talking to a server. Wait for it to finish.".into());
+            return None;
+        }
+        let checked = crate::cloud::dunespan::origin(typed_origin)
+            .and_then(|origin| crate::cloud::dunespan::token(typed_token).map(|token| (origin, token)));
+        match checked {
+            Ok(ready) => {
+                self.working = Some(Working::ConnectingDuneSpan);
+                self.dunespan_message = None;
+                Some(ready)
+            }
+            Err(why) => {
+                self.dunespan_message = Some(why);
+                None
+            }
+        }
+    }
+
+    /// DuneSpan answered the token.
+    pub fn dunespan_connected(
+        &mut self,
+        outcome: Result<crate::cloud::dunespan::Connected, String>,
+    ) {
+        self.working = None;
+        match outcome {
+            Ok(connected) => {
+                let origin = connected.connection.origin.clone();
+                let count = connected.projects.len();
+                self.dunespan = Some(connected.connection);
+                self.dunespan_projects = Some(connected.projects);
+                // Connecting is asking to use it, and every command that would
+                // is behind this switch.
+                self.collaborate = true;
+                let found = match count {
+                    1 => "1 project".to_string(),
+                    many => format!("{many} projects"),
+                };
+                self.dunespan_message = Some(match connected.kept {
+                    Ok(()) => format!(
+                        "Connected to DuneSpan at {origin}, where you can open {found}. Open one \
+                         with File, then Open from DuneSpan."
+                    ),
+                    Err(why) => format!(
+                        "Connected to DuneSpan at {origin}, where you can open {found}. The \
+                         connection could not be kept for next time ({why}), so you will need to \
+                         connect again after a restart."
+                    ),
+                });
+                self.status = format!("Connected to DuneSpan at {origin}");
+            }
+            Err(why) => self.dunespan_message = Some(why),
+        }
+    }
+
+    /// Forget the DuneSpan connection on this machine.
+    ///
+    /// Live editing on a DuneSpan plan stops with it, because the token it
+    /// was opened with is the one being forgotten. The plan stays open and
+    /// its unsent work stays in its log, ready for the next connection.
+    pub fn disconnect_dunespan(&mut self) {
+        crate::cloud::dunespan::forget();
+        let origin = self.dunespan.take().map(|connection| connection.origin);
+        self.dunespan_projects = None;
+        if self.on_dunespan() {
+            self.stop_live(None);
+        }
+        let origin = origin.unwrap_or_else(|| "DuneSpan".into());
+        self.dunespan_message = Some(format!(
+            "Disconnected from {origin}. The token is forgotten on this machine but still works \
+             until it is revoked, which you do on DuneSpan's PM projects page, in the Desktop app \
+             panel."
+        ));
+        self.status = "Disconnected from DuneSpan".into();
+    }
+
+    /// What listing DuneSpan's projects needs.
+    pub fn start_listing_dunespan(&mut self) -> Option<crate::cloud::dunespan::Connection> {
+        if self.working.is_some() {
+            return None;
+        }
+        let connection = self.dunespan.clone()?;
+        self.working = Some(Working::ListingDuneSpan);
+        self.dunespan_message = None;
+        Some(connection)
+    }
+
+    /// DuneSpan's projects, or why they could not be had.
+    pub fn dunespan_listed(&mut self, outcome: Result<Vec<crate::cloud::collab::Listed>, String>) {
+        self.working = None;
+        match outcome {
+            Ok(projects) => self.dunespan_projects = Some(projects),
+            // The old list stays on screen. It is what DuneSpan last said,
+            // which is more use than an empty page, and the message says it
+            // could not be brought up to date.
+            Err(why) => {
+                if self.dunespan_projects.is_none() {
+                    self.dunespan_projects = Some(Vec::new());
+                }
+                self.dunespan_message = Some(why);
+            }
+        }
+    }
+
+    /// What the server says this account may do with the plan on screen.
+    ///
+    /// Only a viewer changes anything. An empty or unknown role is no news,
+    /// and is not read as permission taken away.
+    pub fn learned_role(&mut self, role: Option<&str>) {
+        let Some(role) = role else { return };
+        let was = self.watching_only;
+        self.watching_only = role == "viewer";
+        if self.watching_only && !was {
+            self.said_watching_only();
+        }
+    }
+
+    /// Say once that this plan can be looked at and not changed.
+    fn said_watching_only(&mut self) {
+        self.cloud_message = Some(
+            "You can look at this plan but not change it on the server: your role on it is \
+             viewer. Other people's changes still arrive. Anything you change here stays on this \
+             machine and is not sent; ask whoever runs the project to make you an editor if you \
+             need to."
+                .into(),
+        );
+        self.status = "This plan is read only for you".into();
     }
 
     /// A worker that never came back.
@@ -2637,10 +3330,8 @@ impl AppState {
                     .into(),
             );
         }
-        if self.account.is_none() {
-            return Some(
-                "Not signed in. Sign in from Options, under Alterion Collaborate.".into(),
-            );
+        if let Some(why) = self.key_missing() {
+            return Some(why);
         }
         if self.link.is_none() {
             return Some(
@@ -2663,11 +3354,22 @@ impl AppState {
         if self.collaborate_server.trim().is_empty() {
             return Some("No Collaborate server address is set. Fill it in in Options.".into());
         }
-        if self.account.is_none() {
-            return Some("Not signed in. Sign in first.".into());
-        }
         if self.link.is_some() {
             return Some("This plan is already on the server.".into());
+        }
+        // DuneSpan keeps one plan per PM project and makes it when the project
+        // is made, so there is nothing for this copy to create there.
+        if self.on_dunespan() {
+            return Some(
+                "The server address is a DuneSpan one, and DuneSpan makes a plan for each PM \
+                 project itself. Create the project on DuneSpan, then open it here with File, \
+                 then Open from DuneSpan. To put this plan on an Alterion Collaborate server \
+                 instead, change the server address above."
+                    .into(),
+            );
+        }
+        if self.account.is_none() {
+            return Some("Not signed in. Sign in first.".into());
         }
         // The link is remembered against the file, so a plan that has never
         // been saved has nothing to remember it against.
@@ -2705,13 +3407,19 @@ impl AppState {
         })
     }
 
-    /// Gather everything a sync needs, and hand the session over.
-    pub fn start_sync(&mut self) -> Option<(crate::cloud::Session, crate::cloud::work::Offer)> {
+    /// Gather everything a sync needs, and hand the key over.
+    pub fn start_sync(&mut self) -> Option<(crate::cloud::work::Pass, crate::cloud::work::Offer)> {
         if self.sync_blocked().is_some() {
             return None;
         }
+        // A viewer's push is refused every time. Asking what is new is still
+        // worth doing, and that is a pull.
+        if self.watching_only {
+            self.said_watching_only();
+            return None;
+        }
         let offer = self.offer_of(self.our_unsent())?;
-        let session = self.hand_over(Working::Syncing)?;
+        let session = self.hand_over_for(&offer.server, Working::Syncing)?;
         // Whatever a save asked for is being carried out now. Cleared once the
         // work is actually under way, and cleared then rather than when it
         // succeeds: a sync that fails is one attempt rather than a retry on
@@ -2728,14 +3436,14 @@ impl AppState {
     /// asks again on the next batch that lands.
     pub fn start_snapshot(
         &mut self,
-    ) -> Option<(crate::cloud::Session, String, String, i64, Project)> {
+    ) -> Option<(crate::cloud::work::Pass, String, String, i64, Project)> {
         if !self.snapshot_wanted() || self.sync_blocked().is_some() {
             return None;
         }
         let link = self.link.clone()?;
         let server = self.collaborate_server.trim().to_string();
         let plan = self.project.clone();
-        let session = self.hand_over(Working::Syncing)?;
+        let session = self.hand_over_for(&server, Working::Syncing)?;
         self.snapshot_wanted = false;
         Some((session, server, link.project, link.cursor, plan))
     }
@@ -2760,6 +3468,7 @@ impl AppState {
     pub fn snapshot_wanted(&self) -> bool {
         self.snapshot_wanted
             && self.working.is_none()
+            && !self.watching_only
             && !self.have_unsent()
     }
 
@@ -2770,7 +3479,7 @@ impl AppState {
     /// and the answer to a client that is not carries what it missed. Reusing
     /// it means a pull is answered by the same decision, previewed by the
     /// same dialog and applied by the same rebase as everything else.
-    pub fn start_pull(&mut self) -> Option<(crate::cloud::Session, crate::cloud::work::Offer)> {
+    pub fn start_pull(&mut self) -> Option<(crate::cloud::work::Pass, crate::cloud::work::Offer)> {
         if self.sync_blocked().is_some() {
             return None;
         }
@@ -2778,7 +3487,7 @@ impl AppState {
         // asking to hand over what is here, and a pull that quietly pushed
         // would be a sync under another name.
         let offer = self.offer_of(Vec::new())?;
-        let session = self.hand_over(Working::Syncing)?;
+        let session = self.hand_over_for(&offer.server, Working::Syncing)?;
         Some((session, offer))
     }
 
@@ -2794,6 +3503,21 @@ impl AppState {
                 let why = error.to_string();
                 if matches!(error, CollabError::NoSuchProject) {
                     self.no_longer_on_the_server();
+                }
+                // The plan is still theirs to see, and the server has said
+                // they may not change it. Asking again on every save and every
+                // tick would only be told the same, so nothing more is offered
+                // until the plan is opened again.
+                if matches!(error, CollabError::NotAllowed) && !self.watching_only {
+                    self.watching_only = true;
+                    self.stream_due = None;
+                    self.sync_after_save = false;
+                    self.checked = Some(Checked {
+                        at: now,
+                        outcome: CheckOutcome::Failed(why),
+                    });
+                    self.said_watching_only();
+                    return;
                 }
                 self.checked = Some(Checked {
                     at: now,
@@ -2903,6 +3627,15 @@ impl AppState {
         if self.collaborate_server.trim().is_empty() {
             return Some("No Collaborate server address is set. Fill it in above.".into());
         }
+        // Who is on a DuneSpan project's team is arranged on DuneSpan, which
+        // answers none of the members or invitations calls.
+        if self.on_dunespan() {
+            return Some(
+                "This plan is a DuneSpan project's plan, and who can open it is the project's \
+                 team. Add people, or change what they can do, on the project's page on DuneSpan."
+                    .into(),
+            );
+        }
         if self.account.is_none() {
             return Some("Not signed in. Sign in first.".into());
         }
@@ -2924,13 +3657,13 @@ impl AppState {
     /// Read on demand rather than kept fresh. Membership changes when somebody
     /// else changes it, and nothing here would hear about that, so a list that
     /// looked live would be a list that was quietly wrong.
-    pub fn start_sharing(&mut self, working: Working) -> Option<(crate::cloud::Session, String, String)> {
+    pub fn start_sharing(&mut self, working: Working) -> Option<(crate::cloud::work::Pass, String, String)> {
         if self.sharing_blocked().is_some() {
             return None;
         }
         let project = self.link.as_ref()?.project.clone();
         let server = self.collaborate_server.trim().to_string();
-        let session = self.hand_over(working)?;
+        let session = self.hand_over_for(&server, working)?;
         // Marked as asked before the answer, not after. A read that fails
         // otherwise leaves the page asking again on every render, which is a
         // request per frame at whichever server is already having a bad time.
@@ -2998,6 +3731,7 @@ impl AppState {
         let at = Local::now().naive_local();
         match outcome {
             Ok(standing) => {
+                self.learned_role(Some(standing.role.as_str()).filter(|role| !role.is_empty()));
                 let here = self.link.as_ref().map(|link| link.cursor).unwrap_or(0);
                 self.checked = Some(Checked {
                     at,
@@ -3156,6 +3890,17 @@ impl AppState {
     /// rather than this planner's, so the choice is put in front of them.
     pub fn open_link_asked(&mut self, link: &str) {
         match crate::cloud::share::read(link) {
+            // Nothing is sent to a DuneSpan this copy has no token for, and the
+            // Alterion sign in is not offered in its place. Said before the
+            // link's own question, since the answer to that would be no.
+            Some(share)
+                if self.key_for(&share.server) == crate::cloud::dunespan::Key::ConnectFirst =>
+            {
+                self.dialog = Some(Dialog::Message {
+                    title: "Connect DuneSpan first".into(),
+                    body: crate::cloud::dunespan::connect_first(&share.server),
+                });
+            }
             Some(share) => self.dialog = Some(Dialog::OpenLink(share)),
             None => {
                 self.cloud_message = Some(format!(
@@ -3176,11 +3921,11 @@ impl AppState {
         &mut self,
         server: String,
         project: String,
-        outcome: Result<crate::cloud::collab::Fetched, String>,
+        outcome: Result<crate::cloud::work::Opened, String>,
     ) {
         self.working = None;
-        let fetched = match outcome {
-            Ok(fetched) => fetched,
+        let (fetched, role) = match outcome {
+            Ok(opened) => (opened.fetched, opened.role),
             Err(why) => {
                 self.cloud_message = Some(why);
                 return;
@@ -3215,6 +3960,7 @@ impl AppState {
             project: project.clone(),
             cursor: head,
         });
+        self.watching_only = role.as_deref() == Some("viewer");
         self.checked = Some(Checked {
             at: Local::now().naive_local(),
             outcome: CheckOutcome::Current,
@@ -3232,9 +3978,14 @@ impl AppState {
                     closing the window does not lose it, but that copy is not a backup and \
                     it is not yours to find: use Save As to put the plan where you want it, \
                     and it stays the same shared plan.";
+        let viewer = if self.watching_only {
+            " Your role on it is viewer, so you can look but your changes are not sent."
+        } else {
+            ""
+        };
         self.cloud_message = Some(match drifted {
-            Some(why) => format!("{why} {kept}"),
-            None => kept.to_string(),
+            Some(why) => format!("{why} {kept}{viewer}"),
+            None => format!("{kept}{viewer}"),
         });
     }
 
@@ -3273,6 +4024,9 @@ impl AppState {
         self.pending.clear();
         self.collaborate_server = server;
         self.link = Some(crate::cloud::link::Link { project, cursor });
+        // Not known yet for this plan. Live editing asks before anything is
+        // offered, and a refused push says so as well.
+        self.watching_only = false;
         self.versions = aop_core::versions::Versions::new();
         self.checked = None;
         self.dialog = None;
@@ -3432,6 +4186,7 @@ impl AppState {
             crate::cloud::link::forget(&path);
         }
         self.link = None;
+        self.watching_only = false;
         // Unsaved on purpose. The work is still here and still theirs, and
         // this copy is now the only one of it.
         self.dirty = true;
@@ -3924,14 +4679,14 @@ impl AppState {
         let (row, column) = self.editing?;
         let index = self.columns.iter().position(|held| {
             matches!(
-                (held.field, column),
-                (Field::Name, Column::Name)
-                    | (Field::Duration, Column::Duration)
-                    | (Field::Start, Column::Start)
-                    | (Field::Finish, Column::Finish)
-                    | (Field::Predecessors, Column::Predecessors)
-                    | (Field::Successors, Column::Successors)
-                    | (Field::ResourceNames, Column::Resources)
+                (held.field(), column),
+                (Some(Field::Name), Column::Name)
+                    | (Some(Field::Duration), Column::Duration)
+                    | (Some(Field::Start), Column::Start)
+                    | (Some(Field::Finish), Column::Finish)
+                    | (Some(Field::Predecessors), Column::Predecessors)
+                    | (Some(Field::Successors), Column::Successors)
+                    | (Some(Field::ResourceNames), Column::Resources)
             )
         })?;
         Some(crate::cloud::live::Cell {
@@ -4443,6 +5198,25 @@ impl AppState {
     }
 
     /// What the last selected row is coloured, for showing on the button.
+    /// The font family of the selected row, as the Font box shows it: the
+    /// family the row was given, or the system default it is drawn in when it
+    /// was given none.
+    pub fn current_row_family(&self) -> String {
+        self.primary()
+            .and_then(|row| self.project.tasks.get(row))
+            .map(|task| task.font_family.trim())
+            .filter(|family| !family.is_empty())
+            .unwrap_or(crate::fonts::system_default())
+            .to_string()
+    }
+
+    /// Put a family at the front of the font list's Recently Used section,
+    /// and keep it for next time.
+    pub fn remember_font(&mut self, family: &str) {
+        crate::fontlist::remember(&mut self.recent_fonts, family);
+        self.settings().save();
+    }
+
     pub fn current_row_colours(&self) -> (String, String) {
         self.primary()
             .and_then(|row| self.project.tasks.get(row))
@@ -4650,7 +5424,9 @@ impl AppState {
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        if matches!(extension.as_str(), "xlsx" | "xlsm" | "xls" | "ods") {
+        // Delimited text opens the way a workbook does, through the
+        // spreadsheet reader's best guess at its columns.
+        if matches!(extension.as_str(), "xlsx" | "xlsm" | "xls" | "ods" | "csv" | "txt") {
             self.import_excel(path);
         } else if persist::IMPORTED_EXTENSIONS.contains(&extension.as_str()) {
             self.import_path(path);
@@ -4682,6 +5458,9 @@ impl AppState {
         // Marked before the write, so what lands on disk carries the marker.
         self.mark_save_point();
 
+        // The views' settings ride in the plan, as Project keeps a view's
+        // settings in the file.
+        crate::views::persisted::store(&mut self.project);
         match persist::save(&path, &self.project) {
             Ok(written) => {
                 self.status = format!("Saved to {}", written.display());
@@ -4689,8 +5468,32 @@ impl AppState {
                 self.dirty = false;
                 self.push_recent(&written);
                 let first_save = self.file_path.as_ref() != Some(&written);
+                // Save As (or a first save) closes the File menu, and the
+                // status bar is easy to miss: say it where it is seen. A
+                // Ctrl+S over a plan that already has a home stays quiet.
+                if first_save {
+                    self.announce_saved(written.clone());
+                }
                 self.file_path = Some(written.clone());
                 self.backstage = None;
+
+                // Saving a master writes its linked inserted projects back to
+                // their own files, as Project does. One that cannot be
+                // written is said, not fatal: the master itself is safe.
+                let master = written.display().to_string();
+                let failed: Vec<String> = aop_core::subproject::save_linked(&self.project, &master)
+                    .into_iter()
+                    .filter_map(|(path, outcome)| outcome.err().map(|e| format!("{path}: {e}")))
+                    .collect();
+                if !failed.is_empty() {
+                    self.dialog = Some(Dialog::Message {
+                        title: "Inserted projects not saved".into(),
+                        body: format!(
+                            "This plan was saved, but these inserted projects could not be written back:\n{}",
+                            failed.join("\n")
+                        ),
+                    });
+                }
 
                 // A plan saved somewhere new takes its versions with it: they
                 // are keyed by where the plan lives, and Save As is the plan
@@ -4769,7 +5572,7 @@ impl AppState {
     /// server is happy to hold the socket and relay everybody else's edits,
     /// which is worth having and is why the session is not refused outright.
     fn streams_out(&self) -> bool {
-        self.live.is_some() && self.stream_out
+        self.live.is_some() && self.stream_out && !self.watching_only
     }
 
     /// Whether a save has asked for a sync and the moment has come to start
@@ -4780,6 +5583,7 @@ impl AppState {
     /// there is nothing to do.
     pub fn sync_after_save_due(&self) -> bool {
         self.sync_after_save
+            && !self.watching_only
             && self.sync_blocked().is_none()
             && self.have_unsent()
     }
@@ -4812,12 +5616,21 @@ impl AppState {
         save_recent(&self.recent);
     }
 
+    /// Say that a file was written: in the log, in the status bar, and on a
+    /// card over the window with Open and Show in folder.
+    pub fn announce_saved(&mut self, path: PathBuf) {
+        crate::applog::applog!("saved: {}", path.display());
+        self.status = format!("Saved {}", path.display());
+        self.saved = Some(alterion_shell::notice::Saved::new(path));
+    }
+
     /// Write the plan as a workbook.
     pub fn export_excel_to(&mut self, path: PathBuf) {
         match aop_core::excel::save(&path, &self.project) {
             Ok(()) => {
                 self.status = format!("Exported {}", path.display());
-                self.backstage_message = Some(format!("Exported {}", path.display()));
+                self.backstage_message = None;
+                self.announce_saved(path);
             }
             Err(error) => {
                 self.dialog = Some(Dialog::Message {
@@ -4852,10 +5665,9 @@ impl AppState {
             }
         match std::fs::write(&path, contents) {
             Ok(()) => {
-                let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                 self.status = format!("Exported {}", path.display());
-                self.backstage_message =
-                    Some(format!("Saved {} ({bytes} bytes)", path.display()));
+                self.backstage_message = None;
+                self.announce_saved(path);
             }
             Err(error) => {
                 self.backstage_message = None;
@@ -4876,83 +5688,140 @@ impl AppState {
     /// after the one they are looking at, not before it. Appending to the end
     /// of the list is the one case with nothing selected.
     pub fn insert_task(&mut self) {
-        self.record(Cmd::InsertTask {});
-        self.checkpoint();
-        let at = self
-            .primary()
-            .map(|row| (row + 1).min(self.project.tasks.len()))
-            .unwrap_or(self.project.tasks.len());
-        let id = self.project.insert_task(at, "");
-        let mode = self.new_tasks_mode;
-        if let Some(task) = self.project.task_mut(id) {
-            task.mode = mode;
+        self.as_one_step(|s| {
+            s.record(Cmd::InsertTask {});
+            s.checkpoint();
+            let at = s
+                .primary()
+                .map(|row| (row + 1).min(s.project.tasks.len()))
+                .unwrap_or(s.project.tasks.len());
+            let id = s.project.insert_task(at, "");
+            let mode = s.new_tasks_mode;
+            if let Some(task) = s.project.task_mut(id) {
+                task.mode = mode;
+            }
+            s.adopt_new_task(at);
+            s.select(at);
+            s.editing = Some((at, Column::Name));
+            s.reschedule();
+            s.status = "New task inserted".into();
+        });
+    }
+
+    /// What every task a planner creates gets on arrival, as Project gives
+    /// it: the plan's defaults for a new task, a place in the finish-to-start
+    /// chain it was put into when Autolink is on, and the date it was created.
+    ///
+    /// Runs inside the step that inserted the row. The defaults and the link
+    /// follow from the plan alone, so a replaying copy works them out the
+    /// same; the creation time does not, so it travels as a patch (see
+    /// `stamp_created`).
+    fn adopt_new_task(&mut self, row: usize) {
+        let options = self.project.options.clone();
+        if let Some(task) = self.project.tasks.get_mut(row) {
+            aop_core::schedule::apply_new_task_defaults(&options, task);
         }
-        self.select(at);
-        self.editing = Some((at, Column::Name));
-        self.reschedule();
-        self.status = "New task inserted".into();
+        aop_core::schedule::autolink_into_chain(&mut self.project, row);
+        self.stamp_created(row);
+    }
+
+    /// Give a task the planner has just created its Created date.
+    ///
+    /// Only a local edit stamps. The value goes into the same log entry as
+    /// the insert, as a patch, so every copy of a shared plan and every
+    /// replay of the log gets this time rather than the moment it happened
+    /// to replay; a replay never stamps a time of its own. Called inside an
+    /// open step (`as_one_step`), which writes the insert and the patch as
+    /// one entry. The patch is kept out of a macro being recorded, since a
+    /// recorded macro run again creates tasks of its own and stamps them.
+    fn stamp_created(&mut self, row: usize) {
+        if self.replaying || row >= self.project.tasks.len() {
+            return;
+        }
+        let mut before = self.project.clone();
+        // Whole seconds, as Project shows and MSPDI writes it.
+        let now = Local::now().naive_local();
+        let now = now.with_nanosecond(0).unwrap_or(now);
+        self.project.tasks[row].created = Some(now);
+        let change = aop_core::patch::Patch::between(&mut before, &mut self.project);
+        self.pending.push((Cmd::Patch { change }, STAMPED.to_string()));
     }
 
     /// Append a row at the bottom, used when typing into the blank last row.
     pub fn append_task(&mut self, name: &str) -> usize {
-        self.record(Cmd::AppendTask {
-            name: name.to_string(),
-        });
-        self.checkpoint();
-        let at = self.project.tasks.len();
-        let id = self.project.insert_task(at, name);
-        if let Some(task) = self.project.task_mut(id) {
-            task.estimated = false;
-        }
-        self.reschedule();
-        at
+        self.as_one_step(|s| {
+            s.record(Cmd::AppendTask {
+                name: name.to_string(),
+            });
+            s.checkpoint();
+            let at = s.project.tasks.len();
+            let id = s.project.insert_task(at, name);
+            if let Some(task) = s.project.task_mut(id) {
+                task.estimated = false;
+            }
+            s.adopt_new_task(at);
+            s.reschedule();
+            at
+        })
     }
 
     /// Insert a milestone below the selection, for the reason `insert_task`
     /// gives.
     pub fn insert_milestone(&mut self) {
-        self.record(Cmd::InsertMilestone {});
-        self.checkpoint();
-        let at = self
-            .primary()
-            .map(|row| (row + 1).min(self.project.tasks.len()))
-            .unwrap_or(self.project.tasks.len());
-        let id = self.project.insert_task(at, "New milestone");
-        if let Some(task) = self.project.task_mut(id) {
-            task.duration_minutes = 0;
-            task.estimated = false;
-        }
-        self.select(at);
-        self.editing = Some((at, Column::Name));
-        self.reschedule();
-        self.status = "Milestone inserted".into();
+        self.as_one_step(|s| {
+            s.record(Cmd::InsertMilestone {});
+            s.checkpoint();
+            let at = s
+                .primary()
+                .map(|row| (row + 1).min(s.project.tasks.len()))
+                .unwrap_or(s.project.tasks.len());
+            let id = s.project.insert_task(at, "New milestone");
+            if let Some(task) = s.project.task_mut(id) {
+                task.duration_minutes = 0;
+                task.estimated = false;
+            }
+            s.adopt_new_task(at);
+            s.select(at);
+            s.editing = Some((at, Column::Name));
+            s.reschedule();
+            s.status = "Milestone inserted".into();
+        });
     }
 
     /// Insert a summary row and nest the selection underneath it.
     pub fn insert_summary(&mut self) {
-        self.record(Cmd::InsertSummary {});
-        self.checkpoint();
-        let at = self.primary().unwrap_or(self.project.tasks.len());
-        let rows = self.ordered_selection();
-        let id = self.project.insert_task(at, "New summary task");
-        if let Some(task) = self.project.task_mut(id) {
-            task.estimated = false;
-        }
-        // Everything that was selected shifts down one and indents under the new row.
-        let shifted: Vec<usize> = if rows.is_empty() {
-            vec![at + 1]
-        } else {
-            rows.iter().map(|&r| r + 1).collect()
-        };
-        if shifted.iter().all(|&r| r < self.project.tasks.len()) {
-            for &row in &shifted {
-                self.project.indent(row);
+        self.as_one_step(|s| {
+            s.record(Cmd::InsertSummary {});
+            s.checkpoint();
+            let at = s.primary().unwrap_or(s.project.tasks.len());
+            let rows = s.ordered_selection();
+            let id = s.project.insert_task(at, "New summary task");
+            if let Some(task) = s.project.task_mut(id) {
+                task.estimated = false;
             }
-        }
-        self.select(at);
-        self.editing = Some((at, Column::Name));
-        self.reschedule();
-        self.status = "Summary task inserted".into();
+            // The plan's new task defaults and a Created date, but no autolink:
+            // the row is about to become a summary, which autolink leaves alone.
+            let options = s.project.options.clone();
+            if let Some(task) = s.project.task_mut(id) {
+                aop_core::schedule::apply_new_task_defaults(&options, task);
+            }
+            s.stamp_created(at);
+            // Everything that was selected shifts down one and indents under the new row.
+            let shifted: Vec<usize> = if rows.is_empty() {
+                vec![at + 1]
+            } else {
+                rows.iter().map(|&r| r + 1).collect()
+            };
+            if shifted.iter().all(|&r| r < s.project.tasks.len()) {
+                for &row in &shifted {
+                    s.project.indent(row);
+                }
+            }
+            s.select(at);
+            s.editing = Some((at, Column::Name));
+            s.reschedule();
+            s.status = "Summary task inserted".into();
+        });
     }
 
     pub fn delete_selected(&mut self) {
@@ -4969,6 +5838,8 @@ impl AppState {
         let mut rows = self.ordered_selection();
         rows.reverse();
         for row in rows {
+            // With Autolink on, the chain closes up behind a deleted task.
+            aop_core::schedule::autolink_out_of_chain(&mut self.project, row);
             self.project.delete_task(row);
         }
         self.clamp_selection();
@@ -5020,8 +5891,18 @@ impl AppState {
             Cmd::MoveDown {}
         });
         self.checkpoint();
+        // Autolink treats a move as leaving one chain and joining another.
+        // Only a single row moves through chains; a summary carries its
+        // children and autolink leaves summaries alone.
+        let single = span == 1;
+        if single {
+            aop_core::schedule::autolink_out_of_chain(&mut self.project, row);
+        }
         self.project.move_task(row, target);
         let landed = if delta < 0 { target } else { target - span };
+        if single {
+            aop_core::schedule::autolink_into_chain(&mut self.project, landed);
+        }
         self.select(landed);
         self.reschedule();
     }
@@ -5190,8 +6071,41 @@ impl AppState {
     }
 
     pub fn toggle_collapse(&mut self, row: usize) {
+        let Some(task) = self.project.tasks.get(row) else {
+            return;
+        };
+        // A linked inserted project is read from its file again as it
+        // expands, which is when Project loads its tasks, and that changes
+        // the plan: one undoable step, in the log as a patch.
+        if task.subproject.as_ref().is_some_and(|l| l.linked) {
+            let expand = task.collapsed;
+            self.checkpoint_unscripted();
+            match aop_core::subproject::set_expanded(&mut self.project, row, expand) {
+                Ok(_) => self.reschedule(),
+                Err(error) => {
+                    // The rows stay as last read, and the row still opens.
+                    if let Some(task) = self.project.tasks.get_mut(row) {
+                        task.collapsed = !expand;
+                    }
+                    self.status = error.to_string();
+                }
+            }
+            return;
+        }
         if let Some(task) = self.project.tasks.get_mut(row) {
             task.collapsed = !task.collapsed;
+        }
+    }
+
+    /// Show or hide the subtasks of the selected summary rows, as Project's
+    /// Alt+Shift+Plus and Alt+Shift+Minus do. Rows without subtasks, and
+    /// summaries already the way asked for, are left alone.
+    pub fn collapse_selected(&mut self, collapsed: bool) {
+        for row in self.ordered_selection() {
+            let differs = self.project.tasks.get(row).is_some_and(|task| task.collapsed != collapsed);
+            if differs && self.project.is_summary(row) {
+                self.toggle_collapse(row);
+            }
         }
     }
 
@@ -5242,7 +6156,7 @@ impl AppState {
         for (offset, source) in rows.into_iter().enumerate() {
             let mut copy = source;
             copy.id = self.project.allocate_task_id();
-            copy.baseline = None;
+            copy.baselines = Default::default();
             self.project.tasks.insert(at + offset, copy);
         }
         self.reschedule();
@@ -5259,9 +6173,10 @@ impl AppState {
         };
         match column {
             Column::Name => task.name.clone(),
-            Column::Duration => aop_core::format_duration_flagged(
+            Column::Duration => aop_core::format_duration_with(
                 task.scheduled.duration_minutes,
                 task.estimated,
+                self.project.duration_units(),
             ),
             Column::Start => task.scheduled.start.format("%Y-%m-%d").to_string(),
             Column::Finish => task.scheduled.finish.format("%Y-%m-%d").to_string(),
@@ -5299,7 +6214,8 @@ impl AppState {
                 }
             }
             Column::Duration => {
-                if let Some((minutes, estimated)) = aop_core::parse_duration(&value)
+                let units = self.project.duration_units();
+                if let Some((minutes, estimated)) = aop_core::parse_duration_with(&value, aop_core::DurationUnit::Days, units)
                     && let Some(task) = self.project.tasks.get_mut(row) {
                         task.duration_minutes = minutes;
                         task.estimated = estimated;
@@ -5392,6 +6308,7 @@ impl AppState {
             successor,
             kind,
             lag_minutes,
+            ..Default::default()
         });
         self.reschedule();
         if let Some(error) = self.schedule_error() {
@@ -5453,41 +6370,6 @@ impl AppState {
         self.remove_link(into, predecessor);
     }
 
-    /// Book or unbook a resource against an explicit row, with units.
-    pub fn set_assignment(&mut self, row: usize, resource: ResourceId, units: Option<f64>) {
-        if let Some(name) = self
-            .project
-            .resources
-            .iter()
-            .find(|held| held.id == resource)
-            .map(|held| held.name.clone())
-        {
-            let at = Row(row as u32 + 1);
-            self.record(match units {
-                Some(units) => Cmd::AssignResource {
-                    row: at,
-                    name,
-                    units_percent: units * 100.0,
-                },
-                None => Cmd::UnassignResource { row: at, name },
-            });
-        }
-        self.checkpoint();
-        if let Some(task) = self.project.tasks.get_mut(row) {
-            match units {
-                Some(units) => {
-                    if let Some(existing) = task.assignments.iter_mut().find(|a| a.resource == resource) {
-                        existing.units = units;
-                    } else {
-                        task.assignments.push(aop_core::Assignment { resource, units });
-                    }
-                }
-                None => task.assignments.retain(|a| a.resource != resource),
-            }
-        }
-        self.reschedule();
-    }
-
     // ---- resources ------------------------------------------------------
 
     pub fn add_resource(&mut self, name: &str) {
@@ -5495,7 +6377,13 @@ impl AppState {
             name: name.to_string(),
         });
         self.checkpoint();
-        self.project.add_resource(name);
+        let id = self.project.add_resource(name);
+        // The plan's rates for a new resource (Options > Advanced), which
+        // follow from the plan alone and so replay the same everywhere.
+        let options = self.project.options.clone();
+        if let Some(resource) = self.project.resources.iter_mut().find(|r| r.id == id) {
+            aop_core::schedule::apply_new_resource_defaults(&options, resource);
+        }
         self.reschedule();
     }
 
@@ -5598,6 +6486,7 @@ impl AppState {
                 task.assignments.push(aop_core::Assignment {
                     resource: resource_id,
                     units: 1.0,
+                    ..Default::default()
                 });
             }
         }
@@ -5616,7 +6505,6 @@ impl AppState {
     ///
     /// Kept alongside `set_assignment` because naming a person is how a script
     /// or an import refers to them; the pickers work by id.
-    #[allow(dead_code)]
     ///
     /// Names are matched trimmed and without regard to case, the same rule
     /// `set_resource_text` uses, so the two ways of naming a person agree.
@@ -5630,7 +6518,6 @@ impl AppState {
     }
 
     /// Book a named person onto a task, or change how much of them is booked.
-    #[allow(dead_code)]
     pub fn assign_resource_by_name(&mut self, row: usize, name: &str, units: f64) {
         let Some(resource) = self.resource_id_by_name(name) else {
             self.note(format!("There is no resource called {name}."));
@@ -5647,7 +6534,7 @@ impl AppState {
                 Some(existing) => existing.units = units,
                 None => task
                     .assignments
-                    .push(aop_core::Assignment { resource, units }),
+                    .push(aop_core::Assignment { resource, units, ..Default::default() }),
             }
         }
         self.reschedule();
@@ -5655,7 +6542,6 @@ impl AppState {
     }
 
     /// Change how much of a person a task books, leaving the booking in place.
-    #[allow(dead_code)]
     pub fn set_assignment_units(&mut self, row: usize, name: &str, units: f64) {
         let Some(resource) = self.resource_id_by_name(name) else {
             return;
@@ -5676,7 +6562,6 @@ impl AppState {
     }
 
     /// Take a person off a task.
-    #[allow(dead_code)]
     pub fn unassign_resource(&mut self, row: usize, name: &str) {
         let Some(resource) = self.resource_id_by_name(name) else {
             return;
@@ -5859,18 +6744,19 @@ impl AppState {
     }
 
     /// Add a column before `at`, the way Insert Column works.
-    pub fn insert_column(&mut self, at: usize, field: Field) {
-        if self.columns.iter().any(|c| c.field == field) {
-            self.status = format!("{} is already shown", field.label());
+    pub fn insert_column(&mut self, at: usize, key: ColumnKey) {
+        let name = key.name(&self.project);
+        if self.columns.iter().any(|c| c.key == key) {
+            self.status = format!("{name} is already shown");
             return;
         }
         let at = at.min(self.columns.len());
-        self.record(Cmd::ShowColumn {
-            field,
+        self.record(ViewCmd::ShowColumn {
+            field: key,
             at: Row(at as u32 + 1),
         });
-        self.columns.insert(at, ColumnSpec::new(field));
-        self.status = format!("Inserted the {} column", field.label());
+        self.columns.insert(at, ColumnSpec::of(key));
+        self.status = format!("Inserted the {name} column");
     }
 
     pub fn remove_column(&mut self, index: usize) {
@@ -5878,12 +6764,10 @@ impl AppState {
             return;
         }
         if let Some(column) = self.columns.get(index) {
-            self.record(Cmd::HideColumn {
-                field: column.field,
-            });
+            self.record(ViewCmd::HideColumn { field: column.key });
         }
         let removed = self.columns.remove(index);
-        self.status = format!("Hid the {} column", removed.field.label());
+        self.status = format!("Hid the {} column", removed.field_name(&self.project));
     }
 
     pub fn move_column(&mut self, index: usize, delta: isize) {
@@ -5895,7 +6779,7 @@ impl AppState {
     }
 
     pub fn reset_columns(&mut self) {
-        self.record(Cmd::ResetColumns {});
+        self.record(ViewCmd::ResetColumns {});
         self.columns = default_columns();
         self.table_pane_width = self.grid_width();
         self.status = "Columns reset to the Entry table".into();
@@ -5958,36 +6842,41 @@ impl AppState {
 
     // ---- what the views show --------------------------------------------
 
+    /// What decides the rows the task views show, as
+    /// `aop_core::view::rows` takes it.
+    pub fn row_request(&self) -> aop_core::view::rows::RowRequest {
+        aop_core::view::rows::RowRequest {
+            hide_summaries: self.hides_summary_tasks(),
+            quick: self.filter,
+            filter: self.applied_filter.clone(),
+            sort: self.view_sort().cloned(),
+            group: self.group_by.clone(),
+            collapsed: None,
+            date_pattern: self.date_pattern().to_string(),
+        }
+    }
+
     /// Visible rows, honouring collapsed summaries and the active filter.
     /// A summary stays visible when any of its children pass the filter.
     pub fn visible_rows(&self) -> Vec<usize> {
-        let outlined = self.project.visible_indices();
-        if self.filter == TaskFilter::All {
-            return outlined;
-        }
+        aop_core::view::rows::visible_rows(&self.project, &self.row_request())
+    }
 
-        let passes = |index: usize| -> bool {
-            let task = &self.project.tasks[index];
-            match self.filter {
-                TaskFilter::All => true,
-                TaskFilter::Critical => task.scheduled.critical,
-                TaskFilter::Milestones => task.is_milestone(),
-                TaskFilter::Incomplete => task.percent_complete < 100,
-            }
-        };
+    /// Whether Format > Show/Hide > Summary Tasks is unticked.
+    pub fn hides_summary_tasks(&self) -> bool {
+        self.project.bar_style_rows.show.hide_summary_tasks
+    }
 
-        outlined
-            .into_iter()
-            .filter(|&index| {
-                if self.project.is_summary(index) {
-                    self.project
-                        .descendants(index)
-                        .any(|child| !self.project.is_summary(child) && passes(child))
-                } else {
-                    passes(index)
-                }
-            })
-            .collect()
+    /// Format > Show/Hide > Summary Tasks. How the plan is shown, saved with
+    /// it as Project saves it with the view, but not an edit to the plan, so
+    /// it takes no undo step and writes nothing to the log.
+    pub fn toggle_summary_tasks(&mut self) {
+        let show = &mut self.project.bar_style_rows.show;
+        show.hide_summary_tasks = !show.hide_summary_tasks;
+        let hidden = show.hide_summary_tasks;
+        self.dirty = true;
+        self.clamp_selection();
+        self.status = if hidden { "Summary tasks hidden" } else { "Summary tasks shown" }.to_string();
     }
 
     /// How many lines the chart and the table draw between them.
@@ -6010,6 +6899,9 @@ impl AppState {
 
     /// How many rows survive the outline and the filter, without listing them.
     pub fn visible_row_count(&self) -> usize {
+        if self.advanced_filter_applied() || self.hides_summary_tasks() {
+            return self.visible_rows().len();
+        }
         if self.filter == TaskFilter::All {
             return self.project.visible_count();
         }
@@ -6021,37 +6913,7 @@ impl AppState {
     /// The grid and the Gantt both read this one list, so a band can never
     /// push one pane out of step with the other.
     pub fn layout_rows(&self) -> Vec<GroupRow> {
-        let Some(spec) = &self.group_by else {
-            return self.visible_rows().into_iter().map(GroupRow::Task).collect();
-        };
-
-        let grouped = aop_core::grouping::group(&self.project, spec);
-        if self.filter == TaskFilter::All {
-            return grouped;
-        }
-
-        // Grouping runs over the whole plan, so a filter has to be applied
-        // afterwards, and the band totals rebuilt from what actually survived.
-        let kept: std::collections::HashSet<usize> = self.visible_rows().into_iter().collect();
-        let mut out: Vec<GroupRow> = Vec::with_capacity(grouped.len());
-        for row in grouped {
-            match row {
-                GroupRow::Task(index) if kept.contains(&index) => out.push(GroupRow::Task(index)),
-                GroupRow::Task(_) => {}
-                band @ GroupRow::Band { .. } => {
-                    // Drop the band above it if nothing came through.
-                    while matches!(out.last(), Some(GroupRow::Band { .. })) {
-                        out.pop();
-                    }
-                    out.push(band);
-                }
-            }
-        }
-        while matches!(out.last(), Some(GroupRow::Band { .. })) {
-            out.pop();
-        }
-        restate_bands(&self.project, &mut out);
-        out
+        aop_core::view::rows::layout_rows(&self.project, &self.row_request())
     }
 
     pub fn set_group_by(&mut self, key: &str) {
@@ -6066,7 +6928,7 @@ impl AppState {
             _ => None,
         }
         .map(aop_core::grouping::GroupBy::new);
-        self.record(Cmd::GroupBy {
+        self.record(ViewCmd::GroupBy {
             field: self.group_by.as_ref().map(|spec| spec.field),
         });
         self.selection.clear();
@@ -6083,7 +6945,7 @@ impl AppState {
             "incomplete" => TaskFilter::Incomplete,
             _ => TaskFilter::All,
         };
-        self.record(Cmd::SetFilter {
+        self.record(ViewCmd::SetFilter {
             filter: self.filter,
         });
         self.selection.clear();
@@ -6092,7 +6954,7 @@ impl AppState {
 
     /// Fit the whole plan on screen by picking a timescale for its span.
     pub fn zoom_to_fit(&mut self) {
-        self.record(Cmd::ZoomToFit {});
+        self.record(ViewCmd::ZoomToFit {});
         let span = (self.project.finish_date - self.project.start_date).num_days();
         self.zoom = if span > 720 {
             Zoom::Quarters
@@ -6104,24 +6966,6 @@ impl AppState {
             Zoom::Days
         };
         self.status = format!("Zoomed to {}", self.zoom.label());
-    }
-
-    /// Sort sibling blocks by a field, keeping the outline intact: children
-    /// move with their summary and never change parent.
-    pub fn sort_tasks(&mut self, key: &str) {
-        if self.project.tasks.len() < 2 {
-            return;
-        }
-        // A key nothing sorts by leaves the plan alone, so it is not a change.
-        if let Some(field) = sort_field_of(key) {
-            self.record(Cmd::SortBy { field });
-        }
-        self.checkpoint();
-        let sorted = sort_range(&self.project, 0, self.project.tasks.len(), 0, key);
-        self.project.tasks = sorted;
-        self.clamp_selection();
-        self.reschedule();
-        self.status = format!("Sorted by {key}");
     }
 
     // ---- gantt bar dragging ---------------------------------------------
@@ -6235,11 +7079,15 @@ impl AppState {
                 if days == 0 {
                     return;
                 }
-                let minutes = (drag.base_duration + days * aop_core::MINUTES_PER_DAY).max(0);
+                // A day dragged is a day of the plan's own length, and the
+                // command carries it in the plan's units so a replay reads
+                // back the same minutes.
+                let units = self.project.duration_units();
+                let minutes = (drag.base_duration + days * units.minutes_per_day).max(0);
                 self.record(Cmd::SetField {
                     row: Row(drag.row as u32 + 1),
                     field: Field::Duration,
-                    value: aop_core::format_duration(minutes),
+                    value: aop_core::format_duration_with(minutes, false, units),
                 });
                 self.checkpoint();
                 if let Some(task) = self.project.tasks.get_mut(drag.row) {
@@ -6247,7 +7095,7 @@ impl AppState {
                     task.estimated = false;
                 }
                 self.reschedule();
-                self.status = format!("Duration {}", aop_core::format_duration(minutes));
+                self.status = format!("Duration {}", aop_core::format_duration_with(minutes, false, units));
             }
             BarDragKind::Progress => {
                 let percent = drag.preview_percent();
@@ -6328,7 +7176,7 @@ impl AppState {
     pub fn chart_scale(&self) -> Scale {
         Scale {
             origin: chart_range(&self.project).0,
-            px_per_day: self.zoom.px_per_day(),
+            px_per_day: crate::gantt::px_per_day(self),
         }
     }
 
@@ -6353,28 +7201,6 @@ impl AppState {
             row: row as i64,
             column: column as u16,
         }
-    }
-
-    /// What a point on the chart is over, said the way the wire says it.
-    ///
-    /// Nothing over a band or above the first row: there is no task there to
-    /// be pointing at, and naming one anyway would put somebody's pointer on a
-    /// row they are not on.
-    pub fn chart_pointer(&self, x: f64, y: f64) -> Option<crate::cloud::live::Pointer> {
-        if y < 0.0 {
-            return None;
-        }
-        let line = (y / ROW_H).floor() as usize;
-        let Some(&GroupRow::Task(index)) = self.layout_rows().get(line) else {
-            return None;
-        };
-        // Minutes rather than pixels, so it means the same thing to somebody
-        // reading it at a different zoom.
-        let minutes = (x / self.chart_scale().px_per_day * 1440.0).round() as i64;
-        Some(crate::cloud::live::Pointer::Chart {
-            row: index as i64,
-            minutes,
-        })
     }
 
     /// What a point on the chart is about: the bar under it, or the date it
@@ -6465,7 +7291,7 @@ impl AppState {
         let Some(drag) = self.draw_drag.take() else {
             return;
         };
-        let px_per_day = self.zoom.px_per_day();
+        let px_per_day = crate::gantt::px_per_day(self);
         let (dx, dy) = drag.delta();
 
         match drag.kind {
@@ -6648,6 +7474,18 @@ impl AppState {
             }
             message
         };
+        // What the two finer options did, which the counts above do not
+        // show: a split task and a held back assignment both keep the task's
+        // start, so neither appears as a task levelled.
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        if !result.split.is_empty() {
+            let n = result.split.len();
+            self.status.push_str(&format!(" Split {n} task{}.", plural(n)));
+        }
+        if !result.held_back.is_empty() {
+            let n = result.held_back.len();
+            self.status.push_str(&format!(" Held back {n} assignment{}.", plural(n)));
+        }
     }
 
     /// Copy the top selected row's value down the rest of the selection.
@@ -6691,10 +7529,19 @@ impl AppState {
     ///
     /// A snapshot, not a live link: the rows become part of this plan, so
     /// saving here never writes to somebody else's file.
-    pub fn insert_subproject(&mut self, path: PathBuf) {
+    /// Project's Insert Project: the plan in `path` comes in at the selected
+    /// row, linked to its file when `link` (re-read when this plan opens and,
+    /// unless `read_only`, written back when it saves) or copied in when not.
+    pub fn insert_subproject(&mut self, path: PathBuf, link: bool, read_only: bool) {
         let at = self.selection.first().copied().unwrap_or(self.project.tasks.len());
-        self.checkpoint();
-        match aop_core::subproject::insert(&mut self.project, &path, at) {
+        // No command names an inserted project, so the log gets a patch.
+        self.checkpoint_unscripted();
+        let outcome = if link {
+            aop_core::subproject::insert_linked(&mut self.project, &path, at, read_only)
+        } else {
+            aop_core::subproject::insert(&mut self.project, &path, at)
+        };
+        match outcome {
             Ok(inserted) => {
                 self.reschedule();
                 self.dirty = true;
@@ -6877,9 +7724,67 @@ impl AppState {
         };
     }
 
-    /// Placeholder for ribbon commands that are present but not yet wired up.
-    pub fn not_implemented(&mut self, command: &str) {
-        self.status = format!("{command} is not available in this build");
+    // ---- macros -----------------------------------------------------------
+
+    /// Whether Record Macro is on.
+    pub fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    /// View > Macros > Record New Macro: from here on every command the change
+    /// log takes note of is kept for the macro as well.
+    pub fn start_recording(&mut self) {
+        self.recording = Some(Vec::new());
+        self.status = "Recording a macro; stop it from View > Macros".into();
+    }
+
+    /// Stop Recording: what was kept becomes a macro in the plan, named the way
+    /// Project names a new one, `Macro1` and on.
+    pub fn stop_recording(&mut self) {
+        let Some(commands) = self.recording.take() else {
+            return;
+        };
+        if commands.is_empty() {
+            self.status = "Nothing was recorded".into();
+            return;
+        }
+        let taken: Vec<String> = self.macro_names();
+        let name = (1..)
+            .map(|n| format!("Macro{n}"))
+            .find(|name| !taken.contains(name))
+            .unwrap_or_default();
+        let description = format!("Recorded {}", Local::now().format("%d %b %Y %H:%M"));
+        let script = crate::macros::script::to_script(&name, &description, &commands);
+        self.checkpoint_unscripted();
+        self.project.macros.push(script);
+        self.status = format!("Recorded {name}: {} command(s)", commands.len());
+    }
+
+    /// The name each of the plan's macros has in its header, in order.
+    pub fn macro_names(&self) -> Vec<String> {
+        self.project
+            .macros
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                crate::macros::script::read_header(text).name.unwrap_or_else(|| format!("Macro {}", index + 1))
+            })
+            .collect()
+    }
+
+    /// Run one of the plan's macros. A run that stops says where, in a dialog,
+    /// because a status line is too easy to miss after a long run.
+    pub fn run_macro(&mut self, index: usize) {
+        let Some(text) = self.project.macros.get(index).cloned() else {
+            return;
+        };
+        let name = self.macro_names().swap_remove(index);
+        match crate::macros::run(self, &text) {
+            Ok(done) => self.status = format!("Ran {name}: {done} command(s)"),
+            Err(error) => {
+                self.dialog = Some(Dialog::Message { title: format!("{name} stopped"), body: error.to_string() })
+            }
+        }
     }
 }
 
@@ -6903,6 +7808,7 @@ pub fn from_command_line() -> AppState {
     // hear about it than during a splash screen.
     if state.collaborate {
         state.restore_session();
+        state.restore_dunespan();
     } else {
         // The setting is off, so nothing is read and nobody is signed in. That
         // looks exactly like a session that would not open, which is why it
@@ -6952,45 +7858,6 @@ impl AppState {
         }
         self.splash = false;
     }
-}
-
-/// Sort the sibling blocks that start at `level` within `start..end`, sorting
-/// each block's own children the same way.
-fn sort_range(project: &Project, start: usize, end: usize, level: u16, key: &str) -> Vec<Task> {
-    // Split the range into blocks, each a sibling plus its descendants.
-    let mut blocks: Vec<(usize, usize)> = Vec::new();
-    let mut cursor = start;
-    while cursor < end {
-        let mut next = cursor + 1;
-        while next < end && project.tasks[next].outline_level > level {
-            next += 1;
-        }
-        blocks.push((cursor, next));
-        cursor = next;
-    }
-
-    let sort_key = |index: usize| -> (i64, String) {
-        let task = &project.tasks[index];
-        let value = match key {
-            "start" => task.scheduled.start.and_utc().timestamp(),
-            "finish" => task.scheduled.finish.and_utc().timestamp(),
-            "duration" => task.scheduled.duration_minutes,
-            "cost" => (task.scheduled.cost * 100.0) as i64,
-            _ => 0,
-        };
-        (value, task.name.to_lowercase())
-    };
-
-    blocks.sort_by(|a, b| sort_key(a.0).cmp(&sort_key(b.0)));
-
-    let mut out = Vec::with_capacity(end - start);
-    for (head, tail) in blocks {
-        out.push(project.tasks[head].clone());
-        if tail > head + 1 {
-            out.extend(sort_range(project, head + 1, tail, level + 1, key));
-        }
-    }
-    out
 }
 
 // ---- what the change log says -------------------------------------------
@@ -7078,18 +7945,6 @@ fn view_option_label(option: ViewOption) -> &'static str {
         ViewOption::BarText => "bar text",
         ViewOption::RoundBars => "rounded bars",
     }
-}
-
-/// The field a sort key names, so a sort can be written as a command.
-fn sort_field_of(key: &str) -> Option<Field> {
-    Some(match key {
-        "start" => Field::Start,
-        "finish" => Field::Finish,
-        "duration" => Field::Duration,
-        "cost" => Field::Cost,
-        "name" => Field::Name,
-        _ => return None,
-    })
 }
 
 /// One short sentence for a command, in the words a planner would use.
@@ -7211,21 +8066,21 @@ fn describe(cmd: &Cmd, state: &AppState) -> String {
             resource_field_label(*field),
             resource_row.0
         ),
-        Cmd::SetView { view } => format!("Switched to the {} view", view.label()),
-        Cmd::SetZoom { zoom } => format!("Zoomed to {}", zoom.label()),
-        Cmd::ZoomToFit {} => "Zoomed to fit the whole plan".to_string(),
-        Cmd::SetFilter { filter } => format!("Filtered to {}", filter.label()),
-        Cmd::GroupBy { field } => match field {
+        Cmd::Local(ViewCmd::SetView { view }) => format!("Switched to the {} view", view.label()),
+        Cmd::Local(ViewCmd::SetZoom { zoom }) => format!("Zoomed to {}", zoom.label()),
+        Cmd::Local(ViewCmd::ZoomToFit {}) => "Zoomed to fit the whole plan".to_string(),
+        Cmd::Local(ViewCmd::SetFilter { filter }) => format!("Filtered to {}", filter.label()),
+        Cmd::Local(ViewCmd::GroupBy { field }) => match field {
             Some(field) => format!("Grouped by {}", field.label()),
             None => "Took the grouping off".to_string(),
         },
-        Cmd::SortBy { field } => format!("Sorted by {}", field.label()),
-        Cmd::ShowColumn { field, at } => {
-            format!("Showed the {} column at position {}", field.label(), at.0)
+        Cmd::Local(ViewCmd::SortBy { field }) => format!("Sorted by {}", field.label()),
+        Cmd::Local(ViewCmd::ShowColumn { field, at }) => {
+            format!("Showed the {} column at position {}", field.name(&state.project), at.0)
         }
-        Cmd::HideColumn { field } => format!("Hid the {} column", field.label()),
-        Cmd::ResetColumns {} => "Put the Entry columns back".to_string(),
-        Cmd::SetViewOption { option, on } => format!(
+        Cmd::Local(ViewCmd::HideColumn { field }) => format!("Hid the {} column", field.name(&state.project)),
+        Cmd::Local(ViewCmd::ResetColumns {}) => "Put the Entry columns back".to_string(),
+        Cmd::Local(ViewCmd::SetViewOption { option, on }) => format!(
             "Turned {} {}",
             view_option_label(*option),
             if *on { "on" } else { "off" }
@@ -7242,14 +8097,22 @@ fn describe(cmd: &Cmd, state: &AppState) -> String {
         Cmd::Undo {} => "Undid the last change".to_string(),
         Cmd::Redo {} => "Redid the last change".to_string(),
         Cmd::Note { message } => format!("Said: {message}"),
+        // Recorded with the sentence the edit left in the status bar, which
+        // only the edit knows; this is for a patch replayed from a script.
+        Cmd::Patch { .. } => "Changed the plan".to_string(),
     }
 }
 
 /// One sentence for a run of commands written as a single entry.
+/// What the Created stamp that rides along with a new task says. It is part
+/// of the insert rather than a change of its own, so the entry is named
+/// after the insert.
+const STAMPED: &str = "Stamped the Created date";
+
 fn describe_run(held: &[(Cmd, String)]) -> String {
     let edits: Vec<&(Cmd, String)> = held
         .iter()
-        .filter(|(cmd, _)| !is_selecting(cmd))
+        .filter(|(cmd, summary)| !is_selecting(cmd) && !(matches!(cmd, Cmd::Patch { .. }) && summary == STAMPED))
         .collect();
     let Some((last, summary)) = edits.last() else {
         // Nothing but selecting, so the selecting is what it says.
@@ -7303,23 +8166,10 @@ pub fn next_monday(from: NaiveDate) -> NaiveDate {
 }
 
 /// Accepts `2026-08-17`, `17/08/2026` and `08/17/2026`, with optional time.
-pub fn parse_date(input: &str) -> Option<NaiveDateTime> {
-    let text = input.trim();
-    if text.is_empty() {
-        return None;
-    }
-    for format in ["%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M", "%m/%d/%Y %H:%M"] {
-        if let Ok(value) = NaiveDateTime::parse_from_str(text, format) {
-            return Some(value);
-        }
-    }
-    for format in ["%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%d %b %y", "%d %B %Y"] {
-        if let Ok(date) = NaiveDate::parse_from_str(text, format) {
-            return date.and_hms_opt(8, 0, 0);
-        }
-    }
-    None
-}
+///
+/// The engine's, because a date in a log entry has to mean the same moment on
+/// every copy that replays it, a server's included.
+pub use aop_core::command::parse_date;
 
 /// The date styles offered on the Display options page.
 pub const DATE_FORMATS: [(&str, &str); 5] = [
@@ -7341,13 +8191,15 @@ pub fn set_date_format(index: usize) {
     );
 }
 
-pub fn format_date(value: NaiveDateTime) -> String {
+/// The chrono pattern dates are written in everywhere outside a view's own
+/// format, as the Display options set it.
+pub fn date_pattern_in_use() -> &'static str {
     let index = DATE_FORMAT.load(std::sync::atomic::Ordering::Relaxed);
-    let pattern = DATE_FORMATS
-        .get(index)
-        .map(|f| f.1)
-        .unwrap_or(DATE_FORMATS[0].1);
-    value.format(pattern).to_string()
+    DATE_FORMATS.get(index).map(|f| f.1).unwrap_or(DATE_FORMATS[0].1)
+}
+
+pub fn format_date(value: NaiveDateTime) -> String {
+    value.format(date_pattern_in_use()).to_string()
 }
 
 pub fn format_date_long(value: NaiveDateTime) -> String {
@@ -7511,51 +8363,6 @@ pub fn documents_dir() -> PathBuf {
     if documents.is_dir() { documents } else { home }
 }
 
-/// Rebuild each band's count and totals from the rows still under it.
-///
-/// Grouping runs before filtering, so once rows are dropped the numbers the
-/// bands were built with no longer describe what is on screen.
-fn restate_bands(project: &aop_core::Project, rows: &mut [GroupRow]) {
-    let depth_of = |row: &GroupRow| match row {
-        GroupRow::Band { depth, .. } => *depth,
-        GroupRow::Task(_) => usize::MAX,
-    };
-
-    for at in 0..rows.len() {
-        let here = depth_of(&rows[at]);
-        if here == usize::MAX {
-            continue;
-        }
-        let mut count = 0usize;
-        let mut work = 0i64;
-        let mut cost = 0.0f64;
-        for row in rows.iter().skip(at + 1) {
-            match row {
-                GroupRow::Task(index) => {
-                    count += 1;
-                    if let Some(task) = project.tasks.get(*index) {
-                        work += task.scheduled.work_minutes;
-                        cost += task.scheduled.cost;
-                    }
-                }
-                // A deeper band still sits inside this one, so keep counting.
-                GroupRow::Band { depth, .. } if *depth > here => {}
-                GroupRow::Band { .. } => break,
-            }
-        }
-        if let GroupRow::Band {
-            count: c,
-            work_minutes: w,
-            cost: k,
-            ..
-        } = &mut rows[at]
-        {
-            *c = count;
-            *w = work;
-            *k = cost;
-        }
-    }
-}
 
 
 #[cfg(test)]
@@ -7718,7 +8525,7 @@ mod tests {
         let seeded = state.cell_draft.clone();
         assert!(seeded.is_empty(), "nothing is booked yet");
 
-        state.set_assignment(1, resource, Some(1.0));
+        state.assign_resource(1, resource, Some(1.0));
         state.refresh_cell_draft();
         assert!(
             state.cell_draft.contains("Ada"),
@@ -8137,11 +8944,11 @@ mod tests {
 
         state.acknowledge_licence();
 
-        assert_eq!(state.licence_acknowledged, crate::welcome::RUNNING);
+        assert_eq!(state.licence_acknowledged, crate::identity::IDENTITY.version);
         assert!(state.licence_acknowledged_at.contains('T'), "an RFC 3339 moment");
         assert!(state.greetings.is_empty(), "and the page is done with");
         // And with the record in place, a later start owes nothing.
-        assert!(crate::welcome::on_start(&state.settings(), crate::welcome::RUNNING).is_empty());
+        assert!(crate::welcome::on_start(&state.settings(), crate::identity::IDENTITY.version).is_empty());
     }
 
     #[test]
@@ -8149,13 +8956,13 @@ mod tests {
         // This is what makes it once per update rather than once per start.
         // Somebody who closes the window during the notes has been shown them.
         let mut state = AppState::new();
-        state.licence_acknowledged = crate::welcome::RUNNING.into();
+        state.licence_acknowledged = crate::identity::IDENTITY.version.into();
         state.last_version = "0.0.1-nonesuch".into();
 
         state.begin_greetings();
 
         assert!(!state.greetings.is_empty(), "an update owes both pages");
-        assert_eq!(state.last_version, crate::welcome::RUNNING);
+        assert_eq!(state.last_version, crate::identity::IDENTITY.version);
         // The very next start, with nothing dismissed, owes nothing.
         let mut again = AppState::new();
         again.apply_settings(state.settings());
@@ -8271,7 +9078,7 @@ mod tests {
         // on, which is also where it gets written back to the file.
         let mut state = AppState::new();
         state.apply_settings(crate::settings::Settings {
-            skip_version: "0.0.1-nonesuch".into(),
+            core: alterion_shell::settings::CoreSettings { skip_version: "0.0.1-nonesuch".into(), ..Default::default() },
             ..Default::default()
         });
         assert!(state.skip_version.is_empty());
@@ -8280,7 +9087,7 @@ mod tests {
         // release somebody could be offered.
         let mut ahead = AppState::new();
         ahead.apply_settings(crate::settings::Settings {
-            skip_version: "9999.0.0".into(),
+            core: alterion_shell::settings::CoreSettings { skip_version: "9999.0.0".into(), ..Default::default() },
             ..Default::default()
         });
         assert_eq!(ahead.skip_version, "9999.0.0");
@@ -9522,7 +10329,7 @@ mod tests {
         assert!(offered_in_browser(&plan, true));
         assert!(!offered_in_browser(&std::path::PathBuf::from("book.xlsx"), true));
 
-        assert!(!offered_in_browser(&std::path::PathBuf::from("notes.txt"), false));
+        assert!(!offered_in_browser(&std::path::PathBuf::from("notes.docx"), false));
         assert!(!offered_in_browser(&std::path::PathBuf::from("noextension"), false));
     }
 
@@ -9671,6 +10478,144 @@ mod tests {
         ));
         assert!(matches!(state.dialog, Some(Dialog::Message { .. })));
     }
+
+    // ---- DuneSpan -----------------------------------------------------------
+
+    const DUNESPAN: &str = "https://dunespan.example.test";
+
+    /// A plan on a connected DuneSpan, with nobody signed in to Alterion.
+    fn on_dunespan() -> AppState {
+        let mut state = linked();
+        state.collaborate_server = crate::cloud::dunespan::base_for(DUNESPAN);
+        state.dunespan = Some(crate::cloud::dunespan::Connection::new(
+            DUNESPAN.into(),
+            "dsp_pm_abc".into(),
+        ));
+        state
+    }
+
+    fn is_dunespan_pass(pass: &crate::cloud::work::Pass) -> bool {
+        matches!(pass, crate::cloud::work::Pass::DuneSpan(token) if token == "dsp_pm_abc")
+    }
+
+    #[test]
+    fn a_dunespan_plan_syncs_with_the_dunespan_token_and_no_sign_in() {
+        let mut state = on_dunespan();
+        assert!(state.account.is_none());
+        assert_eq!(state.sync_blocked(), None, "the DuneSpan token is the key here");
+
+        let pass = state
+            .hand_over_for(&state.collaborate_server.clone(), Working::Syncing)
+            .expect("a key for the DuneSpan server");
+        assert!(is_dunespan_pass(&pass));
+        assert_eq!(state.working, Some(Working::Syncing));
+        state.hand_back_pass(pass);
+        assert_eq!(state.working, None);
+    }
+
+    #[test]
+    fn work_made_offline_on_a_dunespan_plan_is_offered_with_its_token() {
+        // The unsent mechanism is the same one: edits wait in the log, and the
+        // next sync or socket offers them, to DuneSpan, with DuneSpan's key.
+        let mut state = on_dunespan();
+        state.append_task("Pour the foundations");
+        let (pass, offer) = state.start_sync().expect("nothing is in the way");
+        assert!(is_dunespan_pass(&pass));
+        assert_eq!(offer.server, crate::cloud::dunespan::base_for(DUNESPAN));
+        assert_eq!(offer.changes.len(), 1);
+    }
+
+    #[test]
+    fn an_alterion_server_still_needs_the_sign_in_when_dunespan_is_connected() {
+        let mut state = on_dunespan();
+        state.collaborate_server = "https://sync.example.test".into();
+        assert!(state.sync_blocked().is_some_and(|why| why.contains("Not signed in")));
+        assert!(state.hand_over_for("https://sync.example.test", Working::Syncing).is_none());
+    }
+
+    #[test]
+    fn a_dunespan_with_no_connection_gets_no_key_and_says_so() {
+        let mut state = on_dunespan();
+        state.dunespan = None;
+        assert!(state.sync_blocked().is_some_and(|why| why.contains("Connect it first")));
+        let server = state.collaborate_server.clone();
+        assert!(state.hand_over_for(&server, Working::Syncing).is_none());
+        assert!(state.working.is_none(), "nothing was started");
+        assert!(state.cloud_message.as_deref().is_some_and(|said| said.contains(DUNESPAN)));
+    }
+
+    #[test]
+    fn a_dunespan_link_with_no_connection_asks_to_connect_first() {
+        let mut state = linked();
+        state.open_link_asked(
+            "aop://dunespan.example.test/api/plugins/coraldune.pm/collab/plan/0198f0c2-1111-4222-8333-444455556666",
+        );
+        match &state.dialog {
+            Some(Dialog::Message { title, body }) => {
+                assert_eq!(title, "Connect DuneSpan first");
+                assert!(body.contains("Desktop app"), "says where a token comes from: {body}");
+            }
+            other => panic!("expected the connect message, got {other:?}"),
+        }
+
+        // Connected, the same link is an ordinary question about a link.
+        let mut state = on_dunespan();
+        state.open_link_asked(
+            "aop://dunespan.example.test/api/plugins/coraldune.pm/collab/plan/0198f0c2-1111-4222-8333-444455556666",
+        );
+        assert!(matches!(state.dialog, Some(Dialog::OpenLink(_))));
+    }
+
+    #[test]
+    fn creating_and_sharing_are_left_to_dunespan() {
+        let mut state = on_dunespan();
+        assert!(state.sharing_blocked().is_some_and(|why| why.contains("DuneSpan")));
+        state.link = None;
+        state.file_path = Some(std::path::PathBuf::from("/tmp/plan.aprj"));
+        assert!(state.publish_blocked().is_some_and(|why| why.contains("Open from DuneSpan")));
+    }
+
+    #[test]
+    fn a_viewer_is_never_offered_to_the_server() {
+        let mut state = on_dunespan();
+        state.learned_role(Some("viewer"));
+        assert!(state.watching_only);
+        state.append_task("Pour the foundations");
+        state.sync_after_save = true;
+        assert!(!state.sync_after_save_due(), "a save does not push what will be refused");
+        assert!(state.start_sync().is_none(), "nor does Sync");
+        assert!(state.start_pull().is_some(), "but asking what is new still works");
+        assert_eq!(state.project.history.unsent().len(), 1, "and the work is kept");
+
+        // No news is not a demotion, and an editor is let back out.
+        state.learned_role(None);
+        assert!(state.watching_only);
+        state.learned_role(Some("editor"));
+        assert!(!state.watching_only);
+    }
+
+    #[test]
+    fn a_refused_push_is_not_offered_again_on_every_tick() {
+        let mut state = on_dunespan();
+        state.append_task("Pour the foundations");
+        state.sync_after_save = true;
+        state.sync_landed(Err(crate::cloud::collab::CollabError::NotAllowed));
+        assert!(state.watching_only);
+        assert!(!state.sync_after_save_due());
+        assert!(!state.stream_due());
+        assert!(state.link.is_some(), "the plan is still linked and still syncs in");
+        assert_eq!(state.project.history.unsent().len(), 1, "nothing was thrown away");
+    }
+
+    #[test]
+    fn open_from_dunespan_is_in_the_file_menu_only_while_connected() {
+        assert!(!BackstagePage::file_menu(false).contains(&BackstagePage::DuneSpan));
+        let menu = BackstagePage::file_menu(true);
+        let open = menu.iter().position(|page| *page == BackstagePage::Open);
+        let dunespan = menu.iter().position(|page| *page == BackstagePage::DuneSpan);
+        assert_eq!(dunespan, open.map(|at| at + 1), "right under Open");
+        assert_eq!(menu.len(), BackstagePage::file_menu(false).len() + 1);
+    }
 }
 
 #[cfg(test)]
@@ -9703,5 +10648,108 @@ mod splitter_tests {
         let mut s = AppState::default();
         s.set_table_width(420.0);
         assert_eq!(s.table_view_width(), 420.0);
+    }
+}
+
+#[cfg(test)]
+mod integration_tests {
+    //! The hooks the parity packages left for the integration pass: what a
+    //! new task gets on arrival, manual calculation, autolink and the plan's
+    //! own duration units.
+    use super::*;
+
+    fn plan_of(names: &[&str]) -> AppState {
+        let mut state = AppState::new();
+        for name in names {
+            state.append_task(name);
+        }
+        state
+    }
+
+    #[test]
+    fn a_new_task_is_stamped_once_and_a_replay_gets_the_same_time() {
+        let mut here = plan_of(&["Survey"]);
+        let mut there = AppState::new();
+        there.project = here.project.clone();
+        let before = here.project.history.changes().len();
+
+        here.select(0);
+        here.insert_task();
+        let stamped = here.project.tasks[1].created.expect("a task the planner makes is stamped");
+        let entries = &here.project.history.changes()[before..];
+        assert_eq!(entries.len(), 1, "the insert and its stamp are one entry");
+
+        // Later, on another copy: the replay creates the row and takes the
+        // stamp from the entry rather than stamping a time of its own.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let (done, asked) = there.replay(entries);
+        assert_eq!(done, asked);
+        assert_eq!(there.project.tasks.len(), 2);
+        assert_eq!(there.project.tasks[1].created, Some(stamped));
+    }
+
+    #[test]
+    fn manual_calculation_leaves_dates_until_calculate_project() {
+        let mut state = plan_of(&["Survey"]);
+        let finish = state.project.tasks[0].scheduled.finish;
+        state.project.options.manual_calculation = true;
+        state.commit_cell(0, Column::Duration, "4d");
+        assert_eq!(state.project.tasks[0].duration_minutes, 4 * aop_core::MINUTES_PER_DAY);
+        assert_eq!(state.project.tasks[0].scheduled.finish, finish, "not recalculated yet");
+        state.calculate_project();
+        assert!(state.project.tasks[0].scheduled.finish > finish, "Calculate Project catches up");
+    }
+
+    #[test]
+    fn autolink_links_a_task_inserted_into_a_chain_and_closes_it_on_delete() {
+        let mut state = plan_of(&["Dig", "Pour"]);
+        let (dig, pour) = (state.project.tasks[0].id, state.project.tasks[1].id);
+        state.project.add_link(Link::finish_to_start(dig, pour));
+        state.project.options.autolink = true;
+
+        state.select(0);
+        state.insert_task();
+        let new = state.project.tasks[1].id;
+        assert!(state.project.link_exists(dig, new) && state.project.link_exists(new, pour));
+        assert!(!state.project.link_exists(dig, pour), "the link it split is gone");
+
+        state.select(1);
+        state.delete_selected();
+        assert!(state.project.link_exists(dig, pour), "the chain closes up behind it");
+    }
+
+    #[test]
+    fn autolink_off_leaves_links_alone_as_before() {
+        let mut state = plan_of(&["Dig", "Pour"]);
+        let (dig, pour) = (state.project.tasks[0].id, state.project.tasks[1].id);
+        state.project.add_link(Link::finish_to_start(dig, pour));
+        state.select(0);
+        state.insert_task();
+        assert_eq!(state.project.links.len(), 1);
+        assert!(state.project.link_exists(dig, pour));
+    }
+
+    #[test]
+    fn durations_are_typed_and_shown_in_the_plans_own_day() {
+        let mut state = plan_of(&["Survey"]);
+        state.project.options.minutes_per_day = 450;
+        state.project.options.minutes_per_week = 2250;
+        state.commit_cell(0, Column::Duration, "2d");
+        assert_eq!(state.project.tasks[0].duration_minutes, 900);
+        assert_eq!(state.current_cell_text(0, Column::Duration), "2 days");
+    }
+
+    #[test]
+    fn hiding_summary_tasks_lists_every_subtask_and_no_summary() {
+        let mut state = plan_of(&["Phase", "Dig", "Pour"]);
+        state.select(1);
+        state.indent_selected();
+        state.select(2);
+        state.indent_selected();
+        state.toggle_collapse(0);
+        assert_eq!(state.visible_rows(), vec![0]);
+        state.toggle_summary_tasks();
+        assert_eq!(state.visible_rows(), vec![1, 2]);
+        assert_eq!(state.visible_row_count(), 2);
     }
 }

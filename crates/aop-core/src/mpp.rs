@@ -10,11 +10,15 @@ use std::path::Path;
 
 use alterion_mpp_parser as mpp;
 
+use chrono::NaiveTime;
+
 use crate::calendar::WorkCalendar;
+use crate::custom::{CustomKind, CustomValues, Slot};
 use crate::model::{
-    Assignment, ConstraintType, Link, LinkType, Project, Resource, Task, TaskId,
+    Assignment, Baseline, ConstraintType, Link, LinkType, Project, Resource, Task, TaskId,
 };
 use crate::mspdi::ImportError;
+use crate::parity::{AccrueAt, Hyperlink, RateTable};
 
 /// Read an `.mpp` and map it onto a plan.
 pub fn open(path: &Path) -> Result<Project, ImportError> {
@@ -48,6 +52,67 @@ fn constraint_from(kind: mpp::Constraint) -> ConstraintType {
     }
 }
 
+fn accrual_from(accrual: mpp::Accrual) -> AccrueAt {
+    match accrual {
+        mpp::Accrual::Start => AccrueAt::Start,
+        mpp::Accrual::End => AccrueAt::End,
+        mpp::Accrual::Prorated => AccrueAt::Prorated,
+    }
+}
+
+fn kind_from(kind: mpp::CustomKind) -> CustomKind {
+    match kind {
+        mpp::CustomKind::Text => CustomKind::Text,
+        mpp::CustomKind::Number => CustomKind::Number,
+        mpp::CustomKind::Flag => CustomKind::Flag,
+        mpp::CustomKind::Date => CustomKind::Date,
+        mpp::CustomKind::Duration => CustomKind::Duration,
+        mpp::CustomKind::Cost => CustomKind::Cost,
+        mpp::CustomKind::Start => CustomKind::Start,
+        mpp::CustomKind::Finish => CustomKind::Finish,
+    }
+}
+
+/// A spare field's value as this model keeps it: the text someone would have
+/// typed into the cell, which is also how the MSPDI reader stores it.
+fn custom_text(value: &mpp::CustomValue) -> String {
+    match value {
+        mpp::CustomValue::Text(text) => text.clone(),
+        mpp::CustomValue::Number(number) | mpp::CustomValue::Cost(number) => format!("{number}"),
+        mpp::CustomValue::Flag(on) => if *on { "Yes" } else { "No" }.into(),
+        mpp::CustomValue::Duration(minutes) => crate::duration::format_duration(*minutes),
+        mpp::CustomValue::Date(at) if at.time() == NaiveTime::MIN => at.format("%Y-%m-%d").to_string(),
+        mpp::CustomValue::Date(at) => at.format("%Y-%m-%d %H:%M").to_string(),
+    }
+}
+
+fn custom_values(values: &[(mpp::CustomField, mpp::CustomValue)]) -> CustomValues {
+    values
+        .iter()
+        .map(|(field, value)| (Slot::new(kind_from(field.kind), field.number), custom_text(value)))
+        .collect()
+}
+
+fn hyperlink_from(link: &mpp::Hyperlink) -> Hyperlink {
+    Hyperlink {
+        text: link.text.clone(),
+        address: link.address.clone(),
+        sub_address: link.sub_address.clone(),
+    }
+}
+
+/// A baseline as this model keeps one. Project always saves both dates, so a
+/// baseline without them is not one this model can hold.
+fn baseline_from(saved: &mpp::Baseline) -> Option<Baseline> {
+    Some(Baseline {
+        start: saved.start?,
+        finish: saved.finish?,
+        duration_minutes: saved.duration_minutes.unwrap_or(0),
+        work_minutes: saved.work_minutes.unwrap_or(0),
+        cost: saved.cost.unwrap_or(0.0),
+    })
+}
+
 fn assemble(plan: mpp::Plan, path: &Path) -> Project {
     let start = plan.properties.start.unwrap_or_else(|| {
         chrono::NaiveDate::from_ymd_opt(2026, 1, 5)
@@ -78,13 +143,28 @@ fn assemble(plan: mpp::Plan, path: &Path) -> Project {
         let id = project.allocate_task_id();
         uid_to_id.insert(row.uid, id);
 
-        let duration = if row.is_milestone {
-            0
-        } else {
-            row.duration_minutes.unwrap_or(0).max(0)
-        };
+        // A milestone with a duration is Project's Mark as Milestone: the
+        // task keeps its length and is drawn as a milestone.
+        let duration = row.duration_minutes.unwrap_or(0).max(0);
 
         let mut task = Task::new(id, row.name.clone().unwrap_or_default(), duration);
+        task.marked_milestone = row.is_milestone && duration > 0;
+        task.active = !row.is_inactive;
+        task.hide_bar = row.hide_bar;
+        task.rollup = row.is_rollup;
+        task.fixed_cost = row.fixed_cost.unwrap_or(0.0);
+        task.fixed_cost_accrual = row.fixed_cost_accrual.map(accrual_from).unwrap_or_default();
+        task.actual_cost = row.actual_cost.unwrap_or(0.0);
+        task.actual_work_minutes = row.actual_work_minutes.unwrap_or(0).max(0);
+        task.actual_start = row.actual_start;
+        task.actual_finish = row.actual_finish;
+        task.created = row.created;
+        task.contact = row.contact.clone().unwrap_or_default();
+        task.hyperlink = row.hyperlink.as_ref().map(hyperlink_from);
+        for (slot, saved) in task.baselines.iter_mut().zip(&row.baselines) {
+            *slot = saved.as_ref().and_then(baseline_from);
+        }
+        task.custom = custom_values(&row.custom);
         // The file counts the outline from one; this model counts from zero.
         task.outline_level = row
             .outline_level
@@ -120,6 +200,7 @@ fn assemble(plan: mpp::Plan, path: &Path) -> Project {
                 successor,
                 kind: link_from(relation.kind),
                 lag_minutes: relation.lag_minutes,
+                ..Default::default()
             });
         }
     }
@@ -137,6 +218,13 @@ fn assemble(plan: mpp::Plan, path: &Path) -> Project {
         }
         resource.group = row.group.clone().unwrap_or_default();
         resource.standard_rate = row.standard_rate.unwrap_or(0.0);
+        resource.overtime_rate = row.overtime_rate.unwrap_or(0.0);
+        resource.cost_per_use = row.cost_per_use.unwrap_or(0.0);
+        resource.accrue_at = row.accrue_at.map(accrual_from).unwrap_or_default();
+        resource.material_label = row.material_label.clone().unwrap_or_default();
+        resource.generic = row.is_generic;
+        resource.hyperlink = row.hyperlink.as_ref().map(hyperlink_from);
+        resource.custom = custom_values(&row.custom);
         project.resources.push(resource);
     }
 
@@ -149,12 +237,30 @@ fn assemble(plan: mpp::Plan, path: &Path) -> Project {
         };
         let units = booking.units.filter(|u| *u > 0.0).unwrap_or(1.0);
         if let Some(task) = project.task_mut(task_id)
-            && task.assignments.iter().all(|a| a.resource != resource_id) {
-                task.assignments.push(Assignment {
-                    resource: resource_id,
-                    units,
-                });
+            && task.assignments.iter().all(|a| a.resource != resource_id)
+        {
+            // Work is kept only where it says something the duration and
+            // units do not: `None` already means exactly that product, and
+            // pinning a number that merely repeats it would stop the work
+            // following a later change of duration.
+            let derived = (task.duration_minutes as f64 * units).round() as i64;
+            let work_minutes = booking.work_minutes.filter(|work| (work - derived).abs() > 1);
+            task.assignments.push(Assignment {
+                resource: resource_id,
+                units,
+                work_minutes,
+                actual_work_minutes: booking.actual_work_minutes.unwrap_or(0).max(0),
+                actual_cost: booking.actual_cost.unwrap_or(0.0),
+                rate_table: booking
+                    .rate_table
+                    .and_then(|index| RateTable::ALL.get(index as usize).copied())
+                    .unwrap_or_default(),
+                ..Default::default()
+            });
+            if let Some(notes) = booking.notes.as_ref().filter(|n| !n.trim().is_empty()) {
+                task.assignment_notes.insert(resource_id, notes.clone());
             }
+        }
     }
 
     project.start_date = project.calendar.next_working_instant(project.start_date);

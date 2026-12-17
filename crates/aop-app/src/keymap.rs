@@ -1,18 +1,13 @@
-//! What the keyboard does, and letting people change it.
+//! The scheduler's commands and their default keys.
 //!
-//! Shortcuts are held as data rather than as a `match` over key events, so the
-//! same table can drive the keyboard, be listed in the settings, be rebound,
-//! and be written to the config file. A hard-coded match can do the first of
-//! those and none of the rest.
-//!
-//! A binding is stored in the form it is shown in: `Ctrl+S`, `Alt+Shift+Right`,
-//! `F2`. Matching a key press means rendering it the same way and comparing the
-//! two strings. That keeps what the user sees, what the file holds, and what
-//! the matcher compares all the same thing, so none of them can drift.
+//! The machinery (the editable table, the stored form `Ctrl+S`, matching a key
+//! press, writing the table to the config file and handing it to gpui) is the
+//! shell's [`alterion_shell::keymap`]. What lives here is the list of things a
+//! key can be pointed at, and the binding each starts with.
 
-use std::collections::BTreeMap;
-
-use dioxus::prelude::{Key, Modifiers};
+use alterion_shell::keymap::Command;
+pub use alterion_shell::keymap::{CONTEXT, shortcut_for};
+use gpui::{App, KeyBinding};
 
 /// Something the keyboard can be pointed at.
 ///
@@ -37,6 +32,11 @@ pub enum Action {
     Paste,
     Delete,
     EditCell,
+    Find,
+    Replace,
+    PasteSpecial,
+    InsertHyperlink,
+    GoTo,
     // Task
     InsertTask,
     InsertMilestone,
@@ -52,6 +52,7 @@ pub enum Action {
     ManuallySchedule,
     AutoSchedule,
     RespectLinks,
+    UpdateTasks,
     // Project
     ProjectInformation,
     AssignResources,
@@ -65,6 +66,8 @@ pub enum Action {
     ToggleOutlineNumber,
     ExpandAll,
     CollapseAll,
+    ShowSubtasks,
+    HideSubtasks,
     MaximiseTable,
     MaximiseChart,
     // Navigation
@@ -73,7 +76,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 43] = [
+    pub const ALL: [Action; 51] = [
         Action::New,
         Action::Open,
         Action::Save,
@@ -88,6 +91,11 @@ impl Action {
         Action::Paste,
         Action::Delete,
         Action::EditCell,
+        Action::Find,
+        Action::Replace,
+        Action::PasteSpecial,
+        Action::InsertHyperlink,
+        Action::GoTo,
         Action::InsertTask,
         Action::InsertMilestone,
         Action::InsertSummary,
@@ -102,6 +110,7 @@ impl Action {
         Action::ManuallySchedule,
         Action::AutoSchedule,
         Action::RespectLinks,
+        Action::UpdateTasks,
         Action::ProjectInformation,
         Action::AssignResources,
         Action::SetBaseline,
@@ -113,6 +122,8 @@ impl Action {
         Action::ToggleOutlineNumber,
         Action::ExpandAll,
         Action::CollapseAll,
+        Action::ShowSubtasks,
+        Action::HideSubtasks,
         Action::MaximiseTable,
         Action::MaximiseChart,
         Action::SelectUp,
@@ -135,7 +146,12 @@ impl Action {
             | Action::Copy
             | Action::Paste
             | Action::Delete
-            | Action::EditCell => "Edit",
+            | Action::EditCell
+            | Action::Find
+            | Action::Replace
+            | Action::PasteSpecial
+            | Action::InsertHyperlink
+            | Action::GoTo => "Edit",
             Action::InsertTask
             | Action::InsertMilestone
             | Action::InsertSummary
@@ -149,7 +165,8 @@ impl Action {
             | Action::ToggleActive
             | Action::ManuallySchedule
             | Action::AutoSchedule
-            | Action::RespectLinks => "Task",
+            | Action::RespectLinks
+            | Action::UpdateTasks => "Task",
             Action::ProjectInformation
             | Action::AssignResources
             | Action::SetBaseline
@@ -161,6 +178,8 @@ impl Action {
             | Action::ToggleOutlineNumber
             | Action::ExpandAll
             | Action::CollapseAll
+            | Action::ShowSubtasks
+            | Action::HideSubtasks
             | Action::MaximiseTable
             | Action::MaximiseChart => "View",
             Action::SelectUp | Action::SelectDown => "Navigation",
@@ -187,6 +206,11 @@ impl Action {
             Action::Paste => "Paste",
             Action::Delete => "Delete task",
             Action::EditCell => "Edit the selected cell",
+            Action::Find => "Find",
+            Action::Replace => "Replace",
+            Action::PasteSpecial => "Paste Special",
+            Action::InsertHyperlink => "Insert hyperlink",
+            Action::GoTo => "Go To",
             Action::InsertTask => "Insert task",
             Action::InsertMilestone => "Insert milestone",
             Action::InsertSummary => "Insert summary task",
@@ -201,6 +225,7 @@ impl Action {
             Action::ManuallySchedule => "Manually schedule",
             Action::AutoSchedule => "Auto schedule",
             Action::RespectLinks => "Respect links",
+            Action::UpdateTasks => "Update Tasks",
             Action::ProjectInformation => "Project Information",
             Action::AssignResources => "Assign Resources",
             Action::SetBaseline => "Set baseline",
@@ -212,6 +237,8 @@ impl Action {
             Action::ToggleOutlineNumber => "Show or hide outline numbers",
             Action::ExpandAll => "Expand all",
             Action::CollapseAll => "Collapse all",
+            Action::ShowSubtasks => "Show subtasks",
+            Action::HideSubtasks => "Hide subtasks",
             Action::MaximiseTable => "Maximise the table",
             Action::MaximiseChart => "Maximise the chart",
             Action::SelectUp => "Select the row above",
@@ -237,6 +264,11 @@ impl Action {
             Action::Paste => "paste",
             Action::Delete => "delete",
             Action::EditCell => "edit_cell",
+            Action::Find => "find",
+            Action::Replace => "replace",
+            Action::PasteSpecial => "paste_special",
+            Action::InsertHyperlink => "insert_hyperlink",
+            Action::GoTo => "go_to",
             Action::InsertTask => "insert_task",
             Action::InsertMilestone => "insert_milestone",
             Action::InsertSummary => "insert_summary",
@@ -251,6 +283,7 @@ impl Action {
             Action::ManuallySchedule => "manually_schedule",
             Action::AutoSchedule => "auto_schedule",
             Action::RespectLinks => "respect_links",
+            Action::UpdateTasks => "update_tasks",
             Action::ProjectInformation => "project_information",
             Action::AssignResources => "assign_resources",
             Action::SetBaseline => "set_baseline",
@@ -262,15 +295,13 @@ impl Action {
             Action::ToggleOutlineNumber => "toggle_outline_number",
             Action::ExpandAll => "expand_all",
             Action::CollapseAll => "collapse_all",
+            Action::ShowSubtasks => "show_subtasks",
+            Action::HideSubtasks => "hide_subtasks",
             Action::MaximiseTable => "maximise_table",
             Action::MaximiseChart => "maximise_chart",
             Action::SelectUp => "select_up",
             Action::SelectDown => "select_down",
         }
-    }
-
-    pub fn from_key(key: &str) -> Option<Action> {
-        Action::ALL.into_iter().find(|action| action.key() == key)
     }
 
     /// What the action is bound to out of the box, if anything.
@@ -290,11 +321,23 @@ impl Action {
             Action::Paste => "Ctrl+V",
             Action::Delete => "Delete",
             Action::EditCell => "F2",
+            Action::Find => "Ctrl+F",
+            Action::Replace => "Ctrl+H",
+            // Project's own keys for these three.
+            Action::PasteSpecial => "Ctrl+Alt+V",
+            Action::InsertHyperlink => "Ctrl+K",
+            Action::GoTo => "F5",
             Action::InsertTask => "Insert",
             Action::Indent => "Alt+Shift+Right",
             Action::Outdent => "Alt+Shift+Left",
             Action::MoveUp => "Alt+Shift+Up",
             Action::MoveDown => "Alt+Shift+Down",
+            // Project's outline keys: Alt+Shift+Minus hides the selected
+            // summaries' subtasks, Alt+Shift+Plus shows them, and
+            // Alt+Shift+Asterisk shows every subtask in the plan.
+            Action::HideSubtasks => "Alt+Shift+Minus",
+            Action::ShowSubtasks => "Alt+Shift+Plus",
+            Action::ExpandAll => "Alt+Shift+Asterisk",
             Action::SelectUp => "Up",
             Action::SelectDown => "Down",
             _ => return None,
@@ -302,165 +345,36 @@ impl Action {
     }
 }
 
-/// Render a key press the way a binding is written.
-///
-/// Returns `None` for a press that is only a modifier, so holding Ctrl on its
-/// own is not treated as a shortcut or recorded as one.
-/// Whether the "this is a command" modifier is held.
-///
-/// The bindings are all written with `Ctrl`, because that is what they are
-/// called in the keyboard page and on the two platforms where that is the key.
-/// A Mac keyboard does not work that way: the command key is Cmd, which
-/// arrives as `META`, and reading only `CONTROL` meant that on macOS every
-/// shortcut with a modifier resolved to the bare letter and nothing matched.
-/// Cmd+S saved nothing.
-///
-/// Ctrl is still accepted there as well as Cmd. A planner who came from
-/// Windows and presses the key they are used to gets what they meant, and
-/// there is no binding it could be confused with.
-fn is_accelerator(modifiers: Modifiers) -> bool {
-    if cfg!(target_os = "macos") {
-        modifiers.contains(Modifiers::META) || modifiers.contains(Modifiers::CONTROL)
-    } else {
-        // Not `META` here: that is the Windows key and the Super key, which
-        // belong to the desktop rather than to this application.
-        modifiers.contains(Modifiers::CONTROL)
+impl Command for Action {
+    const ALL: &'static [Action] = &Action::ALL;
+
+    fn key(self) -> &'static str {
+        Action::key(self)
+    }
+
+    fn default_binding(self) -> Option<&'static str> {
+        Action::default_binding(self)
     }
 }
 
-pub fn shortcut_for(key: &Key, modifiers: Modifiers) -> Option<String> {
-    let name = match key {
-        Key::Character(text) => {
-            let text = text.trim();
-            if text.is_empty() {
-                return None;
-            }
-            text.to_uppercase()
-        }
-        Key::ArrowUp => "Up".into(),
-        Key::ArrowDown => "Down".into(),
-        Key::ArrowLeft => "Left".into(),
-        Key::ArrowRight => "Right".into(),
-        Key::Enter => "Enter".into(),
-        Key::Escape => "Escape".into(),
-        Key::Tab => "Tab".into(),
-        Key::Backspace => "Backspace".into(),
-        Key::Delete => "Delete".into(),
-        Key::Insert => "Insert".into(),
-        Key::Home => "Home".into(),
-        Key::End => "End".into(),
-        Key::PageUp => "PageUp".into(),
-        Key::PageDown => "PageDown".into(),
-        Key::F1 => "F1".into(),
-        Key::F2 => "F2".into(),
-        Key::F3 => "F3".into(),
-        Key::F4 => "F4".into(),
-        Key::F5 => "F5".into(),
-        Key::F6 => "F6".into(),
-        Key::F7 => "F7".into(),
-        Key::F8 => "F8".into(),
-        Key::F9 => "F9".into(),
-        Key::F10 => "F10".into(),
-        Key::F11 => "F11".into(),
-        Key::F12 => "F12".into(),
-        // A modifier on its own is not a shortcut.
-        _ => return None,
-    };
-
-    let mut parts = Vec::new();
-    if is_accelerator(modifiers) {
-        parts.push("Ctrl");
-    }
-    if modifiers.contains(Modifiers::ALT) {
-        parts.push("Alt");
-    }
-    if modifiers.contains(Modifiers::SHIFT) {
-        parts.push("Shift");
-    }
-    parts.push(&name);
-    Some(parts.join("+"))
-}
+/// Run one keymap action. The single gpui action every shortcut dispatches,
+/// carrying which one it was, so the keymap stays data and rebinding is a
+/// matter of reinstalling the bindings rather than of new types.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = aop, no_json)]
+pub struct Run(pub Action);
 
 /// Which key press runs which action.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Keymap {
-    /// Only the bindings that differ from the defaults are held here, so a
-    /// later release can change a default and have it reach anyone who never
-    /// touched that one.
-    changed: BTreeMap<Action, Option<String>>,
-}
+pub type Keymap = alterion_shell::keymap::Keymap<Action>;
 
-impl Keymap {
-    /// What an action is bound to, if anything.
-    pub fn binding(&self, action: Action) -> Option<String> {
-        match self.changed.get(&action) {
-            Some(binding) => binding.clone(),
-            None => action.default_binding().map(str::to_string),
-        }
-    }
-
-    /// Whether the user has moved this one off its default.
-    pub fn is_customised(&self, action: Action) -> bool {
-        self.changed.contains_key(&action)
-    }
-
-    /// Bind an action, taking the key press off whatever else had it.
-    ///
-    /// Two actions on one key means one of them silently never runs, so the
-    /// older binding is cleared rather than left to lose the race.
-    pub fn bind(&mut self, action: Action, shortcut: &str) -> Option<Action> {
-        let clash = self
-            .action_for(shortcut)
-            .filter(|existing| *existing != action);
-        if let Some(existing) = clash {
-            self.changed.insert(existing, None);
-        }
-        self.changed.insert(action, Some(shortcut.to_string()));
-        clash
-    }
-
-    /// Leave an action with no binding at all.
-    pub fn clear(&mut self, action: Action) {
-        self.changed.insert(action, None);
-    }
-
-    /// Put an action back to how it started.
-    pub fn reset(&mut self, action: Action) {
-        self.changed.remove(&action);
-    }
-
-    /// Put every action back to how it started.
-    pub fn reset_all(&mut self) {
-        self.changed.clear();
-    }
-
-    /// Which action a key press runs.
-    pub fn action_for(&self, shortcut: &str) -> Option<Action> {
-        Action::ALL
-            .into_iter()
-            .find(|action| self.binding(*action).as_deref() == Some(shortcut))
-    }
-
-    /// The customised bindings, for writing to the config file. Defaults are
-    /// left out so that changing one later still reaches people.
-    pub fn customised(&self) -> impl Iterator<Item = (Action, Option<&String>)> {
-        self.changed
-            .iter()
-            .map(|(action, binding)| (*action, binding.as_ref()))
-    }
-
-    /// Read bindings back. An empty value means deliberately unbound.
-    pub fn set_from_config(&mut self, key: &str, value: &str) {
-        let Some(action) = Action::from_key(key) else {
-            return;
-        };
-        let value = value.trim();
-        if value.is_empty() {
-            self.changed.insert(action, None);
-        } else {
-            self.changed.insert(action, Some(value.to_string()));
-        }
-    }
+/// Register every binding in the map with gpui, replacing whatever was there.
+///
+/// Called at start up and again whenever the keyboard page changes a binding.
+/// `extra` is the fixed bindings that are not part of the keymap (the text
+/// inputs' editing keys, Escape), which are cleared with everything else and
+/// so have to be put back each time.
+pub fn install(map: &Keymap, extra: impl FnOnce() -> Vec<KeyBinding>, cx: &mut App) {
+    alterion_shell::keymap::install(map, extra, |action| Box::new(Run(action)), cx);
 }
 
 #[cfg(test)]
@@ -496,37 +410,19 @@ mod tests {
     }
 
     #[test]
-    fn a_press_is_written_the_same_way_a_binding_is() {
-        let ctrl = Modifiers::CONTROL;
-        assert_eq!(
-            shortcut_for(&Key::Character("s".into()), ctrl).as_deref(),
-            Some("Ctrl+S")
-        );
-        assert_eq!(
-            shortcut_for(&Key::ArrowRight, Modifiers::ALT | Modifiers::SHIFT).as_deref(),
-            Some("Alt+Shift+Right")
-        );
-        assert_eq!(
-            shortcut_for(&Key::F2, Modifiers::empty()).as_deref(),
-            Some("F2")
-        );
-    }
-
-    #[test]
-    fn holding_a_modifier_on_its_own_is_not_a_shortcut() {
-        // Otherwise reaching for Ctrl would be recorded as a binding.
-        assert_eq!(shortcut_for(&Key::Control, Modifiers::CONTROL), None);
-
-        // The command key. On macOS Cmd is what a planner presses and it
-        // arrives as `META`; everywhere else `META` is the desktop's own key
-        // and means nothing here.
-        let meta = shortcut_for(&Key::Character("s".into()), Modifiers::META);
-        if cfg!(target_os = "macos") {
-            assert_eq!(meta.as_deref(), Some("Ctrl+S"), "Cmd+S has to be a shortcut on macOS");
-        } else {
-            assert_eq!(meta.as_deref(), Some("S"), "the Super key is not an accelerator here");
+    fn every_default_binding_can_be_spelled_for_gpui() {
+        for action in Action::ALL {
+            if let Some(binding) = action.default_binding() {
+                let spelled = alterion_shell::keymap::to_gpui(binding).unwrap_or_else(|| panic!("{binding}"));
+                // And gpui reads the spelling back as a keystroke.
+                let spelled: &'static str = spelled.replace("secondary-", "ctrl-").leak();
+                gpui::Keystroke::parse(spelled)
+                    .unwrap_or_else(|_| panic!("{spelled}"));
+            }
         }
-        assert_eq!(shortcut_for(&Key::Shift, Modifiers::SHIFT), None);
+        assert_eq!(alterion_shell::keymap::to_gpui("Ctrl+Shift+S").as_deref(), Some("secondary-shift-s"));
+        assert_eq!(alterion_shell::keymap::to_gpui("Alt+Shift+Right").as_deref(), Some("alt-shift-right"));
+        assert_eq!(alterion_shell::keymap::to_gpui("PageDown").as_deref(), Some("pagedown"));
     }
 
     #[test]

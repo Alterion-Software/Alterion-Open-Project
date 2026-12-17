@@ -14,10 +14,11 @@
 //! ```
 //!
 //! **Where the overlay lives, and why that is the whole trick.** Each overlay
-//! is an absolutely positioned child of the pane it belongs to, written in that
-//! pane's own content coordinates. Panes scroll their content, so the browser
-//! moves these with everything else: nothing here reads a scroll offset, and
-//! nothing has to be told when one changes.
+//! is an absolutely positioned box written in its pane's own content
+//! coordinates: the first pixel of the first row is (0, 0). The pane puts the
+//! box where its rows are, shifted by the same scroll offsets, so these move
+//! with everything else: nothing here reads a scroll offset, and nothing has
+//! to be told when one changes.
 //!
 //! **A pointer on a row that is not on screen is not drawn.** Two ways that
 //! happens, and both end the same way. A row scrolled out of the pane is
@@ -27,11 +28,17 @@
 //! marker: an arrow pinned to the top of the pane would say somebody is at the
 //! top of the pane, and they are not.
 //!
-//! Nothing here takes a click. The overlay is `pointer-events: none` all the
-//! way down, so a pointer sitting over a cell never stops that cell being
-//! edited.
+//! Nothing here takes a click. No box in the overlay has an id or a listener,
+//! so none of them gets a hitbox, and a pointer sitting over a cell never
+//! stops that cell being edited.
+//!
+//! PORT: from dioxus-ref/src/cursors.rs. Called by `grid` over the table body
+//! and by `gantt` over the chart body.
 
-use dioxus::prelude::*;
+use gpui::{
+    Div, Hsla, ParentElement as _, PathBuilder, SharedString, StyledImage as _, canvas, div, img,
+    point, prelude::*, px,
+};
 
 use aop_core::grouping::GroupRow;
 
@@ -39,7 +46,6 @@ use crate::cloud::live::{Cell, Peer, Pointer};
 use crate::cloud::{Account, oauth};
 use crate::gantt::ROW_H;
 use crate::state::AppState;
-use crate::theme::use_palette;
 
 /// How far from the pointer's tip the label sits.
 ///
@@ -71,8 +77,17 @@ fn hue_for(subject: &str) -> u16 {
 ///
 /// Fixed saturation and lightness so every peer is equally readable and no
 /// hash lands on something that disappears into either theme.
-pub fn colour_for(subject: &str) -> String {
-    format!("hsl({} 62% 58%)", hue_for(subject))
+pub fn hsla_for(subject: &str) -> Hsla {
+    gpui::hsla(hue_for(subject) as f32 / 360.0, 0.62, 0.58, 1.0)
+}
+
+/// The ink on a label in a peer's colour.
+///
+/// Deliberately not a theme colour: the label's fill is the peer's own hue,
+/// chosen light enough to carry dark ink in either theme, so the ink is fixed
+/// against that fill rather than against the window behind it.
+fn label_ink() -> Hsla {
+    gpui::rgb(0x0d1717).into()
 }
 
 /// Which line of the current layout a plan row falls on.
@@ -176,18 +191,28 @@ fn placed(state: &AppState, which: Placing) -> Vec<Placed> {
         .collect()
 }
 
-/// Other people's pointers over the task table.
-#[component]
-pub fn TableCursors() -> Element {
-    let state = use_context::<Signal<AppState>>();
-    let (people, busy) = {
-        let s = state.read();
-        (placed(&s, in_table), editing(&s))
-    };
-    rsx! {
-        OpenCells { busy }
-        Overlay { people }
-    }
+/// Other planners' pointers and open cells over the table, in the table
+/// body's own coordinates. The caller places this box over its rows, shifted
+/// by its scroll offsets, and clips it with them.
+pub fn table_cursors(state: &AppState) -> Div {
+    let people = placed(state, in_table);
+    let busy = editing(state);
+    overlay()
+        .children(open_cells(busy))
+        .children(pointers(people))
+}
+
+/// Other planners' pointers over the chart body, in the chart's own
+/// coordinates: x is distance along the timescale from the chart's origin,
+/// y is the line times the row height.
+pub fn chart_cursors(state: &AppState) -> Div {
+    overlay().children(pointers(placed(state, in_chart)))
+}
+
+/// The box both overlays are drawn in: no size of its own, so it covers
+/// nothing and catches nothing, with every child placed absolutely in it.
+fn overlay() -> Div {
+    div().absolute().top_0().left_0().size_0()
 }
 
 /// The cells other people have open, and what they have typed into them.
@@ -196,96 +221,171 @@ pub fn TableCursors() -> Element {
 /// and the label. The uncommitted text sits above the cell rather than in it:
 /// putting it in the cell would look like the plan says that, and the plan
 /// does not say that until they commit it.
-#[component]
-fn OpenCells(busy: Vec<Busy>) -> Element {
-    if busy.is_empty() {
-        return rsx! {};
-    }
-    rsx! {
-        div { class: "cursors",
-            for (peer, x, y, width) in busy {
-                {
-                    let colour = colour_for(&peer.subject);
-                    rsx! {
-                        div {
-                            key: "{peer.subject}",
-                            class: "peer-cell",
-                            style: "left: {x}px; top: {y}px; width: {width}px; \
-                                    border-color: {colour};",
-                            if let Some(draft) = peer.draft.clone().filter(|d| !d.is_empty()) {
-                                span { class: "peer-draft", style: "background: {colour};",
-                                    "{draft}"
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Other people's pointers over the Gantt chart.
-#[component]
-pub fn ChartCursors() -> Element {
-    let state = use_context::<Signal<AppState>>();
-    let people = placed(&state.read(), in_chart);
-    rsx! { Overlay { people } }
+fn open_cells(busy: Vec<Busy>) -> Vec<Div> {
+    busy.into_iter()
+        .map(|(peer, x, y, width)| {
+            let colour = hsla_for(&peer.subject);
+            let draft = peer.draft.clone().filter(|d| !d.is_empty());
+            div()
+                .absolute()
+                .left(px(x as f32))
+                .top(px(y as f32))
+                .w(px(width as f32))
+                .h(px(ROW_H as f32))
+                .border(px(1.5))
+                .border_color(colour)
+                .rounded(px(3.0))
+                .when_some(draft, |cell, draft| {
+                    cell.child(
+                        div()
+                            .absolute()
+                            .left(px(-1.5))
+                            .bottom(px(ROW_H as f32))
+                            .max_w(px(220.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded_t(px(3.0))
+                            .rounded_br(px(3.0))
+                            .bg(colour)
+                            .text_color(label_ink())
+                            .text_size(px(10.5))
+                            .line_height(px(15.75))
+                            .child(draft),
+                    )
+                })
+        })
+        .collect()
 }
 
 /// The pointers themselves, wherever they were worked out.
-#[component]
-fn Overlay(people: Vec<Placed>) -> Element {
-    // Nothing at all rather than an empty box, which is the ordinary case:
-    // most of the time there is no live session and nobody to draw.
-    if people.is_empty() {
-        return rsx! {};
-    }
-    // The outline is drawn into an SVG attribute, so it has to be a colour
-    // rather than the name of one. See `crate::theme`.
-    let palette = use_palette();
-    rsx! {
-        div { class: "cursors",
-            for (peer, x, y) in people {
-                {
-                    let colour = colour_for(&peer.subject);
-                    // Through `Account` rather than around it, so a face on a
-                    // label and a face on the account card mean the same
-                    // thing and pass the same gate.
-                    let who = Account {
-                        subject: peer.subject.clone(),
-                        name: peer.name.clone(),
-                        email: String::new(),
-                        picture: peer.picture.clone(),
-                    };
-                    let (dx, dy) = LABEL_OFFSET;
-                    rsx! {
-                        div { key: "{peer.subject}", class: "cursor", style: "left: {x}px; top: {y}px;",
-                            svg {
-                                class: "cursor-arrow",
-                                view_box: "0 0 12 18", width: "12", height: "18",
-                                // The outline is what makes an arrow readable
-                                // over a dark bar and a light cell alike,
-                                // whatever colour the hash picked.
-                                path {
-                                    d: "M1 1 L1 15 L4.6 11.6 L7 17 L9.6 15.8 L7.2 10.7 L11.5 10.4 Z",
-                                    fill: "{colour}",
-                                    stroke: palette.paint("--surface"),
-                                    stroke_width: "1.2",
-                                    stroke_linejoin: "round",
-                                }
-                            }
-                            div {
-                                class: "cursor-label",
-                                style: "left: {dx}px; top: {dy}px; background: {colour};",
-                                Avatar { who: who.clone(), colour: colour.clone() }
-                                span { class: "cursor-name", "{name_of(&who)}" }
-                            }
-                        }
-                    }
+///
+/// Nothing at all rather than an empty list is the ordinary case: most of the
+/// time there is no live session and nobody to draw.
+fn pointers(people: Vec<Placed>) -> Vec<Div> {
+    let (dx, dy) = LABEL_OFFSET;
+    people
+        .into_iter()
+        .map(|(peer, x, y)| {
+            let colour = hsla_for(&peer.subject);
+            // Through `Account` rather than around it, so a face on a label
+            // and a face on the account card mean the same thing and pass the
+            // same gate.
+            let who = Account {
+                subject: peer.subject.clone(),
+                name: peer.name.clone(),
+                email: String::new(),
+                picture: peer.picture.clone(),
+            };
+            div()
+                .absolute()
+                .left(px(x as f32))
+                .top(px(y as f32))
+                .child(arrow(colour))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(dx as f32))
+                        .top(px(dy as f32))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .pl(px(2.0))
+                        .pr(px(7.0))
+                        .py(px(2.0))
+                        .rounded_full()
+                        .bg(colour)
+                        .text_color(label_ink())
+                        .text_size(px(10.5))
+                        .line_height(px(15.75))
+                        .whitespace_nowrap()
+                        .child(avatar(&who, colour))
+                        .child(
+                            div()
+                                .max_w(px(132.0))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(name_of(&who)),
+                        ),
+                )
+        })
+        .collect()
+}
+
+/// The arrow, filled in the peer's colour and outlined in the surface colour.
+///
+/// The outline is what makes an arrow readable over a dark bar and a light
+/// cell alike, whatever colour the hash picked. Drawn rather than an icon,
+/// because an icon is a mask of one colour and this needs two.
+fn arrow(colour: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            use crate::theme::ActiveTheme as _;
+            let outline = cx.colours().surface;
+            const SHAPE: [(f32, f32); 7] = [
+                (1.0, 1.0),
+                (1.0, 15.0),
+                (4.6, 11.6),
+                (7.0, 17.0),
+                (9.6, 15.8),
+                (7.2, 10.7),
+                (11.5, 10.4),
+            ];
+            let at = |(x, y): (f32, f32)| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+            let trace = |mut path: PathBuilder| {
+                path.move_to(at(SHAPE[0]));
+                for corner in &SHAPE[1..] {
+                    path.line_to(at(*corner));
                 }
+                path.close();
+                path.build()
+            };
+            if let Ok(fill) = trace(PathBuilder::fill()) {
+                window.paint_path(fill, colour);
             }
-        }
+            if let Ok(edge) = trace(PathBuilder::stroke(px(1.2))) {
+                window.paint_path(edge, outline);
+            }
+        },
+    )
+    .w(px(12.0))
+    .h(px(18.0))
+}
+
+/// A peer's face, or the letters that stand in for one.
+///
+/// The letters are also what shows while a face loads and if it never does,
+/// which is every face when this copy has no way to fetch one.
+fn avatar(who: &Account, colour: Hsla) -> gpui::AnyElement {
+    let initials = SharedString::from(who.initials());
+    let letters = move || {
+        div()
+            .flex_none()
+            .size(px(15.0))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::white())
+            .text_color(colour)
+            .text_size(px(8.0))
+            .font_weight(gpui::FontWeight::BOLD)
+            .child(initials.clone())
+            .into_any_element()
+    };
+    match face(who) {
+        Some(picture) => img(SharedString::from(picture.to_string()))
+            .flex_none()
+            .size(px(15.0))
+            .rounded_full()
+            .with_fallback(letters.clone())
+            .with_loading(letters)
+            .into_any_element(),
+        None => letters(),
     }
 }
 
@@ -311,18 +411,6 @@ fn face(who: &Account) -> Option<&str> {
         .filter(|url| oauth::transport_is_safe(url))
 }
 
-/// A peer's face, or the letters that stand in for one.
-#[component]
-fn Avatar(who: Account, colour: String) -> Element {
-    if let Some(picture) = face(&who) {
-        return rsx! {
-            img { class: "cursor-face", src: "{picture}", alt: "" }
-        };
-    }
-    rsx! {
-        span { class: "cursor-face initials", style: "color: {colour};", "{who.initials()}" }
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -334,14 +422,13 @@ mod tests {
         // would give a different answer in every copy, which would make the
         // colour worse than useless: it would look like it meant something.
         assert_eq!(hue_for("0198f0c2-1111-4222-8333-444455556666"), 247);
-        assert_eq!(colour_for("0198f0c2-1111-4222-8333-444455556666"), "hsl(247 62% 58%)");
         assert_eq!(hue_for(""), 77);
     }
 
     #[test]
     fn different_people_are_told_apart() {
-        let one = colour_for("0198f0c2-aaaa-4222-8333-444455556666");
-        let two = colour_for("0198f0c2-bbbb-4222-8333-444455556666");
+        let one = hsla_for("0198f0c2-aaaa-4222-8333-444455556666");
+        let two = hsla_for("0198f0c2-bbbb-4222-8333-444455556666");
         assert_ne!(one, two);
     }
 

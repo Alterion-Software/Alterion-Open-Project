@@ -4,8 +4,14 @@
 //! interface, so the critical path engine can be exercised entirely from tests.
 
 pub mod agile;
+pub mod assignment;
+pub mod barstyle;
+pub mod availability;
+pub mod baselines;
 pub mod calendar;
+pub mod command;
 pub mod compare;
+pub mod cost;
 pub mod custom;
 pub mod draw;
 pub mod duration;
@@ -13,6 +19,9 @@ pub mod earned_value;
 pub mod effective;
 pub mod excel;
 pub mod fields;
+pub mod filter;
+pub mod flow;
+pub mod formula;
 pub mod grouping;
 pub mod holidays;
 pub mod history;
@@ -20,29 +29,49 @@ pub mod issues;
 pub mod leveling;
 pub mod model;
 pub mod mpp;
+pub mod mpp_write;
+pub mod parity;
+pub mod patch;
 pub mod mspdi;
 pub mod mspdi_write;
+pub mod organizer;
+pub mod outline_code;
 pub mod pdf;
 pub mod persist;
+pub mod pert;
+pub mod pool;
+pub mod recurrence;
+pub mod reports;
+pub mod risk;
 pub mod schedule;
 pub mod sheet;
 pub mod spelling;
+pub mod sprint_fit;
 pub mod subproject;
+pub mod tables;
 pub mod templates;
 pub mod textstyle;
 pub mod update;
 pub mod versions;
+pub mod view;
 
 pub use calendar::{CalendarException, DayShifts, Shift, WorkCalendar};
 pub use effective::{effective_calendar, resource_calendar, EffectiveCalendars};
 pub use fields::{Align, Field, FieldGroup};
 pub use duration::{
-    format_duration, format_duration_flagged, format_work, parse_duration, parse_duration_in,
-    DurationUnit,
+    format_duration, format_duration_flagged, format_duration_with, format_work, parse_duration,
+    parse_duration_in, parse_duration_with, DurationUnit, DurationUnits,
 };
 pub use model::{
     Assignment, BarStyles, Baseline, CalendarTarget, ConstraintType, Link, LinkType, Project,
     Resource, ResourceId, ResourceKind, ScheduleFrom, Scheduled, Task, TaskId, TaskMode,
+};
+pub use parity::{
+    AccrueAt, AvailabilityPeriod, BookingType, CodeCharacters, CodeMaskLevel,
+    ExceptionRecurrence, Hyperlink, InterimPlan, LagFormat, OutlineCodeDefinition,
+    OutlineCodeValue, ProjectOptions, RateEntry, RateTable, Recurrence, RecurrenceEnd,
+    RecurrencePattern, TaskSegment, TaskType, WbsMask, WeekOfMonth, WorkContour, WorkWeek,
+    BASELINE_COUNT, DEFAULT_PRIORITY, INTERIM_COUNT, MAX_PRIORITY, RATE_TABLE_COUNT,
 };
 pub use mspdi::ImportError;
 pub use mspdi_write::ExportError as ProjectXmlError;

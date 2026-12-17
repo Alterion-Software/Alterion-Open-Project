@@ -150,15 +150,6 @@ pub fn read(text: &str) -> Option<Share> {
     })
 }
 
-/// Whether a string is worth handing to [`read`] at all.
-///
-/// Used to tell a link apart from a file path on the command line. The scheme
-/// is the whole test, exactly as the coordinator's packaging registered it.
-pub fn looks_like_a_link(text: &str) -> bool {
-    text.get(..SCHEME.len())
-        .is_some_and(|head| head.eq_ignore_ascii_case(SCHEME))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,7 +214,6 @@ mod tests {
 
     #[test]
     fn a_scheme_in_any_case_is_still_the_scheme() {
-        assert!(looks_like_a_link("AOP://sync.example.org/plan/x"));
         assert_eq!(read(&format!("AOP://sync.example.org/plan/{ID}")).unwrap().project, ID);
     }
 
@@ -250,8 +240,8 @@ mod tests {
 
     #[test]
     fn a_file_path_is_not_mistaken_for_a_link() {
-        assert!(!looks_like_a_link("/home/ada/plans/bridge.aprj"));
-        assert!(!looks_like_a_link("C:\\Plans\\bridge.aprj"));
-        assert!(!looks_like_a_link("aop"));
+        assert!(read("/home/ada/plans/bridge.aprj").is_none());
+        assert!(read("C:\\Plans\\bridge.aprj").is_none());
+        assert!(read("aop").is_none());
     }
 }

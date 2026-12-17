@@ -17,7 +17,7 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use uuid::Uuid;
 
-use crate::auth::bearer_or_query;
+use crate::auth::Authenticated;
 use aop_core::history::Change;
 
 use crate::entity::changes as change_rows;
@@ -42,13 +42,12 @@ pub async fn live(
     state: web::Data<AppState>,
     path: web::Path<Uuid>,
 ) -> Result<HttpResponse, SyncError> {
-    let token = bearer_or_query(&req).ok_or(SyncError::Unauthenticated)?;
-    let who = state.idp.verify(&token).await?;
+    let who = state.host.authenticate(&req, true).await?;
     let id = path.into_inner();
     // Any member may watch. Writing is checked again inside `changes::land`,
     // whichever transport asked, so a viewer cannot append by holding a
     // socket and an editor who is removed stops being able to mid-session.
-    super::role_on(&state.db, id, &who.subject).await?;
+    super::role_of(&state, id, &who).await?;
 
     let (response, session, stream) =
         actix_ws::handle(&req, body).map_err(SyncError::internal)?;
@@ -61,13 +60,13 @@ pub async fn live(
     // its merge rather than applied twice.
     let conn = state
         .hub
-        .join(id, who.subject.clone(), who.subject.clone(), outbox);
+        .join(id, who.subject.clone(), who.name.clone().unwrap_or_else(|| who.subject.clone()), outbox);
 
     actix_web::rt::spawn(pump(
         state.clone(),
         id,
         conn,
-        who.subject,
+        who,
         session,
         stream,
         inbox,
@@ -76,17 +75,17 @@ pub async fn live(
 }
 
 /// One connection's whole life: greet, then relay in both directions.
-#[allow(clippy::too_many_arguments)]
 async fn pump(
     state: web::Data<AppState>,
     project: Uuid,
     conn: ConnId,
-    subject: String,
+    who: Authenticated,
     mut session: actix_ws::Session,
     stream: actix_ws::MessageStream,
     mut inbox: UnboundedReceiver<String>,
 ) {
     let mut stream = stream.aggregate_continuations().max_continuation_size(MAX_FRAME);
+    let subject = who.subject.clone();
 
     // The greeting is handled before the relay loop starts so a catch-up can
     // never be interleaved with the live changes it is meant to precede.
@@ -94,6 +93,10 @@ async fn pump(
     if let Ok(Some(Ok(AggregatedMessage::Text(text)))) = greeting {
         match serde_json::from_str::<ClientMessage>(&text) {
             Ok(ClientMessage::Hello { after, name, picture }) => {
+                // The name the host knows this account by wins over the one
+                // the client offers, when there is one: a host with its own
+                // accounts has no reason to let a client name itself.
+                let name = who.name.clone().or(name);
                 state.hub.set_identity(
                     project,
                     conn,
@@ -133,7 +136,7 @@ async fn pump(
             incoming = stream.next() => {
                 match incoming {
                     Some(Ok(AggregatedMessage::Text(text))) => {
-                        if !on_client_message(&state, project, conn, &subject, &mut session, &text).await {
+                        if !on_client_message(&state, project, conn, &who, &mut session, &text).await {
                             break;
                         }
                     }
@@ -163,10 +166,11 @@ async fn on_client_message(
     state: &web::Data<AppState>,
     project: Uuid,
     conn: ConnId,
-    subject: &str,
+    who: &Authenticated,
     session: &mut actix_ws::Session,
     text: &str,
 ) -> bool {
+    let subject = who.subject.as_str();
     match serde_json::from_str::<ClientMessage>(text) {
         Ok(ClientMessage::Presence { row, at, editing, draft }) => {
             state.hub.set_row(project, conn, row);
@@ -202,7 +206,7 @@ async fn on_client_message(
             true
         }
         Ok(ClientMessage::Changes { after, changes }) => {
-            stream_in(state, project, conn, subject, session, after, changes).await
+            stream_in(state, project, conn, who, session, after, changes).await
         }
         Ok(ClientMessage::Ping) => send(session, &ServerMessage::Pong).await.is_ok(),
         // A second hello is a client that lost track of its own state. It is
@@ -228,12 +232,12 @@ async fn stream_in(
     state: &web::Data<AppState>,
     project: Uuid,
     conn: ConnId,
-    subject: &str,
+    who: &Authenticated,
     session: &mut actix_ws::Session,
     after: Option<i64>,
     changes: Vec<Change>,
 ) -> bool {
-    let answer = match super::changes::land(state, project, subject, after, &changes, Some(conn))
+    let answer = match super::changes::land(state, project, who, after, &changes, Some(conn))
         .await
     {
         Ok(super::changes::Landed::Applied { head, applied, snapshot_wanted }) => {

@@ -53,7 +53,7 @@ pub async fn list(
     path: web::Path<Uuid>,
 ) -> Result<HttpResponse, SyncError> {
     let id = path.into_inner();
-    let held = super::role_on(&state.db, id, &who.subject).await?;
+    let held = super::role_of(&state, id, &who).await?;
     let project = super::load_project(&state.db, id).await?;
     let owner = held == role::OWNER;
 
@@ -292,7 +292,11 @@ pub async fn claim(
     }
 
     let token = bearer(&request).ok_or(SyncError::Unauthenticated)?;
-    let presented = match state.idp.userinfo(&token).await {
+    let idp = state
+        .idp
+        .as_ref()
+        .ok_or_else(|| SyncError::Idp("this server has no identity provider to ask".into()))?;
+    let presented = match idp.userinfo(&token).await {
         Ok(info) => sharing::presented(info.email.as_deref(), info.email_verified),
         // Kept as a state rather than returned here, so that failing closed is
         // a decision in one readable place rather than an early return that a

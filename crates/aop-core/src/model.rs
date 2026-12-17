@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::calendar::{CalendarException, WorkCalendar};
 use crate::MINUTES_PER_DAY;
 
+pub use crate::parity::*;
+
 pub type TaskId = u32;
 pub type ResourceId = u32;
 
@@ -176,7 +178,21 @@ pub struct Link {
     pub predecessor: TaskId,
     pub successor: TaskId,
     pub kind: LinkType,
+    /// The lag's value. Working minutes unless `lag_format` says otherwise.
     pub lag_minutes: i64,
+    /// What `lag_minutes` is measured in. Working minutes is what every lag
+    /// was before this existed, so an older plan's lags mean what they meant.
+    #[serde(default)]
+    pub lag_format: LagFormat,
+}
+
+impl Default for Link {
+    /// A plain finish-to-start link with no lag between two placeholder ids.
+    /// Exists so a literal can name the fields it cares about and take the
+    /// rest from here as the model grows.
+    fn default() -> Self {
+        Self::finish_to_start(0, 0)
+    }
 }
 
 impl Link {
@@ -186,6 +202,7 @@ impl Link {
             successor,
             kind: LinkType::FS,
             lag_minutes: 0,
+            lag_format: LagFormat::Working,
         }
     }
 }
@@ -242,9 +259,73 @@ pub struct Resource {
     /// The organisation's own identifier: a payroll number, a cost centre.
     #[serde(default)]
     pub code: String,
+    /// Project's rate tables A to E, each a list of rates by the date they
+    /// take effect. An empty table means the flat `standard_rate`,
+    /// `overtime_rate` and `cost_per_use` above, which is how every resource
+    /// was costed before tables existed, so a plan that never fills one in
+    /// costs exactly as it did.
+    #[serde(default)]
+    pub rate_tables: [Vec<RateEntry>; RATE_TABLE_COUNT],
+    /// When this resource's cost counts as spent. Prorated is Project's
+    /// default and what cost over time has always assumed.
+    #[serde(default)]
+    pub accrue_at: AccrueAt,
+    /// A budget resource carries budget figures on the project summary rather
+    /// than doing work. False for every ordinary resource.
+    #[serde(default)]
+    pub budget: bool,
+    /// Periods with a different maximum. Empty means `max_units` all the way
+    /// through, which is what every plan written before this existed says.
+    #[serde(default)]
+    pub availability: Vec<AvailabilityPeriod>,
+    /// This person's value for each outline code the plan defines, keyed by
+    /// the code's number. Empty for most people, so it costs nothing in a
+    /// saved plan. Written through `outline_code::set_resource_code`, which
+    /// holds it to the code's mask and lookup table.
+    #[serde(default)]
+    pub outline_codes: std::collections::BTreeMap<u8, String>,
+    /// What a material resource is counted in: tonnes, sheets, litres. Empty
+    /// for a work or cost resource and for a material nobody has labelled.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub material_label: String,
+    /// A generic resource stands for a skill (an electrician) rather than a
+    /// person, and is there to be replaced by one.
+    #[serde(default, skip_serializing_if = "crate::parity::is_false")]
+    pub generic: bool,
+    /// Whether this resource is really held for the plan or only pencilled
+    /// in. Committed, as every resource has been until now.
+    #[serde(default)]
+    pub booking: crate::parity::BookingType,
+    /// An inactive resource stays in the plan, with its history, but is no
+    /// longer offered for new work. Every resource is active until told.
+    #[serde(default = "crate::parity::default_true", skip_serializing_if = "crate::parity::is_true")]
+    pub active: bool,
+    /// This person's own working week, seven entries from Monday, when it is
+    /// not their base calendar's. `None` means the base's week, which is what
+    /// every resource has had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub week: Option<Vec<crate::calendar::DayShifts>>,
+    /// What this resource holds in the plan's spare resource fields. Empty
+    /// for most, so it costs nothing in a saved plan.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom::CustomValues,
+    /// Project's Hyperlink fields on a resource. `None` without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hyperlink: Option<crate::parity::Hyperlink>,
 }
 
 impl Resource {
+    /// The standard rate as every list shows it: per hour for work, per unit
+    /// for a material, and nothing for a cost resource, whose amount is set
+    /// on each booking. Calling a material's price "per hour" misstates it.
+    pub fn rate_label(&self, currency: &str) -> String {
+        match self.kind {
+            ResourceKind::Work => format!("{currency}{:.2}/hr", self.standard_rate),
+            ResourceKind::Material => format!("{currency}{:.2}", self.standard_rate),
+            ResourceKind::Cost => String::new(),
+        }
+    }
+
     pub fn new(id: ResourceId, name: impl Into<String>) -> Self {
         let name = name.into();
         let initials = name
@@ -267,6 +348,18 @@ impl Resource {
             notes: String::new(),
             email: String::new(),
             code: String::new(),
+            rate_tables: Default::default(),
+            accrue_at: AccrueAt::default(),
+            budget: false,
+            availability: Vec::new(),
+            outline_codes: Default::default(),
+            material_label: String::new(),
+            generic: false,
+            booking: crate::parity::BookingType::default(),
+            active: true,
+            week: None,
+            custom: Default::default(),
+            hyperlink: None,
         }
     }
 
@@ -283,10 +376,88 @@ impl Resource {
 }
 
 /// A resource booked onto a task at some percentage of its capacity.
+///
+/// Everything past `units` is defaulted, so a plan saved before any of it
+/// existed opens unchanged, and an assignment nobody has refined carries none
+/// of it in a meaningful way.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Assignment {
     pub resource: ResourceId,
     pub units: f64,
+    /// Work on this assignment, in minutes, when it has been fixed rather than
+    /// derived. `None` means duration times units, which is how every
+    /// assignment's work was worked out before this existed.
+    #[serde(default)]
+    pub work_minutes: Option<i64>,
+    /// How the work is spread over the assignment's span. Flat, an even
+    /// spread, is what every assignment has always had.
+    #[serde(default)]
+    pub contour: WorkContour,
+    /// Which of the resource's rate tables this is costed from. Table A is
+    /// the only one there used to be.
+    #[serde(default)]
+    pub rate_table: RateTable,
+    /// The part of the work done as overtime, in minutes, costed at the
+    /// overtime rate. Zero for nearly every assignment.
+    #[serde(default)]
+    pub overtime_work_minutes: i64,
+    /// Work really done on this assignment, in minutes. Zero means nobody has
+    /// said, the same reading `Task::actual_work_minutes` takes.
+    #[serde(default)]
+    pub actual_work_minutes: i64,
+    /// Money really spent on this assignment. Zero means nobody has said.
+    #[serde(default)]
+    pub actual_cost: f64,
+    /// Project's Assignment Delay: working minutes after the task starts
+    /// before this resource begins. Zero, which every assignment has had,
+    /// means it starts with the task.
+    #[serde(default)]
+    pub delay_minutes: i64,
+}
+
+impl Default for Assignment {
+    /// One full-time unit of a placeholder resource. Exists so a literal can
+    /// name the resource and units and take the rest from here.
+    fn default() -> Self {
+        Self {
+            resource: 0,
+            units: 1.0,
+            work_minutes: None,
+            contour: WorkContour::Flat,
+            rate_table: RateTable::A,
+            overtime_work_minutes: 0,
+            actual_work_minutes: 0,
+            actual_cost: 0.0,
+            delay_minutes: 0,
+        }
+    }
+}
+
+impl Assignment {
+    /// A plain assignment: `units` of `resource`, everything else as Project
+    /// would default it.
+    pub fn new(resource: ResourceId, units: f64) -> Self {
+        Self {
+            resource,
+            units,
+            ..Self::default()
+        }
+    }
+
+    /// The work this assignment carries over a task of `duration_minutes`.
+    ///
+    /// Fixed work wins. Otherwise it is Project's rule of three, duration
+    /// times units, with the units read as the contour's average rather than
+    /// its peak: a back loaded assignment at 100% only reaches 100% in its
+    /// last tenths, so it does 60% of a flat one's work over the same span.
+    /// A flat contour averages exactly its units, so every assignment that
+    /// never had a contour works out as it always has.
+    pub fn work_over(&self, duration_minutes: i64) -> i64 {
+        self.work_minutes.unwrap_or_else(|| {
+            let average = self.units * crate::assignment::contour_average(self.contour);
+            (duration_minutes as f64 * average).round() as i64
+        })
+    }
 }
 
 /// The saved snapshot a task is compared against once work is under way.
@@ -320,6 +491,9 @@ pub struct Scheduled {
     /// into a corner, so it costs nothing in a saved plan.
     #[serde(default)]
     pub no_working_time: bool,
+    /// Not critical, but within `Project::near_critical_slack_minutes` of it.
+    #[serde(default)]
+    pub near_critical: bool,
 }
 
 impl Default for Scheduled {
@@ -340,11 +514,12 @@ impl Default for Scheduled {
             work_minutes: 0,
             cost: 0.0,
             no_working_time: false,
+            near_critical: false,
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: TaskId,
     pub name: String,
@@ -403,9 +578,46 @@ pub struct Task {
     pub ignore_resource_calendars: bool,
     /// Start typed by the user; authoritative only for manually scheduled tasks.
     pub manual_start: Option<NaiveDateTime>,
-    pub baseline: Option<Baseline>,
+    /// Project's Baseline (slot 0) and Baseline 1 to 10. Slot 0 is the one
+    /// every variance column reads. A plan from an older build carries a
+    /// single `baseline` key instead, which loads into slot 0.
+    #[serde(
+        default,
+        alias = "baseline",
+        deserialize_with = "crate::parity::deserialize_baselines",
+        skip_serializing_if = "crate::parity::all_none"
+    )]
+    pub baselines: [Option<Baseline>; BASELINE_COUNT],
     #[serde(default)]
     pub scheduled: Scheduled,
+
+    // ---- how the task behaves ---------------------------------------------
+    //
+    // Defaulted to what the scheduler has always done, so none of these
+    // changes a date in a plan that never sets them.
+    /// Which of duration, work and units holds still when another is edited.
+    #[serde(default)]
+    pub task_type: TaskType,
+    /// Whether adding a resource shortens the task rather than adding work.
+    /// Off, as Project has defaulted it since 2010.
+    #[serde(default)]
+    pub effort_driven: bool,
+    /// How reluctant leveling is to move this task, 0 to 1000. 1000 means
+    /// never.
+    #[serde(default = "crate::parity::default_priority")]
+    pub priority: u16,
+    /// Start1/Finish1 to Start10/Finish10: dates saved for comparison
+    /// without the work and cost a baseline keeps.
+    #[serde(default, skip_serializing_if = "crate::parity::all_none")]
+    pub interims: [Option<InterimPlan>; INTERIM_COUNT],
+    /// The pieces of a split task, in order. Empty means unsplit: one
+    /// stretch of `duration_minutes`, which is every task there has been.
+    #[serde(default)]
+    pub segments: Vec<TaskSegment>,
+    /// The rule this task's occurrences were made from, when it is a
+    /// recurring task's summary.
+    #[serde(default)]
+    pub recurrence: Option<Recurrence>,
 
     // ---- what really happened -------------------------------------------
     //
@@ -435,6 +647,100 @@ pub struct Task {
     /// Which measure of progress earns value. Affects earned value only.
     #[serde(default)]
     pub earned_value_method: crate::earned_value::EarnedValueMethod,
+    /// Working minutes of duration really used. `None` means derive it from
+    /// percent complete. An option rather than a zero, because a task can
+    /// truly have used none of its time.
+    #[serde(default)]
+    pub actual_duration_minutes: Option<i64>,
+    /// Working minutes of duration still to go. `None` means derive it.
+    #[serde(default)]
+    pub remaining_duration_minutes: Option<i64>,
+    /// How much of the work, rather than of the time, is done. `None` means
+    /// derive it from the actual and remaining work.
+    #[serde(default)]
+    pub percent_work_complete: Option<u8>,
+    /// Where completed work ends on a task in progress. Project's Stop field.
+    #[serde(default)]
+    pub stop: Option<NaiveDateTime>,
+    /// Where the remaining work picks up again. Project's Resume field.
+    #[serde(default)]
+    pub resume: Option<NaiveDateTime>,
+    /// When `fixed_cost` counts as spent. Prorated is Project's default for
+    /// a new task and what cost over time has always assumed.
+    #[serde(default)]
+    pub fixed_cost_accrual: crate::parity::AccrueAt,
+    /// This task's value for each outline code the plan defines, keyed by
+    /// the code's number. Empty for most tasks, so it costs nothing in a
+    /// saved plan. Written through `outline_code::set_task_code`, which holds
+    /// it to the code's mask and lookup table.
+    #[serde(default)]
+    pub outline_codes: std::collections::BTreeMap<u8, String>,
+    /// A WBS code typed or renumbered into this task. Empty means generate it
+    /// from the plan's mask, which is what every task has had until now.
+    #[serde(default)]
+    pub wbs_code: String,
+    /// Whether `duration_minutes` is wall-clock time rather than working
+    /// time: Project's elapsed durations, typed as `3ed`. The concrete that
+    /// cures over the weekend runs through it.
+    #[serde(default)]
+    pub elapsed_duration: bool,
+    /// What resource levelling did to this task: Project's Leveling Delay,
+    /// and what the task looked like before, so Clear Leveling undoes exactly
+    /// that. `None` for a task levelling has not touched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leveling_delay: Option<crate::leveling::LevelingDelay>,
+
+    // ---- what Project keeps beside the schedule ---------------------------
+    //
+    // Each of these is off, empty or absent in a plan saved before it
+    // existed, and none of them is read by the scheduler, so an older plan
+    // opens and schedules exactly as it did.
+    /// Project's Hyperlink fields. `None` for a task without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hyperlink: Option<crate::parity::Hyperlink>,
+    /// Project's Hide Bar: the task keeps its row but draws no bar.
+    #[serde(default, skip_serializing_if = "crate::parity::is_false")]
+    pub hide_bar: bool,
+    /// Project's Rollup: the task's bar is also drawn on its summary's.
+    #[serde(default, skip_serializing_if = "crate::parity::is_false")]
+    pub rollup: bool,
+    /// Whether the task has been added to the timeline. Until a task has,
+    /// the timeline shows the plan as a whole, as it always has.
+    #[serde(default, skip_serializing_if = "crate::parity::is_false")]
+    pub on_timeline: bool,
+    /// Task Information's "Mark task as milestone": a task with a duration
+    /// that is still drawn and reported as a milestone. Off means a
+    /// milestone is a task without duration, which is all there has been.
+    #[serde(default, skip_serializing_if = "crate::parity::is_false")]
+    pub marked_milestone: bool,
+    /// When the task was added to the plan. `None` for every task made
+    /// before this was recorded, rather than a date nobody knows. Stamped
+    /// once, by the copy where the planner created the task; the change log
+    /// carries the value, so a replaying copy takes it rather than stamping
+    /// a time of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<NaiveDateTime>,
+    /// Project's Contact field: who to ask about this task.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub contact: String,
+    /// The notes on each of this task's assignments, by resource. Kept here
+    /// rather than on `Assignment` so an assignment stays a plain value that
+    /// can be copied, which the scheduler relies on.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub assignment_notes: std::collections::BTreeMap<ResourceId, String>,
+    /// Work typed into a usage view's timescale cells, by resource: minutes
+    /// per day, as Project keeps the timephased work of an assignment whose
+    /// contour has become Contoured. Read only while that assignment's
+    /// contour is Contoured, and then as the shape of its work, scaled to
+    /// the assignment's Work, so Work stays what the task says it is. Kept
+    /// on the task, not on `Assignment`, for the reason `assignment_notes`
+    /// gives.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub contoured_work: std::collections::BTreeMap<ResourceId, Vec<(NaiveDate, i64)>>,
+    /// Where this task's rows came from when it is an inserted project's
+    /// summary. `None` for every other task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subproject: Option<crate::subproject::SubprojectLink>,
 }
 
 impl Task {
@@ -468,8 +774,14 @@ impl Task {
             calendar: String::new(),
             ignore_resource_calendars: false,
             manual_start: None,
-            baseline: None,
+            baselines: [None; BASELINE_COUNT],
             scheduled: Scheduled::default(),
+            task_type: TaskType::default(),
+            effort_driven: false,
+            priority: DEFAULT_PRIORITY,
+            interims: [None; INTERIM_COUNT],
+            segments: Vec::new(),
+            recurrence: None,
             actual_start: None,
             actual_finish: None,
             actual_work_minutes: 0,
@@ -477,6 +789,26 @@ impl Task {
             remaining_work_minutes: 0,
             physical_percent_complete: None,
             earned_value_method: crate::earned_value::EarnedValueMethod::default(),
+            actual_duration_minutes: None,
+            remaining_duration_minutes: None,
+            percent_work_complete: None,
+            stop: None,
+            resume: None,
+            fixed_cost_accrual: crate::parity::AccrueAt::default(),
+            outline_codes: Default::default(),
+            wbs_code: String::new(),
+            elapsed_duration: false,
+            leveling_delay: None,
+            hyperlink: None,
+            hide_bar: false,
+            rollup: false,
+            on_timeline: false,
+            marked_milestone: false,
+            created: None,
+            contact: String::new(),
+            assignment_notes: Default::default(),
+            contoured_work: Default::default(),
+            subproject: None,
         }
     }
 
@@ -505,12 +837,12 @@ impl Task {
     }
 
     pub fn start_variance_minutes(&self, calendar: &WorkCalendar) -> Option<i64> {
-        self.baseline
+        self.baselines[0]
             .map(|b| calendar.work_minutes_between(b.start, self.scheduled.start))
     }
 
     pub fn finish_variance_minutes(&self, calendar: &WorkCalendar) -> Option<i64> {
-        self.baseline
+        self.baselines[0]
             .map(|b| calendar.work_minutes_between(b.finish, self.scheduled.finish))
     }
 
@@ -721,8 +1053,94 @@ pub struct Project {
     pub history: crate::history::History,
     #[serde(default)]
     pub bar_styles: BarStyles,
+    /// The outline codes this plan defines, with their masks and lookup
+    /// tables. Empty in a plan that has none, which is most of them.
+    #[serde(default)]
+    pub outline_codes: Vec<OutlineCodeDefinition>,
+    /// How WBS codes are written. The default is the dotted outline number
+    /// `wbs` has always produced.
+    #[serde(default)]
+    pub wbs_mask: WbsMask,
     next_task_id: TaskId,
     next_resource_id: ResourceId,
+    /// Assignments on the project summary task, which is where Project keeps
+    /// budget resources and the only place it lets them go. Their figures are
+    /// the plan's Budget Cost and Budget Work, never part of its cost or work.
+    /// Empty in a plan without budget resources.
+    #[serde(default)]
+    pub budget_assignments: Vec<Assignment>,
+    /// How much slack past the critical threshold still marks a task as near
+    /// critical, in working minutes. Project has no field for this; the band
+    /// is the usual way planners watch the chains one slip away from driving
+    /// the finish. Five days unless the plan says otherwise.
+    #[serde(default = "default_near_critical_slack")]
+    pub near_critical_slack_minutes: i64,
+    /// Project's "Move start of remaining parts before status date forward to
+    /// status date" calculation option. Off, as Project ships it, so the
+    /// remaining work of a task in progress follows straight on from the part
+    /// already done.
+    #[serde(default)]
+    pub move_remaining_to_status_date: bool,
+    /// Filters the planner defined under More Filters. Kept in the plan, as
+    /// Project keeps them, so they travel with it; a plan from before they
+    /// were saved has none.
+    #[serde(default)]
+    pub filters: Vec<crate::filter::FilterDef>,
+    /// Groups the planner defined under More Groups, for the same reason.
+    #[serde(default)]
+    pub groups: Vec<crate::filter::GroupDef>,
+    /// Macros recorded in this plan, each the text of its script with its
+    /// name in the header. Text rather than commands because the commands are
+    /// the interface's vocabulary, and because what is kept has to be what a
+    /// person can read.
+    #[serde(default)]
+    pub macros: Vec<String>,
+
+    // ---- properties, options and definitions ------------------------------
+    //
+    // All defaulted to what this application did before they existed, so an
+    // older plan opens and schedules exactly as it did, and all left out of a
+    // saved plan while they hold nothing.
+    /// Advanced Properties: what the plan is about, who runs it, and the
+    /// words to find it by.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub manager: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub keywords: String,
+    /// Project Information's Priority: how this plan ranks against others
+    /// sharing its resources, 0 to 1000.
+    #[serde(default = "crate::parity::default_priority", skip_serializing_if = "crate::parity::is_default_priority")]
+    pub priority: u16,
+    /// The settings Project keeps per plan under Options.
+    #[serde(default, skip_serializing_if = "crate::parity::ProjectOptions::is_default")]
+    pub options: crate::parity::ProjectOptions,
+    /// Tables and views the planner defined.
+    #[serde(default, skip_serializing_if = "crate::tables::TableLibrary::is_empty")]
+    pub tables: crate::tables::TableLibrary,
+    /// The rows of the Bar Styles dialog, when the planner has defined them.
+    #[serde(default, skip_serializing_if = "crate::barstyle::BarStyleLibrary::is_empty")]
+    pub bar_style_rows: crate::barstyle::BarStyleLibrary,
+    /// Reports the planner designed under New Report.
+    #[serde(default, skip_serializing_if = "crate::reports::ReportLibrary::is_empty")]
+    pub report_designs: crate::reports::ReportLibrary,
+    /// The shared resource pool this plan draws its resources from, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<crate::pool::PoolLink>,
+    /// How each view was last set out (the Details pane, the options of the
+    /// Network Diagram, Calendar and Team Planner, the Resource Sheet's
+    /// table, Page Setup per view), saved with the plan as Project saves a
+    /// view's settings in the file. Keyed by setting, each value the
+    /// interface's own JSON for it, so the engine neither reads nor depends
+    /// on what a view keeps. Empty, and absent from the file, until a view
+    /// is changed from its defaults.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub view_settings: std::collections::BTreeMap<String, String>,
+}
+
+fn default_near_critical_slack() -> i64 {
+    crate::MINUTES_PER_WEEK
 }
 
 impl Default for Project {
@@ -760,8 +1178,26 @@ impl Project {
             critical_slack_minutes: 0,
             history: crate::history::History::new(),
             bar_styles: BarStyles::default(),
+            outline_codes: Vec::new(),
+            wbs_mask: WbsMask::default(),
             next_task_id: 1,
             next_resource_id: 1,
+            budget_assignments: Vec::new(),
+            near_critical_slack_minutes: default_near_critical_slack(),
+            move_remaining_to_status_date: false,
+            filters: Vec::new(),
+            groups: Vec::new(),
+            macros: Vec::new(),
+            subject: String::new(),
+            manager: String::new(),
+            keywords: String::new(),
+            priority: DEFAULT_PRIORITY,
+            options: crate::parity::ProjectOptions::default(),
+            tables: Default::default(),
+            bar_style_rows: Default::default(),
+            report_designs: Default::default(),
+            pool: None,
+            view_settings: Default::default(),
         }
     }
 
@@ -1250,26 +1686,31 @@ impl Project {
         self.links.iter().copied().filter(|l| l.predecessor == id).collect()
     }
 
-    /// The Predecessors cell text, for example `3FS+2 days,7SS`.
+    /// The Predecessors cell text, for example `3FS+2 days,7SS,9FS+50%`.
     pub fn predecessor_text(&self, id: TaskId) -> String {
-        let mut parts = Vec::new();
-        for link in self.predecessors_of(id) {
-            let Some(index) = self.index_of(link.predecessor) else {
-                continue;
-            };
-            let row = index + 1;
-            let mut text = row.to_string();
-            if link.kind != LinkType::FS || link.lag_minutes != 0 {
-                text.push_str(link.kind.code());
-            }
-            if link.lag_minutes != 0 {
-                let sign = if link.lag_minutes > 0 { "+" } else { "-" };
-                text.push_str(sign);
-                text.push_str(&crate::duration::format_duration(link.lag_minutes.abs()));
-            }
-            parts.push(text);
+        self.predecessors_of(id)
+            .iter()
+            .filter_map(|link| self.link_cell_part(link, link.predecessor))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// One link as a dependency cell lists it: the row of the task at the far
+    /// end, then the type and the lag when either says more than a plain
+    /// finish-to-start does. The lag is written in its own format, so a lag of
+    /// half the predecessor reads `+50%` rather than as 50 working minutes.
+    fn link_cell_part(&self, link: &Link, other: TaskId) -> Option<String> {
+        let mut text = (self.index_of(other)? + 1).to_string();
+        if link.kind != LinkType::FS || link.lag_minutes != 0 {
+            text.push_str(link.kind.code());
         }
-        parts.join(",")
+        if link.lag_minutes != 0 {
+            if link.lag_minutes > 0 {
+                text.push('+');
+            }
+            text.push_str(&crate::duration::format_lag_with(link.lag_minutes, link.lag_format, self.duration_units()));
+        }
+        Some(text)
     }
 
     /// Read a dependency cell into the task it names and the terms of the link.
@@ -1278,7 +1719,7 @@ impl Project {
     /// text is the same language at both ends: a row number, an optional type
     /// and an optional lag. Only which end of the `Link` the named task lands
     /// on differs, and that is the caller's business.
-    fn parse_link_tokens(&self, text: &str) -> Vec<(TaskId, LinkType, i64)> {
+    fn parse_link_tokens(&self, text: &str) -> Vec<(TaskId, LinkType, i64, LagFormat)> {
         let mut parsed = Vec::new();
         for token in text.split(&[',', ';'][..]) {
             let token = token.trim();
@@ -1299,21 +1740,12 @@ impl Project {
                 None => (rest, ""),
             };
             let kind = LinkType::parse(kind_part).unwrap_or(LinkType::FS);
-            let lag_minutes = if lag_part.is_empty() {
-                0
-            } else {
-                let negative = lag_part.starts_with('-');
-                let magnitude = crate::duration::parse_duration(&lag_part[1..])
-                    .map(|(m, _)| m)
-                    .unwrap_or(0);
-                if negative {
-                    -magnitude
-                } else {
-                    magnitude
-                }
-            };
+            // `+50%` is half the predecessor and `+2ed` two days of the
+            // clock, as Project reads them; anything unreadable is no lag.
+            let (lag_minutes, lag_format) =
+                crate::duration::parse_lag_with(lag_part, self.duration_units()).unwrap_or((0, LagFormat::Working));
 
-            parsed.push((named, kind, lag_minutes));
+            parsed.push((named, kind, lag_minutes, lag_format));
         }
         parsed
     }
@@ -1323,12 +1755,13 @@ impl Project {
     pub fn parse_predecessor_text(&self, id: TaskId, text: &str) -> Vec<Link> {
         self.parse_link_tokens(text)
             .into_iter()
-            .filter(|(named, _, _)| *named != id)
-            .map(|(predecessor, kind, lag_minutes)| Link {
+            .filter(|(named, _, _, _)| *named != id)
+            .map(|(predecessor, kind, lag_minutes, lag_format)| Link {
                 predecessor,
                 successor: id,
                 kind,
                 lag_minutes,
+                lag_format,
             })
             .collect()
     }
@@ -1351,24 +1784,11 @@ impl Project {
     /// far side, and the type and lag belong to the link, so they read
     /// identically whichever end the planner is looking from.
     pub fn successor_text(&self, id: TaskId) -> String {
-        let mut parts = Vec::new();
-        for link in self.successors_of(id) {
-            let Some(index) = self.index_of(link.successor) else {
-                continue;
-            };
-            let row = index + 1;
-            let mut text = row.to_string();
-            if link.kind != LinkType::FS || link.lag_minutes != 0 {
-                text.push_str(link.kind.code());
-            }
-            if link.lag_minutes != 0 {
-                let sign = if link.lag_minutes > 0 { "+" } else { "-" };
-                text.push_str(sign);
-                text.push_str(&crate::duration::format_duration(link.lag_minutes.abs()));
-            }
-            parts.push(text);
-        }
-        parts.join(",")
+        self.successors_of(id)
+            .iter()
+            .filter_map(|link| self.link_cell_part(link, link.successor))
+            .collect::<Vec<_>>()
+            .join(",")
     }
 
     /// Parse a Successors cell back into links, the mirror of
@@ -1377,12 +1797,13 @@ impl Project {
     pub fn parse_successor_text(&self, id: TaskId, text: &str) -> Vec<Link> {
         self.parse_link_tokens(text)
             .into_iter()
-            .filter(|(named, _, _)| *named != id)
-            .map(|(successor, kind, lag_minutes)| Link {
+            .filter(|(named, _, _, _)| *named != id)
+            .map(|(successor, kind, lag_minutes, lag_format)| Link {
                 predecessor: id,
                 successor,
                 kind,
                 lag_minutes,
+                lag_format,
             })
             .collect()
     }
@@ -1457,7 +1878,7 @@ impl Project {
                 Some(existing) => existing.id,
                 None => self.add_resource(name),
             };
-            assignments.push(Assignment { resource: id, units });
+            assignments.push(Assignment { resource: id, units, ..Default::default() });
         }
         if let Some(task) = self.tasks.get_mut(task_index) {
             task.assignments = assignments;
@@ -1468,7 +1889,7 @@ impl Project {
 
     pub fn set_baseline(&mut self) {
         for task in &mut self.tasks {
-            task.baseline = Some(Baseline {
+            task.baselines[0] = Some(Baseline {
                 start: task.scheduled.start,
                 finish: task.scheduled.finish,
                 duration_minutes: task.scheduled.duration_minutes,
@@ -1480,12 +1901,12 @@ impl Project {
 
     pub fn clear_baseline(&mut self) {
         for task in &mut self.tasks {
-            task.baseline = None;
+            task.baselines[0] = None;
         }
     }
 
     pub fn has_baseline(&self) -> bool {
-        self.tasks.iter().any(|t| t.baseline.is_some())
+        self.tasks.iter().any(|t| t.baselines[0].is_some())
     }
 
     // ---- rolled-up totals ----------------------------------------------
@@ -1536,6 +1957,7 @@ mod tests {
             from: date,
             to: date,
             shifts: crate::calendar::DayShifts::nonworking(),
+            recurrence: None,
         }
     }
 
@@ -1566,6 +1988,17 @@ mod tests {
             project.exceptions_for(&CalendarTarget::Project).is_empty(),
             "her leave is hers, not everybody's"
         );
+    }
+
+    #[test]
+    fn only_a_work_resource_is_priced_per_hour() {
+        let mut resource = Resource::new(1, "Price");
+        resource.standard_rate = 5000.0;
+        assert_eq!(resource.rate_label("$"), "$5000.00/hr");
+        resource.kind = ResourceKind::Material;
+        assert_eq!(resource.rate_label("$"), "$5000.00");
+        resource.kind = ResourceKind::Cost;
+        assert_eq!(resource.rate_label("$"), "");
     }
 
     #[test]
@@ -1966,6 +2399,45 @@ mod link_tests {
 #[cfg(test)]
 mod wbs_tests {
     use super::*;
+
+    #[test]
+    fn a_lag_reads_back_in_the_format_it_was_typed() {
+        let mut project = Project::blank(NaiveDate::from_ymd_opt(2026, 1, 5).unwrap().and_hms_opt(8, 0, 0).unwrap());
+        let a = project.push_task("A", 2 * MINUTES_PER_DAY);
+        let b = project.push_task("B", 2 * MINUTES_PER_DAY);
+        let c = project.push_task("C", 2 * MINUTES_PER_DAY);
+        project.set_predecessor_text(c, "1FS+50%,2SS-2ed");
+        let links = project.predecessors_of(c);
+        assert!(links
+            .iter()
+            .any(|l| l.predecessor == a && l.lag_format == LagFormat::PercentOfPredecessor && l.lag_minutes == 50));
+        assert!(links
+            .iter()
+            .any(|l| l.predecessor == b && l.lag_format == LagFormat::Elapsed && l.lag_minutes == -2 * 24 * 60));
+        assert_eq!(project.predecessor_text(c), "1FS+50%,2SS-2 edays");
+        assert_eq!(project.successor_text(a), "3FS+50%");
+        // Whatever the cell shows, typed back in, is the same links.
+        let shown = project.predecessor_text(c);
+        project.set_predecessor_text(c, &shown);
+        assert_eq!(project.predecessors_of(c), links);
+    }
+
+    #[test]
+    fn a_lag_is_written_the_way_it_is_read() {
+        use crate::duration::{format_lag, parse_lag};
+        assert_eq!(parse_lag("50%"), Some((50, LagFormat::PercentOfPredecessor)));
+        assert_eq!(parse_lag("-25%"), Some((-25, LagFormat::PercentOfPredecessor)));
+        assert_eq!(parse_lag("2ed"), Some((2 * 24 * 60, LagFormat::Elapsed)));
+        assert_eq!(parse_lag("2d"), Some((2 * MINUTES_PER_DAY, LagFormat::Working)));
+        assert_eq!(parse_lag("-"), Some((0, LagFormat::Working)));
+        for (minutes, format) in [
+            (50, LagFormat::PercentOfPredecessor),
+            (2 * 24 * 60, LagFormat::Elapsed),
+            (-MINUTES_PER_DAY, LagFormat::Working),
+        ] {
+            assert_eq!(parse_lag(&format_lag(minutes, format)), Some((minutes, format)));
+        }
+    }
 
     #[test]
     fn a_top_level_code_is_a_number_and_a_stop() {

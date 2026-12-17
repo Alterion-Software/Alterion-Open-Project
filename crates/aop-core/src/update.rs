@@ -23,16 +23,13 @@
 //! no per-task or per-resource calendars in the model yet, so a task booked to
 //! a night-shift resource is still measured against the plan's calendar.
 //!
-//! ## Where a single span cannot match Microsoft Project
+//! ## Splitting work under way
 //!
-//! Rescheduling a part-finished task should leave the finished part where it
-//! happened and move only the remainder, drawing the task as two bars with a
-//! gap between them. A [`crate::model::Task`] here is one span with nowhere to
-//! store split parts, so the whole bar moves and lands with its finished part
-//! butted up against the status date. That puts the remaining work in exactly
-//! the right place and the finished work in the wrong one. [`Rescheduled`]
-//! records the start the task actually had before the move, so a caller can
-//! report the difference rather than quietly lose it.
+//! Rescheduling a part-finished task leaves the finished part where it
+//! happened and moves only the remainder, drawing the task as two bars with a
+//! gap between them, as Microsoft Project does. The task keeps its actual
+//! start and gains a Resume date, and the scheduler lays the two pieces out
+//! from those. [`Rescheduled`] reports where the remainder picked up.
 
 use chrono::NaiveDateTime;
 
@@ -189,12 +186,14 @@ pub struct Rescheduled {
     pub was_start: NaiveDateTime,
     /// Where it begins now, read back after the scheduler settled the plan, so
     /// this is the date the task actually got rather than the one asked for.
+    /// A task already under way keeps its actual start, so this is unchanged
+    /// for it.
     pub new_start: NaiveDateTime,
-    /// When the unfinished part picks up. Equal to `new_start` for a task that
-    /// had not begun.
+    /// When the unfinished part picks up: the start of the second piece of the
+    /// split. Equal to `new_start` for a task that had not begun.
     pub resumes: NaiveDateTime,
-    /// Working minutes already reported done, which is the part that would be
-    /// left behind if a task could be split.
+    /// Working minutes already reported done, which is the part left behind
+    /// before the split.
     pub completed_minutes: i64,
 }
 
@@ -366,7 +365,20 @@ pub fn update_project(
                         reason: SkipReason::NoChange,
                     }),
                     Ok(percent) => {
-                        project.tasks[index].percent_complete = percent;
+                        // Project records the dates as it records the
+                        // progress: work reported means it began when it was
+                        // scheduled to, and finished work ended when it was
+                        // scheduled to. The scheduler then holds the task to
+                        // them rather than letting a later change upstream
+                        // drag finished work into the future.
+                        let task = &mut project.tasks[index];
+                        task.percent_complete = percent;
+                        if percent > 0 && task.actual_start.is_none() {
+                            task.actual_start = Some(task.scheduled.start);
+                        }
+                        if percent >= 100 && task.actual_finish.is_none() {
+                            task.actual_finish = Some(task.scheduled.finish);
+                        }
                         completed.push(Completed {
                             index,
                             id,
@@ -403,28 +415,28 @@ pub fn update_project(
                 let span = calendar.work_minutes_between(was_start, task.scheduled.finish);
                 let done = span * task.percent_complete.min(100) as i64 / 100;
 
-                // With nowhere to store a split, placing the bar so its
-                // finished part ends exactly at the status date is the closest
-                // a single span gets: the remaining work then starts where it
-                // should, which is what the command was asked for.
-                let new_start = if done > 0 {
-                    calendar.sub_minutes(resume, done)
-                } else {
-                    resume
-                };
-
                 let mode = task.mode;
                 let task = &mut project.tasks[index];
-                if mode == TaskMode::Manual {
-                    // A manual task takes its dates from what was typed, so
-                    // that is what has to change for it to move at all.
-                    task.manual_start = Some(new_start);
+                if done > 0 {
+                    // Project splits a task under way: the part done stays
+                    // where it happened, pinned by its actual start, and the
+                    // rest resumes after the date. The scheduler draws the
+                    // two pieces from the actual start and the Resume field.
+                    task.actual_start.get_or_insert(was_start);
+                    task.resume = Some(resume);
+                } else {
+                    if mode == TaskMode::Manual {
+                        // A manual task takes its dates from what was typed,
+                        // so that is what has to change for it to move at all.
+                        task.manual_start = Some(resume);
+                    }
+                    // Any date constraint already on the task is replaced. The
+                    // planner has just said this work did not happen, and a
+                    // constraint asserting that it did cannot both be honoured.
+                    task.constraint = ConstraintType::StartNoEarlierThan;
+                    task.constraint_date = Some(resume);
                 }
-                // Any date constraint already on the task is replaced. The
-                // planner has just said this work did not happen, and a
-                // constraint asserting that it did cannot both be honoured.
-                task.constraint = ConstraintType::StartNoEarlierThan;
-                task.constraint_date = Some(new_start);
+                let new_start = if done > 0 { was_start } else { resume };
 
                 rescheduled.push(Rescheduled {
                     index,
@@ -444,20 +456,12 @@ pub fn update_project(
     // A constraint is a floor, not an instruction: a predecessor can push a
     // task later still. Reporting the date asked for rather than the date given
     // would have the dialog claim something the plan does not say.
-    // Recomposed after the reschedule rather than reused, because the borrow
-    // above ended when the scheduler took the plan mutably. Nothing the
-    // scheduler does changes what a task is worked to, so this is the same
-    // answer, only fetched again.
-    let calendars = crate::effective::EffectiveCalendars::build(project);
+    // The remaining part of a split task picks up where its second piece
+    // begins, which a predecessor may have pushed past the date asked for.
     for moved in &mut rescheduled {
+        let pieces = crate::schedule::task_pieces(project, moved.index);
         moved.new_start = project.tasks[moved.index].scheduled.start;
-        moved.resumes = if moved.completed_minutes > 0 {
-            calendars
-                .for_row(moved.index)
-                .add_minutes(moved.new_start, moved.completed_minutes)
-        } else {
-            moved.new_start
-        };
+        moved.resumes = pieces.get(1).map_or(moved.new_start, |piece| piece.0);
     }
 
     Ok(UpdateSummary {
@@ -466,6 +470,374 @@ pub fn update_project(
         skipped,
         schedule: report,
     })
+}
+
+// ------------------------------------------------------------ Update Tasks
+//
+// Project's Update Tasks dialog edits one task's progress through five boxes
+// that are views of the same two numbers, the duration used and the duration
+// left. Whatever is typed into one box, the others are worked out from it the
+// way Project works them out, so the dialog can never leave a task saying
+// two different things about how far along it is.
+
+/// One task's progress, as the Update Tasks dialog shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskProgress {
+    pub percent_complete: u8,
+    pub duration_minutes: i64,
+    pub actual_duration_minutes: i64,
+    pub remaining_duration_minutes: i64,
+    pub actual_start: Option<NaiveDateTime>,
+    pub actual_finish: Option<NaiveDateTime>,
+}
+
+/// What was typed into the Update Tasks dialog. `None` is a box left as the
+/// dialog showed it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProgressEdit {
+    pub percent_complete: Option<u8>,
+    pub actual_duration_minutes: Option<i64>,
+    pub remaining_duration_minutes: Option<i64>,
+    pub actual_start: Option<NaiveDateTime>,
+    pub actual_finish: Option<NaiveDateTime>,
+}
+
+/// Why an Update Tasks edit was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressError {
+    NoSuchTask,
+    /// A summary's progress is its children's, so it has none of its own to
+    /// set; Project greys the boxes out for one.
+    Summary,
+    /// The actual finish was before the actual start.
+    FinishBeforeStart,
+    /// A duration typed below zero.
+    Negative,
+}
+
+impl ProgressError {
+    pub fn label(self) -> &'static str {
+        match self {
+            ProgressError::NoSuchTask => "That task no longer exists",
+            ProgressError::Summary => "A summary task's progress comes from its subtasks",
+            ProgressError::FinishBeforeStart => "The actual finish is before the actual start",
+            ProgressError::Negative => "A duration cannot be less than zero",
+        }
+    }
+}
+
+/// The share `actual` is of `duration`, as Project shows it: to the nearest
+/// percent, except that work still to do never reads as 100 and work begun
+/// never reads as 0.
+fn percent_of(actual: i64, duration: i64) -> u8 {
+    if duration <= 0 || actual >= duration {
+        return 100;
+    }
+    if actual <= 0 {
+        return 0;
+    }
+    ((actual * 100 + duration / 2) / duration).clamp(1, 99) as u8
+}
+
+/// The progress a task holds now, derived the way the scheduler derives it.
+pub fn task_progress(project: &Project, index: usize) -> Option<TaskProgress> {
+    let task = project.tasks.get(index)?;
+    let duration = task.duration_minutes.max(0);
+    let actual = task
+        .actual_duration_minutes
+        .unwrap_or(duration * i64::from(task.percent_complete.min(100)) / 100)
+        .max(0);
+    let remaining = task.remaining_duration_minutes.unwrap_or(duration - actual).max(0);
+    Some(TaskProgress {
+        percent_complete: task.percent_complete.min(100),
+        duration_minutes: actual + remaining,
+        actual_duration_minutes: actual,
+        remaining_duration_minutes: remaining,
+        actual_start: task.actual_start,
+        actual_finish: task.actual_finish,
+    })
+}
+
+/// Apply an Update Tasks edit to one task. The caller reschedules.
+///
+/// Project's rules, in the order it applies them:
+///
+/// * an actual start is taken as typed;
+/// * an actual duration sets percent complete to its share of the duration,
+///   and one at or past the duration finishes the task and becomes its
+///   duration;
+/// * a remaining duration keeps the actual duration and makes the duration
+///   actual plus remaining, which moves percent complete;
+/// * a percent complete on its own sets the actual and remaining durations
+///   from the duration;
+/// * an actual finish completes the task and makes its duration the working
+///   time between its actual start and finish.
+///
+/// Any progress gives a task an actual start (its scheduled start when none
+/// was typed); 100% gives it an actual finish (its scheduled finish); and
+/// taking a task back to 0% clears both, as Project resets them to NA.
+pub fn update_task(project: &mut Project, index: usize, edit: &ProgressEdit) -> Result<(), ProgressError> {
+    let Some(was) = task_progress(project, index) else {
+        return Err(ProgressError::NoSuchTask);
+    };
+    if project.is_summary(index) {
+        return Err(ProgressError::Summary);
+    }
+    if edit.actual_duration_minutes.is_some_and(|m| m < 0) || edit.remaining_duration_minutes.is_some_and(|m| m < 0) {
+        return Err(ProgressError::Negative);
+    }
+    let calendars = crate::effective::EffectiveCalendars::build(project);
+    let calendar = calendars.for_row(index).clone();
+    let task = &mut project.tasks[index];
+    let scheduled = task.scheduled;
+
+    let start = edit.actual_start.or(task.actual_start);
+    if let (Some(start), Some(finish)) = (start, edit.actual_finish)
+        && finish < start
+    {
+        return Err(ProgressError::FinishBeforeStart);
+    }
+    if edit.actual_start.is_some() {
+        task.actual_start = edit.actual_start;
+    }
+
+    // Work out the new durations and percentage from whichever box was typed.
+    let (percent, actual, duration) = match (edit.actual_duration_minutes, edit.remaining_duration_minutes) {
+        (Some(actual), Some(remaining)) => (percent_of(actual, actual + remaining), Some(actual), actual + remaining),
+        (Some(actual), None) => {
+            let duration = was.duration_minutes.max(actual);
+            (percent_of(actual, duration), Some(actual), duration)
+        }
+        (None, Some(remaining)) => {
+            let actual = was.actual_duration_minutes;
+            (percent_of(actual, actual + remaining), Some(actual), actual + remaining)
+        }
+        (None, None) => match edit.percent_complete {
+            Some(percent) => (percent.min(100), None, was.duration_minutes),
+            None => (was.percent_complete, None, was.duration_minutes),
+        },
+    };
+    let durations_typed = edit.actual_duration_minutes.is_some() || edit.remaining_duration_minutes.is_some();
+    if durations_typed || edit.percent_complete.is_some() {
+        task.duration_minutes = duration;
+        task.percent_complete = percent;
+        // The actual duration is kept exactly when it was typed or held, so a
+        // percentage rounded for display does not drift it; the remaining
+        // duration is always duration less actual and so is never stored.
+        task.actual_duration_minutes = actual.filter(|minutes| *minutes > 0 && *minutes < duration);
+        task.remaining_duration_minutes = None;
+    }
+
+    if let Some(finish) = edit.actual_finish {
+        let begun = task.actual_start.unwrap_or(scheduled.start).min(finish);
+        task.actual_start = Some(begun);
+        task.actual_finish = Some(finish);
+        task.percent_complete = 100;
+        task.duration_minutes = calendar.work_minutes_between(begun, finish).max(0);
+        task.actual_duration_minutes = None;
+        task.remaining_duration_minutes = None;
+        return Ok(());
+    }
+
+    match task.percent_complete {
+        0 if edit.actual_start.is_none() => {
+            task.actual_start = None;
+            task.actual_finish = None;
+        }
+        100 => {
+            task.actual_start.get_or_insert(scheduled.start);
+            if task.actual_finish.is_none() {
+                let begun = task.actual_start.unwrap_or(scheduled.start);
+                task.actual_finish = Some(if begun == scheduled.start {
+                    scheduled.finish
+                } else {
+                    calendar.add_minutes(begun, task.duration_minutes)
+                });
+            }
+        }
+        _ => {
+            task.actual_start.get_or_insert(scheduled.start);
+            task.actual_finish = None;
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------ Move Task
+//
+// The Task tab's Move menu. Project moves a task that has not started by
+// giving it a Start No Earlier Than constraint at the new date (a manually
+// scheduled task simply takes the new start), so links still hold: a task
+// moved back past its predecessor's finish stays where the link puts it. A
+// task under way keeps the part already done where it happened and moves
+// only the rest, which splits it. A finished task does not move.
+
+/// One task moved by the Move menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moved {
+    pub index: usize,
+    pub id: TaskId,
+    pub was_start: NaiveDateTime,
+    /// Where the moved part begins once the scheduler has settled the plan:
+    /// the task's start, or for a task under way where its remainder resumes.
+    pub now: NaiveDateTime,
+}
+
+/// What a Move Task run did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoveSummary {
+    pub moved: Vec<Moved>,
+    pub skipped: Vec<Skipped>,
+    pub schedule: ScheduleReport,
+}
+
+impl MoveSummary {
+    pub fn describe(&self) -> String {
+        match (self.moved.len(), self.skipped.len()) {
+            (0, 0) => "Nothing to move".into(),
+            (moved, 0) => format!("{moved} tasks moved"),
+            (moved, skipped) => format!("{moved} tasks moved, {skipped} left alone"),
+        }
+    }
+}
+
+/// Where the unfinished part of a task under way picks up now.
+fn remainder_start(project: &Project, index: usize) -> NaiveDateTime {
+    let pieces = crate::schedule::task_pieces(project, index);
+    match pieces.as_slice() {
+        [.., last] if pieces.len() > 1 => last.0,
+        _ => {
+            let task = &project.tasks[index];
+            let done = task_progress(project, index).map_or(0, |p| p.actual_duration_minutes);
+            let calendars = crate::effective::EffectiveCalendars::build(project);
+            calendars
+                .for_row(index)
+                .add_minutes(task.actual_start.unwrap_or(task.scheduled.start), done)
+        }
+    }
+}
+
+/// Move the rows forward (`by_minutes` above zero) or back (below zero) by
+/// that much working time, each on its own calendar, and settle the plan.
+pub fn move_tasks(project: &mut Project, rows: &[usize], by_minutes: i64) -> Result<MoveSummary, ScheduleError> {
+    let calendars = crate::effective::EffectiveCalendars::build(project);
+    let shift = |calendar: &WorkCalendar, at: NaiveDateTime| {
+        let moved = if by_minutes >= 0 {
+            calendar.add_minutes(at, by_minutes)
+        } else {
+            calendar.sub_minutes(at, -by_minutes)
+        };
+        // A start belongs at the beginning of working time, not at the
+        // evening a day ended on.
+        calendar.next_working_instant(moved)
+    };
+    let mut moved = Vec::new();
+    let mut skipped = Vec::new();
+    for index in rows_in_scope(project, &UpdateScope::Rows(rows.to_vec())) {
+        let task = &project.tasks[index];
+        let id = task.id;
+        let reason = if !task.active {
+            Some(SkipReason::Inactive)
+        } else if task.is_complete() {
+            Some(SkipReason::AlreadyComplete)
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            skipped.push(Skipped { index, id, reason });
+            continue;
+        }
+        let calendar = calendars.for_row(index);
+        let was_start = task.scheduled.start;
+        if task.actual_start.is_some() {
+            // Only the part still to do moves. It cannot move back before the
+            // work already done ends.
+            let picks_up = remainder_start(project, index);
+            let done = task_progress(project, index).map_or(0, |p| p.actual_duration_minutes);
+            let floor = calendar.add_minutes(project.tasks[index].actual_start.unwrap_or(was_start), done);
+            let resume = shift(calendar, picks_up).max(floor);
+            let task = &mut project.tasks[index];
+            task.resume = (resume > floor).then_some(resume);
+            task.stop = None;
+            moved.push(Moved { index, id, was_start: picks_up, now: resume });
+            continue;
+        }
+        let new_start = shift(calendar, was_start);
+        let task = &mut project.tasks[index];
+        if task.mode == TaskMode::Manual {
+            task.manual_start = Some(new_start);
+        } else {
+            task.constraint = ConstraintType::StartNoEarlierThan;
+            task.constraint_date = Some(new_start);
+        }
+        moved.push(Moved { index, id, was_start, now: new_start });
+    }
+    let schedule = crate::schedule::schedule(project)?;
+    for row in &mut moved {
+        let pieces = crate::schedule::task_pieces(project, row.index);
+        let task = &project.tasks[row.index];
+        row.now = if task.actual_start.is_some() {
+            pieces.last().map_or(task.scheduled.start, |piece| piece.0)
+        } else {
+            task.scheduled.start
+        };
+    }
+    Ok(MoveSummary { moved, skipped, schedule })
+}
+
+// ------------------------------------------------------------ Move Project
+//
+// Project > Move Project. Every date a planner typed shifts by the same
+// stretch of time as the project start, so the plan keeps its shape: the
+// project start, constraint dates, the starts of manually scheduled tasks,
+// actual dates, stops and resumes, and the deadlines when asked. Baselines
+// and interim plans are not moved: they record what the plan said when they
+// were taken, which moving the plan does not change.
+
+/// What Move Project changed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectMoved {
+    /// How far everything moved, forward when positive.
+    pub shift: chrono::Duration,
+    pub constraints: usize,
+    pub deadlines: usize,
+    pub schedule: ScheduleReport,
+}
+
+/// Move the whole plan so it starts at `new_start`.
+pub fn move_project(
+    project: &mut Project,
+    new_start: NaiveDateTime,
+    move_deadlines: bool,
+) -> Result<ProjectMoved, ScheduleError> {
+    let shift = new_start - project.start_date;
+    let by = |at: &mut Option<NaiveDateTime>| {
+        if let Some(at) = at {
+            *at += shift;
+        }
+    };
+    project.start_date = new_start;
+    if project.schedule_from == crate::model::ScheduleFrom::ProjectFinishDate {
+        project.finish_date += shift;
+    }
+    let (mut constraints, mut deadlines) = (0, 0);
+    for task in &mut project.tasks {
+        if task.constraint_date.is_some() {
+            constraints += 1;
+        }
+        by(&mut task.constraint_date);
+        by(&mut task.manual_start);
+        by(&mut task.actual_start);
+        by(&mut task.actual_finish);
+        by(&mut task.stop);
+        by(&mut task.resume);
+        if move_deadlines && task.deadline.is_some() {
+            deadlines += 1;
+            by(&mut task.deadline);
+        }
+    }
+    let schedule = crate::schedule::schedule(project)?;
+    Ok(ProjectMoved { shift, constraints, deadlines, schedule })
 }
 
 #[cfg(test)]
@@ -497,6 +869,7 @@ mod tests {
                     successor: id,
                     kind: LinkType::FS,
                     lag_minutes: 0,
+                    ..Default::default()
                 });
             }
             previous = Some(id);
@@ -748,14 +1121,16 @@ mod tests {
         assert_eq!(moved.completed_minutes, 240);
         assert_eq!(moved.was_start, at(2026, 1, 5, 8), "where it really began");
 
-        // Exactly the half day already reported sits before the status date,
-        // and the rest of the work starts after it.
+        // MSP reference: the half day done stays on Mon 5 Jan, 08:00 to
+        // 12:00, and the other half resumes on the status date, Mon 2 Feb.
+        assert_eq!(project.tasks[0].scheduled.start, at(2026, 1, 5, 8), "the start stands");
+        assert_eq!(moved.new_start, at(2026, 1, 5, 8));
+        assert_eq!(moved.resumes, after);
         assert_eq!(
-            project
-                .calendar
-                .work_minutes_between(project.tasks[0].scheduled.start, after),
-            240
+            crate::schedule::task_pieces(&project, 0),
+            vec![(at(2026, 1, 5, 8), at(2026, 1, 5, 12)), (after, at(2026, 2, 2, 12))]
         );
+        assert_eq!(project.tasks[0].scheduled.duration_minutes, 480, "gaps are not duration");
         assert_eq!(project.tasks[0].percent_complete, 50, "progress is untouched");
         assert!(project.tasks[1].scheduled.start >= after, "and successors follow");
     }
@@ -851,6 +1226,200 @@ mod tests {
         assert_eq!(summary.changed(), 0);
         assert_eq!(summary.skipped.len(), 1);
         assert!(summary.describe().contains("left alone"));
+    }
+
+    // ---- Update Tasks -----------------------------------------------------
+
+    fn settle(project: &mut Project) {
+        crate::schedule::schedule(project).unwrap();
+    }
+
+    #[test]
+    fn a_percentage_alone_derives_both_durations_and_the_actual_start() {
+        let mut project = chain(&[960]);
+        update_task(&mut project, 0, &ProgressEdit { percent_complete: Some(50), ..Default::default() }).unwrap();
+        settle(&mut project);
+        let progress = task_progress(&project, 0).unwrap();
+        assert_eq!(progress.actual_duration_minutes, 480);
+        assert_eq!(progress.remaining_duration_minutes, 480);
+        assert_eq!(project.tasks[0].actual_start, Some(at(2026, 1, 5, 8)), "work reported means it began");
+        assert_eq!(project.tasks[0].actual_finish, None);
+    }
+
+    #[test]
+    fn an_actual_duration_sets_the_share_of_the_duration_used() {
+        let mut project = chain(&[960]);
+        update_task(&mut project, 0, &ProgressEdit { actual_duration_minutes: Some(240), ..Default::default() })
+            .unwrap();
+        assert_eq!(project.tasks[0].percent_complete, 25);
+        assert_eq!(project.tasks[0].duration_minutes, 960, "the duration stands");
+        assert_eq!(task_progress(&project, 0).unwrap().remaining_duration_minutes, 720);
+    }
+
+    #[test]
+    fn an_actual_duration_past_the_duration_finishes_the_task_and_becomes_it() {
+        // MSP reference: 2d task, Actual Duration 2.5d gives Duration 2.5d,
+        // 100% complete, and an actual finish.
+        let mut project = chain(&[960]);
+        update_task(&mut project, 0, &ProgressEdit { actual_duration_minutes: Some(1200), ..Default::default() })
+            .unwrap();
+        let task = &project.tasks[0];
+        assert_eq!(task.percent_complete, 100);
+        assert_eq!(task.duration_minutes, 1200);
+        assert!(task.actual_finish.is_some());
+    }
+
+    #[test]
+    fn a_remaining_duration_keeps_the_work_done_and_re_estimates_the_rest() {
+        // MSP reference: 2d task at 50% (1d done), Remaining Duration typed as
+        // 2d gives Duration 3d and 33% complete.
+        let mut project = chain(&[960]);
+        project.tasks[0].percent_complete = 50;
+        update_task(&mut project, 0, &ProgressEdit { remaining_duration_minutes: Some(960), ..Default::default() })
+            .unwrap();
+        let progress = task_progress(&project, 0).unwrap();
+        assert_eq!(progress.duration_minutes, 1440);
+        assert_eq!(progress.actual_duration_minutes, 480);
+        assert_eq!(progress.remaining_duration_minutes, 960);
+        assert_eq!(progress.percent_complete, 33);
+    }
+
+    #[test]
+    fn an_actual_finish_completes_the_task_and_sets_its_duration_from_the_actuals() {
+        let mut project = chain(&[960]);
+        let edit = ProgressEdit {
+            actual_start: Some(at(2026, 1, 5, 8)),
+            actual_finish: Some(at(2026, 1, 6, 12)),
+            ..Default::default()
+        };
+        update_task(&mut project, 0, &edit).unwrap();
+        settle(&mut project);
+        let task = &project.tasks[0];
+        assert_eq!(task.percent_complete, 100);
+        assert_eq!(task.duration_minutes, 720, "a day and a half of working time");
+        assert_eq!(task.scheduled.finish, at(2026, 1, 6, 12), "the bar ends where the work did");
+    }
+
+    #[test]
+    fn taking_a_task_back_to_nothing_clears_its_actual_dates() {
+        let mut project = chain(&[480]);
+        update_task(&mut project, 0, &ProgressEdit { percent_complete: Some(100), ..Default::default() }).unwrap();
+        assert!(project.tasks[0].actual_finish.is_some());
+        update_task(&mut project, 0, &ProgressEdit { percent_complete: Some(0), ..Default::default() }).unwrap();
+        assert_eq!(project.tasks[0].actual_start, None);
+        assert_eq!(project.tasks[0].actual_finish, None);
+    }
+
+    #[test]
+    fn update_tasks_refuses_a_summary_and_a_finish_before_the_start() {
+        let mut project = phase();
+        assert_eq!(
+            update_task(&mut project, 0, &ProgressEdit { percent_complete: Some(10), ..Default::default() }),
+            Err(ProgressError::Summary)
+        );
+        let edit = ProgressEdit {
+            actual_start: Some(at(2026, 1, 6, 8)),
+            actual_finish: Some(at(2026, 1, 5, 8)),
+            ..Default::default()
+        };
+        assert_eq!(update_task(&mut project, 1, &edit), Err(ProgressError::FinishBeforeStart));
+        assert_eq!(project.tasks[1].actual_start, None, "nothing was written");
+    }
+
+    // ---- Move Task --------------------------------------------------------
+
+    #[test]
+    fn moving_a_task_forward_a_day_holds_it_there_with_a_constraint() {
+        let mut project = chain(&[480]);
+        let summary = move_tasks(&mut project, &[0], 480).unwrap();
+        let task = &project.tasks[0];
+        assert_eq!(task.scheduled.start, at(2026, 1, 6, 8));
+        assert_eq!(task.constraint, ConstraintType::StartNoEarlierThan);
+        assert_eq!(task.constraint_date, Some(at(2026, 1, 6, 8)));
+        assert_eq!(summary.moved[0].now, at(2026, 1, 6, 8));
+    }
+
+    #[test]
+    fn a_day_is_a_working_day_so_friday_moves_to_monday() {
+        let mut project = Project::blank(at(2026, 1, 9, 8));
+        project.tasks.clear();
+        let id = project.allocate_task_id();
+        project.tasks.push(Task::new(id, "Friday", 480));
+        settle(&mut project);
+        move_tasks(&mut project, &[0], 480).unwrap();
+        assert_eq!(project.tasks[0].scheduled.start, at(2026, 1, 12, 8));
+    }
+
+    #[test]
+    fn moving_a_task_back_past_its_predecessor_leaves_the_link_in_charge() {
+        let mut project = chain(&[480, 480]);
+        move_tasks(&mut project, &[1], -480).unwrap();
+        assert_eq!(
+            project.tasks[1].scheduled.start,
+            at(2026, 1, 6, 8),
+            "a Start No Earlier Than date is a floor, and the link is higher"
+        );
+    }
+
+    #[test]
+    fn moving_a_task_under_way_moves_only_what_is_left_and_splits_it() {
+        let mut project = chain(&[960]);
+        update_task(&mut project, 0, &ProgressEdit { percent_complete: Some(50), ..Default::default() }).unwrap();
+        settle(&mut project);
+        let summary = move_tasks(&mut project, &[0], 480).unwrap();
+        assert_eq!(
+            crate::schedule::task_pieces(&project, 0),
+            vec![(at(2026, 1, 5, 8), at(2026, 1, 5, 17)), (at(2026, 1, 7, 8), at(2026, 1, 7, 17))]
+        );
+        assert_eq!(summary.moved[0].now, at(2026, 1, 7, 8));
+    }
+
+    #[test]
+    fn a_finished_task_and_a_manual_one_move_as_project_moves_them() {
+        let mut project = chain(&[480, 480]);
+        project.tasks[0].percent_complete = 100;
+        project.tasks[1].mode = TaskMode::Manual;
+        project.tasks[1].manual_start = Some(at(2026, 1, 6, 8));
+        settle(&mut project);
+        let summary = move_tasks(&mut project, &[0, 1], 2400).unwrap();
+        assert_eq!(reason_of(&summary.skipped, 0), Some(SkipReason::AlreadyComplete));
+        assert_eq!(project.tasks[1].manual_start, Some(at(2026, 1, 13, 8)), "a week later, start typed");
+        assert_eq!(project.tasks[1].constraint, ConstraintType::AsSoonAsPossible);
+    }
+
+    fn reason_of(skipped: &[Skipped], index: usize) -> Option<SkipReason> {
+        skipped.iter().find(|row| row.index == index).map(|row| row.reason)
+    }
+
+    // ---- Move Project -----------------------------------------------------
+
+    #[test]
+    fn move_project_shifts_typed_dates_and_deadlines_only_when_asked() {
+        let mut project = chain(&[480, 480]);
+        project.tasks[1].constraint = ConstraintType::StartNoEarlierThan;
+        project.tasks[1].constraint_date = Some(at(2026, 1, 7, 8));
+        project.tasks[1].deadline = Some(at(2026, 1, 9, 17));
+        project.tasks[0].baselines[0] = Some(crate::model::Baseline {
+            start: at(2026, 1, 5, 8),
+            finish: at(2026, 1, 5, 17),
+            duration_minutes: 480,
+            work_minutes: 0,
+            cost: 0.0,
+        });
+        settle(&mut project);
+
+        let mut kept = project.clone();
+        let moved = move_project(&mut kept, at(2026, 1, 12, 8), false).unwrap();
+        assert_eq!(moved.shift, chrono::Duration::days(7));
+        assert_eq!(kept.tasks[0].scheduled.start, at(2026, 1, 12, 8));
+        assert_eq!(kept.tasks[1].constraint_date, Some(at(2026, 1, 14, 8)));
+        assert_eq!(kept.tasks[1].scheduled.start, at(2026, 1, 14, 8));
+        assert_eq!(kept.tasks[1].deadline, Some(at(2026, 1, 9, 17)), "not asked to move");
+        assert_eq!(kept.tasks[0].baselines[0].unwrap().start, at(2026, 1, 5, 8), "a baseline is history");
+
+        let moved = move_project(&mut project, at(2026, 1, 12, 8), true).unwrap();
+        assert_eq!(moved.deadlines, 1);
+        assert_eq!(project.tasks[1].deadline, Some(at(2026, 1, 16, 17)));
     }
 
     #[test]

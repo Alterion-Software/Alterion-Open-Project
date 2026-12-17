@@ -15,6 +15,14 @@ set -euo pipefail
 repo="Alterion-Software/Alterion-Open-Project"
 version="v1.0.8-beta"
 name="alterion-open-project"
+# The splash that checks for an update, starts the editor and fades once its
+# window is ready. The menu entry starts this rather than the editor, and it
+# looks for the editor beside itself first, so the two are installed together.
+launcher="alterion-launcher"
+# The bridge an AI assistant such as Claude Code starts to reach the open plan.
+# It finds the running editor through a file in the config folder, and starts
+# it through the launcher when it is not running, so it goes beside both.
+bridge="alterion-mcp"
 pretty="Alterion Open Project"
 
 mode=user
@@ -73,9 +81,13 @@ sharedir="$prefix/share"
 
 if [ "$action" = uninstall ]; then
   step "Removing $pretty"
-  as_root rm -fv "$bindir/$name" \
+  # The document icon is named after the MIME type rather than after the
+  # application, so it is listed by that name. Leaving it out meant folders full
+  # of plans kept an icon belonging to something no longer installed.
+  as_root rm -fv "$bindir/$name" "$bindir/$launcher" "$bindir/$bridge" \
          "$sharedir/applications/$name.desktop" \
          "$sharedir/icons/hicolor/scalable/apps/$name.svg" \
+         "$sharedir/icons/hicolor/scalable/mimetypes/application-x-alterion-project.svg" \
          "$sharedir/mime/packages/$name.xml" 2>/dev/null || true
   command -v update-desktop-database >/dev/null && as_root update-desktop-database "$sharedir/applications" 2>/dev/null || true
   command -v update-mime-database    >/dev/null && as_root update-mime-database "$sharedir/mime" 2>/dev/null || true
@@ -104,9 +116,10 @@ fi
 
 step "Checking what the application needs"
 missing=()
-# The window is a WebKitGTK view, so those libraries have to be present. They
-# are checked by asking the loader, which is the same question the binary will
-# ask when it starts.
+# The window is drawn by gpui, which talks to the display through xcb and
+# xkbcommon and finds its fonts through fontconfig, so those libraries have to
+# be present. They are checked by asking the loader, which is the same question
+# the binary will ask when it starts. No webview is needed any more.
 #
 # The cache is read once into a variable rather than piped per library. Piping
 # it into `grep -q` looks tidier but is wrong here: grep exits at the first
@@ -114,7 +127,7 @@ missing=()
 # whole pipeline then reports failure, so a library that is present reads as
 # missing. A substring match on the text avoids the pipe and the regex both.
 cache="$(ldconfig -p 2>/dev/null || true)"
-for lib in libgtk-3.so.0 libwebkit2gtk-4.1.so.0 libxdo.so.4; do
+for lib in libxcb.so.1 libxkbcommon.so.0 libxkbcommon-x11.so.0 libfontconfig.so.1; do
   case "$cache" in
     *"$lib"*) ;;
     *) missing+=("$lib") ;;
@@ -123,9 +136,9 @@ done
 
 if [ ${#missing[@]} -gt 0 ]; then
   warn "these shared libraries are not installed: ${missing[*]}"
-  echo "  Arch      sudo pacman -S gtk3 webkit2gtk-4.1 xdotool"
-  echo "  Debian    sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0 libxdo3"
-  echo "  Fedora    sudo dnf install gtk3 webkit2gtk4.1 xdotool-libs"
+  echo "  Arch      sudo pacman -S libxcb libxkbcommon libxkbcommon-x11 fontconfig"
+  echo "  Debian    sudo apt install libxcb1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1"
+  echo "  Fedora    sudo dnf install libxcb libxkbcommon libxkbcommon-x11 fontconfig"
   echo
   echo "  Install them first, or the application will not start."
   printf "  Carry on anyway? [y/N] "
@@ -146,11 +159,17 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ "$from_source" -eq 1 ]; then
   step "Building from source"
   command -v cargo >/dev/null || die "cargo not found; install Rust from https://rustup.rs"
-  # The webview-free build. `--no-default-features` turns off `desktop`,
-  # which is wry and webkit2gtk; `native` is Blitz, which paints with wgpu and
-  # needs no webview on the machine it runs on.
-  ( cd "$here" && cargo build --release --package aop-app --no-default-features --features native )
+  # The editor, the launcher the menu entry starts, and the assistant bridge.
+  # They go into the same directory because the launcher finds the editor
+  # beside itself, and the bridge finds the launcher beside itself.
+  # The bridge lives in the shared app shell, which sits beside this repo.
+  shell="$here/../alterion-open-app-shell"
+  [ -f "$shell/Cargo.toml" ] || die "alterion-open-app-shell not found beside this repo"
+  ( cd "$here" && cargo build --release --package aop-app --package aop-launcher )
+  ( cd "$shell" && cargo build --release --package alterion-mcp )
   place 755 "$here/target/release/$name" "$bindir/$name"
+  place 755 "$here/target/release/$launcher" "$bindir/$launcher"
+  place 755 "$shell/target/release/$bridge" "$bindir/$bridge"
 else
   step "Downloading"
   arch="$(uname -m)"
@@ -199,11 +218,22 @@ else
   [ -f "$tmp/$name" ] || die "the archive did not contain $name"
   head -c 4 "$tmp/$name" | grep -q "ELF" || die "that is not a Linux binary; the download may have failed"
   place 755 "$tmp/$name" "$bindir/$name"
+  # A release from before the launcher existed carries only the editor, and
+  # the menu entry then starts the editor directly.
+  if [ -f "$tmp/$launcher" ]; then
+    place 755 "$tmp/$launcher" "$bindir/$launcher"
+  fi
+  # Likewise the bridge, which releases before it did not carry.
+  if [ -f "$tmp/$bridge" ]; then
+    place 755 "$tmp/$bridge" "$bindir/$bridge"
+  fi
   # The tarball carries the desktop files too, which matters when this script
   # was downloaded on its own rather than as part of a checkout.
   downloaded="$tmp"
 fi
 echo "  installed $bindir/$name"
+[ -x "$bindir/$launcher" ] && echo "  installed $bindir/$launcher"
+[ -x "$bindir/$bridge" ] && echo "  installed $bindir/$bridge (see docs/MCP.md to connect an AI assistant)"
 
 # ------------------------------------------------------- desktop integration
 
@@ -215,7 +245,23 @@ assets=""
 [ -z "$assets" ] && [ -n "${downloaded:-}" ] && [ -f "$downloaded/$name.desktop" ] && assets="$downloaded"
 
 if [ -n "$assets" ]; then
-  place 644 "$assets/$name.desktop" "$sharedir/applications/$name.desktop"
+  # The desktop entry names the launcher by its full path rather than by its
+  # name, and falls back to the editor itself when there is no launcher.
+  #
+  # A menu entry is not launched from a shell and does not get the PATH a
+  # shell would give it: on a machine where `~/.local/bin` is not in the
+  # session's PATH, a bare `Exec=alterion-launcher` is a menu entry that
+  # appears, is clicked, and does nothing. This script has just put the binary
+  # somewhere and knows exactly where, so there is no reason to leave it to be
+  # looked up.
+  entry="$(mktemp)"
+  # A second trap replaces the first rather than adding to it, so this one
+  # also clears the download's temporary directory when there was one.
+  trap 'rm -f "$entry"; [ -n "${tmp:-}" ] && rm -rf "$tmp"' EXIT
+  start="$name"
+  [ -x "$bindir/$launcher" ] && start="$launcher"
+  sed "s|^Exec=$launcher |Exec=$bindir/$start |" "$assets/$name.desktop" > "$entry"
+  place 644 "$entry"                "$sharedir/applications/$name.desktop"
   place 644 "$assets/$name.svg"     "$sharedir/icons/hicolor/scalable/apps/$name.svg"
   place 644 "$assets/$name.xml"     "$sharedir/mime/packages/$name.xml"
   # The document icon, when there is one. Named after the MIME type rather
@@ -248,7 +294,7 @@ echo "  $pretty $version is installed."
 echo
 case ":$PATH:" in
   *":$bindir:"*)
-    echo "  Run it with:  $name"
+    echo "  Run it with:  $launcher"
     ;;
   *)
     # Saying this plainly is better than the command silently not being found.

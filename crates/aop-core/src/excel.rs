@@ -15,7 +15,7 @@ use chrono::{NaiveDate, NaiveDateTime};
 use rust_xlsxwriter::{Format, FormatAlign, Workbook};
 
 use crate::model::{LinkType, Project, Task, TaskMode};
-use crate::{format_duration, parse_duration};
+use crate::{format_duration_with, parse_duration};
 
 /// What went wrong.
 #[derive(Debug)]
@@ -130,7 +130,7 @@ pub fn save(path: &std::path::Path, project: &Project) -> Result<(), ExcelError>
             sheet.write_string(row, 2, &indented).map_err(wrote)?;
         }
         sheet
-            .write_string(row, 3, format_duration(task.scheduled.duration_minutes))
+            .write_string(row, 3, format_duration_with(task.scheduled.duration_minutes, false, project.duration_units()))
             .map_err(wrote)?;
         sheet
             .write_string_with_format(row, 4, task.scheduled.start.format("%Y-%m-%d").to_string(), &date)
@@ -197,6 +197,26 @@ fn wrote(error: rust_xlsxwriter::XlsxError) -> ExcelError {
 /// name is the end of the plan, not an error.
 pub fn open(path: &std::path::Path) -> Result<Project, ExcelError> {
     use calamine::{open_workbook_auto, Data, Reader};
+
+    // Delimited text has no workbook to open, and no headings of this
+    // application's own to count on, so it goes through the import wizard's
+    // reader with the wizard's own best guess at every column: what opening
+    // it directly in Project does with its default map.
+    if crate::sheet::is_delimited_text(path) {
+        use crate::sheet::{Mapping, SheetError};
+        let sheets = crate::sheet::survey(path).map_err(|error| match error {
+            SheetError::Io(error) => ExcelError::Io(error),
+            other => ExcelError::NotAWorkbook(other.to_string()),
+        })?;
+        let sheet = sheets.first().ok_or(ExcelError::NoTasks)?;
+        let name = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_default();
+        return crate::sheet::read(sheet, &Mapping::guess(sheet), &name)
+            .map(|import| import.project)
+            .map_err(|_| ExcelError::NoTasks);
+    }
 
     let mut book =
         open_workbook_auto(path).map_err(|error| ExcelError::NotAWorkbook(error.to_string()))?;
@@ -349,6 +369,7 @@ pub fn open(path: &std::path::Path) -> Result<Project, ExcelError> {
                 successor: to,
                 kind,
                 lag_minutes: 0,
+                ..Default::default()
             });
         }
     }

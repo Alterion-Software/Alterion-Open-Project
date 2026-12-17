@@ -186,6 +186,19 @@ pub fn column_letter(mut index: usize) -> String {
 pub fn survey(path: &std::path::Path) -> Result<Vec<Sheet>, SheetError> {
     use calamine::{Reader, open_workbook_auto};
 
+    // Project's Import Wizard takes delimited text as well as workbooks, and
+    // a plan exported from another tool very often arrives as one. It is a
+    // single sheet with no types, which the rest of the wizard already copes
+    // with because a stranger's workbook is often typed no better.
+    if is_delimited_text(path) {
+        let bytes = std::fs::read(path)?;
+        let name = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Sheet1".to_string());
+        return delimited(&bytes, &name).map(|sheet| vec![sheet]);
+    }
+
     let mut book =
         open_workbook_auto(path).map_err(|error| SheetError::NotAWorkbook(error.to_string()))?;
 
@@ -212,6 +225,157 @@ pub fn survey(path: &std::path::Path) -> Result<Vec<Sheet>, SheetError> {
         return Err(SheetError::Empty);
     }
     Ok(sheets)
+}
+
+/// Whether a path is a delimited text file rather than a workbook.
+pub(crate) fn is_delimited_text(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("csv") || extension.eq_ignore_ascii_case("txt"))
+}
+
+/// Read delimited text as one sheet.
+///
+/// Every cell stays text apart from an ISO date, which can only mean one
+/// thing. Guessing numbers here would do harm: a WBS code of 1.10 would become
+/// the number 1.1, and every reader the wizard uses already reads a number
+/// written as text.
+pub(crate) fn delimited(bytes: &[u8], name: &str) -> Result<Sheet, SheetError> {
+    let text = decode_text(bytes);
+    let separator = sniff_separator(&text);
+    let mut rows: Vec<Vec<Cell>> = split_records(&text, separator)
+        .into_iter()
+        .map(|record| {
+            record
+                .into_iter()
+                .map(|value| {
+                    if value.trim().is_empty() {
+                        Cell::Empty
+                    } else {
+                        parse_iso(value.trim()).unwrap_or(Cell::Text(value))
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    while rows.last().is_some_and(|row| row.iter().all(Cell::is_empty)) {
+        rows.pop();
+    }
+    if rows.is_empty() {
+        return Err(SheetError::Empty);
+    }
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    Ok(Sheet { name: name.to_string(), rows, width })
+}
+
+/// Text in whichever encoding the file says, or the likeliest one.
+///
+/// Project's own text export is either Unicode (UTF-16 with a byte order
+/// mark) or the Windows code page, and a file from anywhere else is usually
+/// UTF-8, with or without a mark. A file that is not valid UTF-8 is read as
+/// Latin-1, which gets every Western European letter right and never fails.
+fn decode_text(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    let utf16 = |rest: &[u8], little: bool| {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| if little { u16::from_le_bytes(pair) } else { u16::from_be_bytes(pair) })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return utf16(rest, true);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return utf16(rest, false);
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => bytes.iter().map(|&byte| byte as char).collect(),
+    }
+}
+
+/// The separator a delimited file uses: comma, tab or semicolon.
+///
+/// Counted outside quotes over the first lines, and the one that appears the
+/// same number of times on every line wins: a comma inside a task name turns
+/// up on one line, a real separator on all of them. A semicolon is what a
+/// spreadsheet writes where the comma is the decimal point, and a tab is what
+/// Project's own Text export writes.
+fn sniff_separator(text: &str) -> char {
+    const CANDIDATES: [char; 3] = [',', '\t', ';'];
+    let mut counts = [Vec::new(), Vec::new(), Vec::new()];
+    for line in text.lines().filter(|line| !line.trim().is_empty()).take(20) {
+        let mut quoted = false;
+        let mut here = [0usize; 3];
+        for c in line.chars() {
+            if c == '"' {
+                quoted = !quoted;
+            } else if !quoted && let Some(at) = CANDIDATES.iter().position(|&candidate| candidate == c) {
+                here[at] += 1;
+            }
+        }
+        for (at, count) in here.into_iter().enumerate() {
+            counts[at].push(count);
+        }
+    }
+    let score = |lines: &Vec<usize>| -> (bool, usize) {
+        let first = lines.first().copied().unwrap_or(0);
+        let steady = first > 0 && lines.iter().all(|&count| count == first);
+        (steady, lines.iter().sum())
+    };
+    let mut best = 0;
+    for at in 1..CANDIDATES.len() {
+        if score(&counts[at]) > score(&counts[best]) {
+            best = at;
+        }
+    }
+    CANDIDATES[best]
+}
+
+/// Split delimited text into records, as RFC 4180 has it: a quoted field may
+/// hold the separator, a line break, or a quote written twice.
+pub(crate) fn split_records(text: &str, separator: char) -> Vec<Vec<String>> {
+    let mut records = Vec::new();
+    let mut record = Vec::new();
+    let mut field = String::new();
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if quoted {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    field.push('"');
+                    chars.next();
+                } else {
+                    quoted = false;
+                }
+            } else {
+                field.push(c);
+            }
+        } else if c == '"' && field.is_empty() {
+            quoted = true;
+        } else if c == separator {
+            record.push(std::mem::take(&mut field));
+        } else if c == '\n' || c == '\r' {
+            if c == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            record.push(std::mem::take(&mut field));
+            records.push(std::mem::take(&mut record));
+        } else {
+            field.push(c);
+        }
+    }
+    if !field.is_empty() || !record.is_empty() {
+        record.push(field);
+        records.push(record);
+    }
+    records
 }
 
 /// Excel counts days from this, which it treats as day zero.
@@ -3240,9 +3404,80 @@ mod tests {
     fn a_file_that_is_not_a_workbook_is_refused_rather_than_read() {
         let dir = std::env::temp_dir().join(format!("aop-sheet-tests-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("scratch");
-        let path = dir.join("notes.txt");
+        // Not .txt, which is now read as delimited text, as Project reads it.
+        let path = dir.join("notes.docx");
         std::fs::write(&path, "this is not a workbook").expect("written");
         assert!(matches!(survey(&path), Err(SheetError::NotAWorkbook(_))));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_separator_is_the_one_on_every_line() {
+        assert_eq!(sniff_separator("Name,Duration\nA,1d\nB,2d\n"), ',');
+        assert_eq!(sniff_separator("Name\tDuration\nA, B and C\t1d\n"), '\t');
+        assert_eq!(sniff_separator("Name;Cost\nA;1,5\nB;2,25\n"), ';');
+        // A comma inside quotes is part of a name, not a separator.
+        assert_eq!(sniff_separator("Name;Start\n\"Dig, pour\";2026-08-17\n"), ';');
+    }
+
+    #[test]
+    fn quoted_fields_hold_separators_quotes_and_line_breaks() {
+        let records = split_records("a,\"b, c\",\"say \"\"hi\"\"\"\r\n\"two\nlines\",x\n", ',');
+        assert_eq!(
+            records,
+            vec![
+                vec!["a".to_string(), "b, c".into(), "say \"hi\"".into()],
+                vec!["two\nlines".to_string(), "x".into()],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_first_heading() {
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(b"Name,Duration\nA,1d\n");
+        let sheet = delimited(&bytes, "plan").unwrap();
+        assert_eq!(sheet.cell(0, 0), &Cell::Text("Name".into()));
+
+        // Project's Unicode text export is UTF-16 with a mark.
+        let mut wide = vec![0xFF, 0xFE];
+        for unit in "Name\tStart\nA\t2026-08-17\n".encode_utf16() {
+            wide.extend_from_slice(&unit.to_le_bytes());
+        }
+        let sheet = delimited(&wide, "plan").unwrap();
+        assert_eq!(sheet.cell(0, 1), &Cell::Text("Start".into()));
+        assert!(matches!(sheet.cell(1, 1), Cell::Stamp { date_only: true, .. }));
+    }
+
+    #[test]
+    fn delimited_text_keeps_its_cells_as_text_so_codes_are_not_turned_into_numbers() {
+        let sheet = delimited(b"WBS,Name\n1.10,  Dig\n", "plan").unwrap();
+        assert_eq!(sheet.cell(1, 0), &Cell::Text("1.10".into()));
+        assert_eq!(sheet.cell(1, 1).raw(), "  Dig", "indentation survives");
+        assert_eq!(sheet.width, 2);
+    }
+
+    #[test]
+    fn a_csv_goes_through_the_wizard_and_comes_out_a_plan() {
+        let dir = std::env::temp_dir().join(format!("aop-sheet-csv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch");
+        let path = dir.join("plan.csv");
+        std::fs::write(
+            &path,
+            "Task Name,Duration,Start,Predecessors\nDesign,3d,2026-08-17,\nBuild,5d,,1\n\"Test, then ship\",2d,,2\n",
+        )
+        .expect("written");
+        let sheets = survey(&path).expect("a csv is a sheet");
+        assert_eq!(sheets.len(), 1);
+        let mapping = Mapping::guess(&sheets[0]);
+        let import = read(&sheets[0], &mapping, "plan").expect("it reads");
+        let names: Vec<_> = import.project.tasks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["Design", "Build", "Test, then ship"]);
+        assert_eq!(import.project.tasks[1].duration_minutes, 5 * 480);
+        assert_eq!(import.project.links.len(), 2);
+
+        let opened = crate::excel::open(&path).expect("and opens directly");
+        assert_eq!(opened.tasks.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

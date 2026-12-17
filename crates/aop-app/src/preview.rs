@@ -17,9 +17,14 @@
 //! there is nothing to go stale. It is the same conclusion the chart came to
 //! in `gantt`, reached by a cheaper route: the chart needed to be hit tested
 //! and had to become boxes, and a thumbnail is only ever looked at.
+//!
+//! PORT: from dioxus-ref/src/preview.rs. Ported in phase 1, being small: the
+//! markup is unchanged and `mini_gantt` now returns a gpui `img` of it. The
+//! renderer notes above are history; under gpui the string is still the
+//! cheapest way to draw a picture nobody clicks.
 
 use chrono::Duration;
-use dioxus::prelude::*;
+use gpui::{Img, img, prelude::*, px};
 
 use aop_core::Project;
 
@@ -62,9 +67,10 @@ pub fn mini_gantt(
     row_limit: usize,
     palette: &MiniPalette,
     show_critical: bool,
-) -> Element {
-    let drawing = markup(project, width, height, row_limit, palette, show_critical);
-    rsx! { div { class: "mini-gantt", dangerous_inner_html: "{drawing}" } }
+) -> Img {
+    img(alterion_shell::preview::as_image(markup(project, width, height, row_limit, palette, show_critical)))
+        .w(px(width as f32))
+        .h(px(height as f32))
 }
 
 /// The same drawing as markup, for the callers that want to keep it.

@@ -19,14 +19,19 @@ use crate::state::AppState;
 #[get("/api/health")]
 pub async fn health(state: web::Data<AppState>) -> HttpResponse {
     let database = state.db.ping().await.is_ok();
-    let body = json!({
+    let mut body = json!({
         "status": if database { "ok" } else { "degraded" },
         "service": "aop-collaborate",
         "version": env!("CARGO_PKG_VERSION"),
         "database": database,
-        "issuer": state.idp.issuer(),
+        "issuer": state.idp.as_ref().map(|idp| idp.issuer()),
         "capabilities": crate::live::CAPABILITIES,
     });
+    // Which kind of server this is, so a client can tell a DuneSpan cloud
+    // from a self-hosted one before it decides which token to send.
+    if let (Some(fields), serde_json::Value::Object(extra)) = (body.as_object_mut(), state.host.describe()) {
+        fields.extend(extra);
+    }
     if database {
         HttpResponse::Ok().json(body)
     } else {

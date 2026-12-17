@@ -10,8 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use chrono::Datelike;
 
-use crate::duration::{format_duration, format_work};
+use crate::duration::{format_duration_with, format_work};
 use crate::model::Project;
+
+mod mpx;
+pub use mpx::{MpxError, from_mpx};
 
 /// The file extension the Save As dialog defaults to.
 pub const FILE_EXTENSION: &str = "aprj";
@@ -179,7 +182,12 @@ pub fn open(path: &Path) -> Result<Project, FileError> {
 /// command line) agrees on what is supported instead of each deciding for
 /// itself. A preview card that quietly drops a format the Open page accepts is
 /// the shape of bug this exists to prevent.
-pub const IMPORTED_EXTENSIONS: [&str; 7] = ["xml", "mpp", "mspdi", "xlsx", "xlsm", "xls", "ods"];
+///
+/// `.mpt` is a Project template, the same container as `.mpp`; `.mpx` is
+/// Project 98's text exchange format; `.csv` and `.txt` are delimited text,
+/// read through the spreadsheet import as Project's Import Wizard reads them.
+pub const IMPORTED_EXTENSIONS: [&str; 11] =
+    ["xml", "mpp", "mpt", "mpx", "mspdi", "xlsx", "xlsm", "xls", "ods", "csv", "txt"];
 
 /// Open any plan the application understands, whatever wrote it.
 pub fn open_any(path: &Path) -> Result<Project, String> {
@@ -188,8 +196,10 @@ pub fn open_any(path: &Path) -> Result<Project, String> {
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
 
-    let mut project = if matches!(extension.as_str(), "xlsx" | "xlsm" | "xls" | "ods") {
+    let mut project = if matches!(extension.as_str(), "xlsx" | "xlsm" | "xls" | "ods" | "csv" | "txt") {
         crate::excel::open(path).map_err(|e| e.to_string())?
+    } else if extension == "mpx" {
+        from_mpx(&std::fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?
     } else if IMPORTED_EXTENSIONS.contains(&extension.as_str()) {
         crate::mspdi::open(path).map_err(|e| e.to_string())?
     } else {
@@ -229,7 +239,7 @@ pub fn to_csv(project: &Project) -> String {
             (index + 1).to_string(),
             project.wbs(index),
             format!("{indent}{}", task.name),
-            format_duration(task.scheduled.duration_minutes),
+            format_duration_with(task.scheduled.duration_minutes, false, project.duration_units()),
             task.scheduled.start.format("%Y-%m-%d %H:%M").to_string(),
             task.scheduled.finish.format("%Y-%m-%d %H:%M").to_string(),
             project.predecessor_text(task.id),
@@ -271,10 +281,12 @@ pub fn print_body(project: &Project) -> String {
         // currently showing.
         .filter(|&i| !project.is_summary(i) && project.tasks[i].scheduled.critical)
         .count();
-    let duration = format_duration(
+    let duration = format_duration_with(
         project
             .calendar
             .work_minutes_between(project.start_date, project.finish_date),
+        false,
+        project.duration_units(),
     );
 
     out.push_str(&format!(
@@ -377,7 +389,7 @@ pub fn print_body(project: &Project) -> String {
             index + 1,
             escape(&project.wbs(index)),
             escape(&task.name),
-            format_duration(task.scheduled.duration_minutes),
+            format_duration_with(task.scheduled.duration_minutes, false, project.duration_units()),
             task.scheduled.start.format("%d/%m/%y"),
             task.scheduled.finish.format("%d/%m/%y"),
             escape(&project.predecessor_text(task.id)),
@@ -800,6 +812,483 @@ mod tests {
         let project = sample();
         let csv = to_csv(&project);
         assert_eq!(csv.lines().count(), project.tasks.len() + 1);
+    }
+
+    /// Pack a JSON tree into a binary container, the way an older build would
+    /// have written it.
+    fn binary_of(value: &serde_json::Value) -> Vec<u8> {
+        let packed = rmp_serde::to_vec_named(value).expect("the tree packs");
+        let mut binary = Vec::new();
+        binary.extend_from_slice(b"APRJ");
+        binary.extend_from_slice(&2u16.to_le_bytes());
+        binary.extend_from_slice(&0u16.to_le_bytes());
+        binary.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        binary.extend_from_slice(&packed);
+        binary
+    }
+
+    #[test]
+    fn a_file_written_before_project_parity_fields_still_opens() {
+        use crate::model::*;
+
+        // Every key the parity fields added, removed level by level to stand in
+        // for a file from an older build. Not stripped recursively, because
+        // names such as `work_minutes` and `actual_cost` were already in use
+        // elsewhere in the tree and must survive.
+        const TASK: [&str; 12] = [
+            "baselines",
+            "task_type",
+            "effort_driven",
+            "priority",
+            "interims",
+            "segments",
+            "recurrence",
+            "actual_duration_minutes",
+            "remaining_duration_minutes",
+            "percent_work_complete",
+            "stop",
+            "resume",
+        ];
+        const ASSIGNMENT: [&str; 7] = [
+            "work_minutes",
+            "contour",
+            "rate_table",
+            "overtime_work_minutes",
+            "actual_work_minutes",
+            "actual_cost",
+            "delay_minutes",
+        ];
+        const RESOURCE: [&str; 5] = ["rate_tables", "accrue_at", "budget", "availability", "booking"];
+        const PROJECT: [&str; 2] = ["outline_codes", "wbs_mask"];
+
+        let mut project = sample();
+        let id = project.allocate_resource_id();
+        project.resources.push(Resource::new(id, "Ada"));
+        project.tasks[1].assignments.push(Assignment::new(id, 1.0));
+        let saved = Baseline {
+            start: project.tasks[1].scheduled.start,
+            finish: project.tasks[1].scheduled.finish,
+            duration_minutes: 960,
+            work_minutes: 960,
+            cost: 250.0,
+        };
+
+        let mut expected = project.clone();
+        crate::schedule::schedule(&mut expected).unwrap();
+
+        let mut value = serde_json::to_value(&project).expect("a plan serialises");
+        let remove = |map: &mut serde_json::Value, keys: &[&str]| {
+            let map = map.as_object_mut().expect("a map");
+            for key in keys {
+                // The two slot arrays are left out of the file while empty.
+                let skipped = matches!(*key, "baselines" | "interims");
+                assert!(map.remove(*key).is_some() || skipped, "{key} was written");
+            }
+        };
+        remove(&mut value, &PROJECT);
+        for link in value["links"].as_array_mut().expect("links") {
+            remove(link, &["lag_format"]);
+        }
+        for resource in value["resources"].as_array_mut().expect("resources") {
+            remove(resource, &RESOURCE);
+        }
+        let tasks = value["tasks"].as_array_mut().expect("tasks");
+        for (index, task) in tasks.iter_mut().enumerate() {
+            remove(task, &TASK);
+            let map = task.as_object_mut().expect("a task is a map");
+            // The single baseline every older plan wrote, present on every
+            // task and set on one.
+            let old = if index == 1 {
+                serde_json::to_value(saved).unwrap()
+            } else {
+                serde_json::Value::Null
+            };
+            map.insert("baseline".into(), old);
+            for assignment in map["assignments"].as_array_mut().expect("assignments") {
+                remove(assignment, &ASSIGNMENT);
+                assert_eq!(assignment.as_object().unwrap().len(), 2, "only resource and units are left");
+            }
+        }
+
+        let legacy = serde_json::json!({
+            "format": "alterion-open-project",
+            "version": 1,
+            "project": value.clone(),
+        });
+        let from_json = from_bytes(&serde_json::to_vec(&legacy).unwrap()).expect("old JSON opens");
+        let from_binary = from_bytes(&binary_of(&value)).expect("an older binary file opens");
+
+        for back in [from_json, from_binary] {
+            assert_eq!(back.tasks[1].baselines[0], Some(saved), "the old baseline is slot 0");
+            assert!(back.tasks[1].baselines[1..].iter().all(Option::is_none));
+            assert!(back.tasks.iter().enumerate().all(|(i, t)| i == 1 || t.baselines[0].is_none()));
+            for task in &back.tasks {
+                assert_eq!(task.task_type, TaskType::FixedUnits);
+                assert!(!task.effort_driven);
+                assert_eq!(task.priority, DEFAULT_PRIORITY);
+                assert!(task.interims.iter().all(Option::is_none));
+                assert!(task.segments.is_empty());
+                assert!(task.recurrence.is_none());
+                assert_eq!(task.actual_duration_minutes, None);
+                assert_eq!(task.remaining_duration_minutes, None);
+                assert_eq!(task.percent_work_complete, None);
+                assert_eq!((task.stop, task.resume), (None, None));
+            }
+            assert!(back.links.iter().all(|l| l.lag_format == LagFormat::Working));
+            assert_eq!(back.tasks[1].assignments, project.tasks[1].assignments);
+            let ada = back.resources.iter().find(|r| r.id == id).unwrap();
+            assert!(ada.rate_tables.iter().all(Vec::is_empty));
+            assert_eq!(ada.accrue_at, AccrueAt::Prorated);
+            assert!(!ada.budget);
+            assert!(ada.availability.is_empty());
+            assert!(back.outline_codes.is_empty());
+            assert!(back.wbs_mask.is_default());
+
+            // Nothing the older build would not have produced.
+            let mut again = back.clone();
+            crate::schedule::schedule(&mut again).unwrap();
+            for (a, b) in again.tasks.iter().zip(&expected.tasks) {
+                assert_eq!(a.scheduled, b.scheduled);
+            }
+        }
+    }
+
+    #[test]
+    fn the_parity_fields_survive_a_save_and_load_round_trip() {
+        use crate::model::*;
+        use chrono::NaiveDate;
+
+        let at = |d: u32| NaiveDate::from_ymd_opt(2026, 9, d).unwrap().and_hms_opt(8, 0, 0).unwrap();
+        let mut project = sample();
+        let id = project.allocate_resource_id();
+        let mut ada = Resource::new(id, "Ada");
+        ada.rate_tables[RateTable::C.index()] = vec![
+            RateEntry { effective_from: None, standard_rate: 50.0, overtime_rate: 75.0, cost_per_use: 0.0 },
+            RateEntry { effective_from: Some(at(1)), standard_rate: 60.0, overtime_rate: 90.0, cost_per_use: 5.0 },
+        ];
+        ada.accrue_at = AccrueAt::End;
+        ada.budget = true;
+        ada.availability = vec![AvailabilityPeriod { from: Some(at(1)), to: None, units: 2.0 }];
+        project.resources.push(ada.clone());
+
+        let task = &mut project.tasks[1];
+        task.task_type = TaskType::FixedWork;
+        task.effort_driven = true;
+        task.priority = 900;
+        let base = Baseline { start: at(1), finish: at(4), duration_minutes: 1440, work_minutes: 1440, cost: 9.5 };
+        task.baselines[0] = Some(base);
+        task.baselines[10] = Some(base);
+        task.interims[3] = Some(InterimPlan { start: at(2), finish: at(3) });
+        task.segments = vec![
+            TaskSegment { gap_before_minutes: 0, duration_minutes: 480 },
+            TaskSegment { gap_before_minutes: 960, duration_minutes: 480 },
+        ];
+        task.recurrence = Some(Recurrence {
+            pattern: RecurrencePattern::MonthlyOnWeekday { every: 1, week: WeekOfMonth::Last, weekday: 4 },
+            start: at(1).date(),
+            end: RecurrenceEnd::After(6),
+            occurrence_duration_minutes: 60,
+        });
+        task.actual_duration_minutes = Some(0);
+        task.remaining_duration_minutes = Some(480);
+        task.percent_work_complete = Some(40);
+        task.stop = Some(at(2));
+        task.resume = Some(at(3));
+        task.assignments = vec![Assignment {
+            resource: id,
+            units: 0.5,
+            work_minutes: Some(720),
+            contour: WorkContour::Turtle,
+            rate_table: RateTable::C,
+            overtime_work_minutes: 60,
+            actual_work_minutes: 120,
+            actual_cost: 33.0,
+            delay_minutes: 0,
+        }];
+        project.links[0].lag_format = LagFormat::PercentOfPredecessor;
+        project.links[0].lag_minutes = 50;
+        project.outline_codes = vec![OutlineCodeDefinition {
+            number: 2,
+            alias: "Region".into(),
+            mask: vec![CodeMaskLevel { characters: CodeCharacters::UppercaseLetters, length: 2, separator: ".".into() }],
+            values: vec![OutlineCodeValue { code: "EU".into(), description: "Europe".into() }],
+            only_listed_values: true,
+            only_leaf_values: false,
+        }];
+        project.wbs_mask = WbsMask {
+            prefix: "P7-".into(),
+            levels: vec![CodeMaskLevel { characters: CodeCharacters::Numbers, length: 0, separator: ".".into() }],
+        };
+
+        let back = from_bytes(&to_bytes(&project).unwrap()).unwrap();
+        let (was, now) = (&project.tasks[1], &back.tasks[1]);
+        assert_eq!(now.task_type, was.task_type);
+        assert_eq!(now.effort_driven, was.effort_driven);
+        assert_eq!(now.priority, was.priority);
+        assert_eq!(now.baselines, was.baselines);
+        assert_eq!(now.interims, was.interims);
+        assert_eq!(now.segments, was.segments);
+        assert_eq!(now.recurrence, was.recurrence);
+        assert_eq!(now.actual_duration_minutes, Some(0));
+        assert_eq!(now.remaining_duration_minutes, was.remaining_duration_minutes);
+        assert_eq!(now.percent_work_complete, was.percent_work_complete);
+        assert_eq!((now.stop, now.resume), (was.stop, was.resume));
+        assert_eq!(now.assignments, was.assignments);
+        assert_eq!(back.links[0], project.links[0]);
+        let ada_back = back.resources.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(ada_back.rate_tables, ada.rate_tables);
+        assert_eq!(ada_back.accrue_at, ada.accrue_at);
+        assert_eq!(ada_back.budget, ada.budget);
+        assert_eq!(ada_back.availability, ada.availability);
+        assert_eq!(back.outline_codes, project.outline_codes);
+        assert_eq!(back.wbs_mask, project.wbs_mask);
+    }
+
+    /// A plan with every field the Project parity scaffolding added set away
+    /// from its default, so a save that dropped any of them would show.
+    fn plan_with_every_scaffold_field() -> (Project, crate::model::ResourceId) {
+        use crate::calendar::{CalendarException, DayShifts};
+        use crate::custom::{CustomKind, Slot};
+        use crate::model::*;
+        use chrono::NaiveDate;
+
+        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 9, d).unwrap();
+        let mut project = sample();
+        let id = project.allocate_resource_id();
+        let mut ada = Resource::new(id, "Ada");
+        ada.material_label = "tonnes".into();
+        ada.generic = true;
+        ada.booking = BookingType::Proposed;
+        ada.active = false;
+        ada.week = Some(vec![DayShifts::nonworking(); 7]);
+        ada.custom.insert(Slot::new(CustomKind::Text, 3), "Crane".into());
+        ada.hyperlink = Some(Hyperlink { text: "Card".into(), address: "https://example.com".into(), sub_address: String::new() });
+        project.resources.push(ada);
+
+        let task = &mut project.tasks[1];
+        task.hyperlink = Some(Hyperlink { text: String::new(), address: "C:/plans/spec.docx".into(), sub_address: "Section2".into() });
+        task.hide_bar = true;
+        task.rollup = true;
+        task.on_timeline = true;
+        task.marked_milestone = true;
+        task.created = Some(day(1).and_hms_opt(9, 30, 0).unwrap());
+        task.contact = "Grace".into();
+        task.custom.insert(Slot::new(CustomKind::Number, 7), "42".into());
+        task.assignments.push(Assignment { delay_minutes: 480, ..Assignment::new(id, 1.0) });
+        task.assignment_notes.insert(id, "Bring the crane".into());
+        task.subproject = Some(crate::subproject::SubprojectLink {
+            tasks: Vec::new(),
+            path: "/plans/sub.aprj".into(),
+            linked: true,
+            read_only: true,
+        });
+
+        project.calendar.exceptions.push(CalendarException {
+            name: "Founders day".into(),
+            from: day(14),
+            to: day(14),
+            shifts: DayShifts::nonworking(),
+            recurrence: Some(ExceptionRecurrence {
+                pattern: RecurrencePattern::YearlyOnDate { month: 9, day: 14 },
+                end: RecurrenceEnd::After(5),
+            }),
+        });
+        project.calendar.work_weeks.push(WorkWeek {
+            name: "Summer".into(),
+            from: day(1),
+            to: day(30),
+            week: vec![DayShifts::standard(); 7],
+        });
+
+        project.subject = "Depot".into();
+        project.manager = "Grace".into();
+        project.keywords = "depot, crane".into();
+        project.priority = 800;
+        project.options.honor_constraints = false;
+        project.options.week_starts_on = 6;
+        project.options.minutes_per_day = 450;
+        project.options.default_standard_rate = 35.0;
+        project.tables.tables.push(crate::tables::TableDefinition::new(
+            "Mine",
+            false,
+            vec![crate::tables::TableColumn::new("Name", "", 200.0)],
+        ));
+        project.bar_style_rows.rows.push(crate::barstyle::BarStyleRow {
+            name: "Task".into(),
+            show_for: vec!["Normal".into()],
+            colour: "#336699".into(),
+            ..Default::default()
+        });
+        project.report_designs.designs.push(crate::reports::ReportDesign {
+            name: "Board".into(),
+            kind: "Blank".into(),
+            elements: Vec::new(),
+        });
+        project.pool = Some(crate::pool::PoolLink { path: "/plans/pool.aprj".into(), pool_wins: true, sharers: Vec::new() });
+        (project, id)
+    }
+
+    #[test]
+    fn every_scaffold_field_survives_a_save_and_load_round_trip() {
+        let (project, id) = plan_with_every_scaffold_field();
+        let back = from_bytes(&to_bytes(&project).unwrap()).unwrap();
+
+        let (was, now) = (&project.tasks[1], &back.tasks[1]);
+        assert_eq!(now.hyperlink, was.hyperlink);
+        assert_eq!((now.hide_bar, now.rollup, now.on_timeline, now.marked_milestone), (true, true, true, true));
+        assert_eq!(now.created, was.created);
+        assert_eq!(now.contact, was.contact);
+        assert_eq!(now.custom, was.custom);
+        assert_eq!(now.assignments, was.assignments);
+        assert_eq!(now.assignment_notes, was.assignment_notes);
+        assert_eq!(now.subproject, was.subproject);
+
+        let ada = |p: &Project| p.resources.iter().find(|r| r.id == id).cloned().unwrap();
+        let (r_was, r_now) = (ada(&project), ada(&back));
+        assert_eq!(r_now.material_label, r_was.material_label);
+        assert_eq!((r_now.generic, r_now.booking, r_now.active), (r_was.generic, r_was.booking, r_was.active));
+        assert_eq!(r_now.week, r_was.week);
+        assert_eq!(r_now.custom, r_was.custom);
+        assert_eq!(r_now.hyperlink, r_was.hyperlink);
+
+        assert_eq!(back.calendar, project.calendar, "exception recurrence and work weeks");
+        assert_eq!(
+            (&back.subject, &back.manager, &back.keywords, back.priority),
+            (&project.subject, &project.manager, &project.keywords, project.priority)
+        );
+        assert_eq!(back.options, project.options);
+        assert_eq!(back.tables, project.tables);
+        assert_eq!(back.bar_style_rows, project.bar_style_rows);
+        assert_eq!(back.report_designs, project.report_designs);
+        assert_eq!(back.pool, project.pool);
+    }
+
+    #[test]
+    fn a_plan_at_the_scaffold_defaults_writes_none_of_them_and_reads_back_the_defaults() {
+        // A plan that never touched the new fields must save exactly as an
+        // older build would have, which is what lets an older build open it,
+        // and an older file (which has none of the keys) must read as such a
+        // plan.
+        const PROJECT: [&str; 9] = [
+            "subject", "manager", "keywords", "priority", "options", "tables", "bar_style_rows", "report_designs", "pool",
+        ];
+        const TASK: [&str; 9] = [
+            "hyperlink", "hide_bar", "rollup", "on_timeline", "marked_milestone", "created", "contact",
+            "assignment_notes", "subproject",
+        ];
+        const RESOURCE: [&str; 7] = ["material_label", "generic", "active", "week", "custom", "hyperlink", "booking"];
+
+        let mut project = sample();
+        let id = project.allocate_resource_id();
+        project.resources.push(crate::model::Resource::new(id, "Ada"));
+        // The same serde rules write the binary container, so the keys a JSON
+        // tree of the plan carries are the keys the file carries.
+        let packed = serde_json::to_value(&project).expect("a plan serialises");
+        let has = |value: &serde_json::Value, key: &str| value.as_object().is_some_and(|m| m.contains_key(key));
+        for key in PROJECT {
+            assert!(!has(&packed, key), "project {key} was written at its default");
+        }
+        for task in packed["tasks"].as_array().unwrap() {
+            for key in TASK {
+                assert!(!has(task, key), "task {key} was written at its default");
+            }
+        }
+        for resource in packed["resources"].as_array().unwrap() {
+            // Booking is still written at its default. It has a serde
+            // default, so an older file reads without it all the same.
+            for key in RESOURCE.iter().filter(|k| **k != "booking") {
+                assert!(!has(resource, key), "resource {key} was written at its default");
+            }
+        }
+
+        // An older file: the full plan with every new key taken out. Custom
+        // values are keyed by a slot, which a JSON tree cannot hold as a key,
+        // so they are emptied before the plan becomes one; their absence is
+        // what the keys being removed below stands for anyway.
+        let (mut full, _) = plan_with_every_scaffold_field();
+        full.tasks.iter_mut().for_each(|t| t.custom.clear());
+        full.resources.iter_mut().for_each(|r| r.custom.clear());
+        let mut value = serde_json::to_value(&full).unwrap();
+        let map = value.as_object_mut().unwrap();
+        for key in PROJECT {
+            map.remove(key);
+        }
+        if let Some(calendar) = map.get_mut("calendar").and_then(|c| c.as_object_mut()) {
+            calendar.remove("work_weeks");
+            for exception in calendar["exceptions"].as_array_mut().unwrap() {
+                exception.as_object_mut().unwrap().remove("recurrence");
+            }
+        }
+        for task in map["tasks"].as_array_mut().unwrap() {
+            let task = task.as_object_mut().unwrap();
+            for key in TASK {
+                task.remove(key);
+            }
+            for assignment in task["assignments"].as_array_mut().unwrap() {
+                assignment.as_object_mut().unwrap().remove("delay_minutes");
+            }
+        }
+        for resource in map["resources"].as_array_mut().unwrap() {
+            let resource = resource.as_object_mut().unwrap();
+            for key in RESOURCE {
+                resource.remove(key);
+            }
+        }
+        let older = from_bytes(&binary_of(&value)).expect("an older file opens");
+        let defaults = crate::model::Resource::new(id, "x");
+        for resource in &older.resources {
+            assert!(resource.material_label.is_empty() && !resource.generic && resource.active);
+            assert_eq!(resource.booking, defaults.booking);
+            assert!(resource.week.is_none() && resource.custom.is_empty() && resource.hyperlink.is_none());
+        }
+        for task in &older.tasks {
+            assert!(task.hyperlink.is_none() && !task.hide_bar && !task.rollup && !task.on_timeline);
+            assert!(!task.marked_milestone && task.created.is_none() && task.contact.is_empty());
+            assert!(task.assignment_notes.is_empty() && task.subproject.is_none());
+            assert!(task.assignments.iter().all(|a| a.delay_minutes == 0));
+        }
+        assert!(older.calendar.work_weeks.is_empty());
+        assert!(older.calendar.exceptions.iter().all(|e| e.recurrence.is_none()));
+        assert!(older.subject.is_empty() && older.manager.is_empty() && older.keywords.is_empty());
+        assert_eq!(older.priority, crate::parity::DEFAULT_PRIORITY);
+        assert!(older.options.is_default());
+        assert!(older.tables.is_empty() && older.bar_style_rows.is_empty() && older.report_designs.is_empty());
+        assert!(older.pool.is_none());
+    }
+
+    #[test]
+    fn saved_filters_groups_and_macros_travel_with_the_plan_and_older_files_have_none() {
+        use crate::fields::Field;
+        use crate::filter::{FilterDef, FilterRow, GroupDef, Test};
+        use crate::grouping::GroupBy;
+
+        let mut project = sample();
+        project.save_filter(FilterDef {
+            name: "Long work".into(),
+            rows: vec![FilterRow { field: Field::Duration, test: Test::Greater, value: "5d".into(), ..FilterRow::default() }],
+            show_summary_rows: true,
+        });
+        project.save_group(GroupDef { name: "By start".into(), spec: GroupBy::new(Field::Start) });
+        project.macros.push("// name: Indent\nindent();\n".into());
+
+        let back = from_bytes(&to_bytes(&project).expect("a plan saves")).expect("and opens");
+        assert_eq!(back.filters, project.filters);
+        assert_eq!(back.groups, project.groups);
+        assert_eq!(back.macros, project.macros);
+
+        // A plan from before definitions and macros were saved has none of
+        // the keys.
+        let mut value = serde_json::to_value(&project).expect("a plan serialises");
+        if let Some(map) = value.as_object_mut() {
+            map.remove("filters");
+            map.remove("groups");
+            map.remove("macros");
+        }
+        let older = from_bytes(&binary_of(&value)).expect("an older binary file still opens");
+        assert!(older.filters.is_empty());
+        assert!(older.groups.is_empty());
+        assert!(older.macros.is_empty());
+        assert_eq!(older.tasks.len(), project.tasks.len());
     }
 
     #[test]

@@ -38,7 +38,7 @@ pub const DEFAULT_ITERATION_DAYS: i64 = 14;
 const MAX_POINTS: usize = 3660;
 
 /// One iteration, and what happened in it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Iteration {
     /// One-based, so it reads as "Sprint 1" rather than "Sprint 0".
     pub number: usize,
@@ -83,7 +83,7 @@ impl Iteration {
 }
 
 /// One day on a burn chart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct BurnPoint {
     pub date: NaiveDate,
     /// Still to do as at this day, or `None` past the status date. Nothing
@@ -105,7 +105,7 @@ pub struct BurnPoint {
 /// Work is the better measure, but it only exists once resources are booked.
 /// A plan with none would otherwise chart a flat zero, so tasks are counted
 /// instead and the charts say which they are showing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum Basis {
     Work,
     Count,
@@ -147,7 +147,7 @@ impl Basis {
 }
 
 /// Everything the charts need, worked out in one pass.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Metrics {
     /// What the figures are counting. Worth showing: the same chart means a
     /// different thing depending on this.
@@ -454,7 +454,7 @@ pub fn metrics(project: &Project, iteration_days: i64) -> Metrics {
     let baseline: Vec<(NaiveDate, i64)> = (0..project.tasks.len())
         .filter(|&i| !project.is_summary(i) && project.tasks[i].active)
         .filter_map(|i| {
-            project.tasks[i].baseline.map(|b| {
+            project.tasks[i].baselines[0].map(|b| {
                 let size = match basis {
                     Basis::Work => b.work_minutes.max(0),
                     Basis::Count => 1,
@@ -782,7 +782,7 @@ mod tests {
     #[test]
     fn scope_against_the_baseline_is_the_one_movement_that_can_be_shown() {
         let mut project = plan(&[(480, 0), (480, 0)]);
-        project.tasks[0].baseline = Some(Baseline {
+        project.tasks[0].baselines[0] = Some(Baseline {
             start: at(2026, 1, 5),
             finish: at(2026, 1, 9),
             duration_minutes: 2400,
@@ -799,7 +799,7 @@ mod tests {
         // on the baseline's own finish dates.
         let mut project = plan(&[(480, 0), (480, 0)]);
         for (index, finish) in [at(2026, 1, 9), at(2026, 1, 16)].into_iter().enumerate() {
-            project.tasks[index].baseline = Some(Baseline {
+            project.tasks[index].baselines[0] = Some(Baseline {
                 start: at(2026, 1, 5),
                 finish,
                 duration_minutes: 2400,
@@ -827,7 +827,7 @@ mod tests {
         // Stretching it to the slipped finish understates the slip.
         let mut project = plan(&[(480, 0)]);
         project.tasks[0].scheduled.finish = at(2026, 3, 1);
-        project.tasks[0].baseline = Some(Baseline {
+        project.tasks[0].baselines[0] = Some(Baseline {
             start: at(2026, 1, 5),
             finish: at(2026, 1, 9),
             duration_minutes: 2400,

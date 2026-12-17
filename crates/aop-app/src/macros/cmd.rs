@@ -1,68 +1,45 @@
-//! The command vocabulary: one enum holding everything a macro can do.
+//! The command vocabulary, and what carrying each command out means here.
 //!
-//! `Cmd` is deliberately four things at once. It is what the recorder writes
-//! down, what the player carries out, what the script text parses into, and the
-//! unit an undo step corresponds to. Splitting those apart would mean four
-//! lists of commands that have to be kept in step by hand, and they would not
-//! stay in step.
+//! The vocabulary itself, the shared plan commands and their script text,
+//! lives in `aop_core::command`, so that a server keeping a shared plan reads
+//! and writes the same log entries this application does. What is here is the
+//! part that belongs to this application: what each command does to the whole
+//! `AppState` (selection, open cell, status bar and all), and the view
+//! commands (`ViewCmd`) that change what is drawn and never the plan.
 //!
-//! The variants, the dispatcher, the script names and the text renderer are all
-//! generated from the single `commands!` table below, for the same reason.
-//! Adding a command means adding one row.
+//! Both are still generated from one table each, for the reason the old
+//! single table gave: lists that have to be kept in step by hand do not stay in
+//! step. The `apply` match below is exhaustive over the shared vocabulary, so a
+//! command added in `aop_core` stops this build until it is given a meaning.
 
-use aop_core::{Field, LinkType, TaskMode};
-use chrono::NaiveDateTime;
-use serde::{Deserialize, Serialize};
+use aop_core::Field;
 
-use crate::state::{AppState, Column, Dialog, TaskFilter, ViewKind, Zoom};
+pub use aop_core::command::{ResourceField, Row, RowError, ScriptArg};
+use aop_core::command::LocalCommand;
+
+use crate::state::{AppState, Column, ColumnKey, Dialog, TaskFilter, ViewKind, Zoom};
 
 use super::MacroError;
 
-/// A position as the planner sees it, counting from 1.
-///
-/// `Field::Id` renders `index + 1`, so a script that says `select_rows(3, 7)`
-/// has to mean the two rows labelled 3 and 7 on screen. Every `Cmd` therefore
-/// carries `Row`, and the methods below are the one place it turns into a
-/// `usize` offset. Doing the subtraction anywhere else is how a macro system
-/// ends up off by one in half its commands.
-///
-/// Used for anything the planner counts from 1: task rows, resource rows and
-/// column positions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Row(pub u32);
+/// Every command this application reads: the shared vocabulary, with this
+/// application's view commands as its local part.
+pub type Cmd = aop_core::command::Cmd<ViewCmd>;
 
-impl Row {
-    /// The offset this row points at, checked against how many there are.
-    pub fn index(self, len: usize) -> Result<usize, MacroError> {
-        let index = self.offset()?;
-        if index >= len {
-            return Err(MacroError::NoSuchRow {
-                row: self.0,
-                rows: len,
-            });
-        }
-        Ok(index)
-    }
-
-    /// The offset to insert at, which may legitimately be one past the end.
-    pub fn insert_index(self, len: usize) -> Result<usize, MacroError> {
-        let index = self.offset()?;
-        if index > len {
-            return Err(MacroError::NoSuchRow {
-                row: self.0,
-                rows: len,
-            });
-        }
-        Ok(index)
-    }
-
-    fn offset(self) -> Result<usize, MacroError> {
-        match self.0.checked_sub(1) {
-            Some(index) => Ok(index as usize),
-            None => Err(MacroError::RowsCountFromOne),
+impl From<RowError> for MacroError {
+    fn from(error: RowError) -> Self {
+        match error {
+            RowError::CountsFromOne => MacroError::RowsCountFromOne,
+            RowError::NoSuchRow { row, rows } => MacroError::NoSuchRow { row, rows },
         }
     }
 }
+
+impl From<ViewCmd> for Cmd {
+    fn from(view: ViewCmd) -> Self {
+        Cmd::Local(view)
+    }
+}
+
 
 /// A view switch that is a plain on or off rather than a choice.
 ///
@@ -80,91 +57,14 @@ pub enum ViewOption {
     RoundBars,
 }
 
-/// A column of the resource sheet.
-///
-/// `commit_resource_cell` takes a string key. Naming the columns here instead
-/// means a typo in a script is caught by the parser rather than silently
-/// changing nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResourceField {
-    Name,
-    Initials,
-    Group,
-    MaxUnits,
-    Rate,
-    Kind,
-}
-
-impl ResourceField {
-    /// The key `AppState::commit_resource_cell` matches on.
-    fn key(self) -> &'static str {
-        match self {
-            ResourceField::Name => "name",
-            ResourceField::Initials => "initials",
-            ResourceField::Group => "group",
-            ResourceField::MaxUnits => "max",
-            ResourceField::Rate => "rate",
-            ResourceField::Kind => "kind",
-        }
-    }
-}
-
-// ---- script arguments ---------------------------------------------------
-
-/// A value that can be written into a script line and read back out of one.
-///
-/// `render` and `parse` are each other's inverse for every type here, which is
-/// what lets the round trip test hold for every command without listing them.
-pub trait ScriptArg: Sized {
-    fn render(&self) -> String;
-    /// The message is plain, without a line number: the caller knows the line.
-    fn parse(text: &str) -> Result<Self, String>;
-}
-
-/// Give an enum a script spelling taken from its own variant names.
-///
-/// The `render` match is exhaustive on purpose. Adding a variant to one of
-/// these enums stops the build here, rather than shipping something the ribbon
-/// offers and no script can name.
-macro_rules! enum_arg {
-    ($ty:ident { $($variant:ident),* $(,)? }) => {
-        impl ScriptArg for $ty {
-            fn render(&self) -> String {
-                match self {
-                    $($ty::$variant => stringify!($variant).to_string(),)*
-                }
-            }
-
-            fn parse(text: &str) -> Result<Self, String> {
-                $(if text.eq_ignore_ascii_case(stringify!($variant)) {
-                    return Ok($ty::$variant);
-                })*
-                Err(format!(
-                    "expected one of {}, found {text}",
-                    [$(stringify!($variant)),*].join(", ")
-                ))
-            }
-        }
-    };
-}
-
-enum_arg!(TaskMode { Manual, Auto });
-
-enum_arg!(TaskFilter {
-    All,
-    Critical,
-    Milestones,
-    Incomplete,
-});
-
-enum_arg!(Zoom {
+aop_core::enum_arg!(Zoom {
     Days,
     Weeks,
     Months,
     Quarters,
 });
 
-enum_arg!(ViewKind {
+aop_core::enum_arg!(ViewKind {
     GanttChart,
     TrackingGantt,
     TaskSheet,
@@ -178,9 +78,22 @@ enum_arg!(ViewKind {
     Burnup,
     Velocity,
     CriticalPath,
+    Report,
+    DetailGantt,
+    LevelingGantt,
+    MultipleBaselinesGantt,
+    BarRollup,
+    MilestoneRollup,
+    ResourceGraph,
+    DescriptiveNetwork,
+    RelationshipDiagram,
+    TaskForm,
+    ResourceForm,
+    TaskEntry,
+    ResourceAllocation,
 });
 
-enum_arg!(ViewOption {
+aop_core::enum_arg!(ViewOption {
     CriticalPath,
     Timeline,
     OutlineNumber,
@@ -191,228 +104,48 @@ enum_arg!(ViewOption {
     RoundBars,
 });
 
-enum_arg!(ResourceField {
-    Name,
-    Initials,
-    Group,
-    MaxUnits,
-    Rate,
-    Kind,
-});
 
-impl ScriptArg for LinkType {
-    /// Written the way a Predecessors cell writes it, so `3FS+2d` in the grid
-    /// and `FS` in a script mean the same thing to the same reader.
-    fn render(&self) -> String {
-        self.code().to_string()
-    }
-
-    fn parse(text: &str) -> Result<Self, String> {
-        LinkType::parse(text).ok_or_else(|| format!("expected FS, SS, FF or SF, found {text}"))
-    }
-}
-
-impl ScriptArg for Field {
-    /// A field is named by its variant rather than its label. Labels have
-    /// spaces and punctuation in them and get reworded; the variant name is the
-    /// part that is safe to write into a file somebody keeps.
-    fn render(&self) -> String {
-        format!("{self:?}")
-    }
-
-    fn parse(text: &str) -> Result<Self, String> {
-        Field::ALL
-            .into_iter()
-            .find(|field| format!("{field:?}").eq_ignore_ascii_case(text))
-            .ok_or_else(|| format!("there is no field called {text}"))
-    }
-}
-
-impl ScriptArg for Option<Field> {
+impl ScriptArg for ColumnKey {
+    /// A field `Field` lists by its variant name, as everywhere else, and one
+    /// it does not by `TaskField::script_name`. The two sets of names do not
+    /// overlap, which a test holds them to.
     fn render(&self) -> String {
         match self {
-            Some(field) => field.render(),
-            None => "none".to_string(),
+            ColumnKey::Core(field) => field.render(),
+            ColumnKey::Task(field) => field.script_name(),
         }
     }
 
     fn parse(text: &str) -> Result<Self, String> {
-        if text.eq_ignore_ascii_case("none") {
-            return Ok(None);
-        }
-        Field::parse(text).map(Some)
+        Field::parse(text)
+            .map(ColumnKey::Core)
+            .or_else(|_| crate::taskfields::TaskField::from_script_name(text).map(ColumnKey::Task).ok_or(()))
+            .map_err(|_| format!("there is no field called {text}"))
     }
 }
 
-impl ScriptArg for Row {
-    fn render(&self) -> String {
-        self.0.to_string()
-    }
+// ---- the tables ---------------------------------------------------------
 
-    fn parse(text: &str) -> Result<Self, String> {
-        text.parse::<u32>()
-            .map(Row)
-            .map_err(|_| format!("expected a row number, found {text}"))
-    }
+/// What carrying out a command means against the whole application state.
+pub trait Apply {
+    /// Carry the command out. The single place a macro can touch the plan.
+    ///
+    /// Takes a plain `&mut AppState` rather than a signal, so the whole
+    /// vocabulary can be exercised in tests with no interface running.
+    fn apply(&self, state: &mut AppState) -> Result<(), MacroError>;
 }
 
-impl ScriptArg for u8 {
-    fn render(&self) -> String {
-        self.to_string()
-    }
-
-    fn parse(text: &str) -> Result<Self, String> {
-        text.parse::<u8>()
-            .map_err(|_| format!("expected a whole number from 0 to 255, found {text}"))
-    }
-}
-
-impl ScriptArg for i64 {
-    fn render(&self) -> String {
-        self.to_string()
-    }
-
-    fn parse(text: &str) -> Result<Self, String> {
-        text.parse::<i64>()
-            .map_err(|_| format!("expected a whole number, found {text}"))
-    }
-}
-
-impl ScriptArg for f64 {
-    /// A round figure is written without a trailing `.0`, because `100` is what
-    /// a planner typing units expects to see written back.
-    fn render(&self) -> String {
-        if self.fract() == 0.0 && self.is_finite() {
-            format!("{self:.0}")
-        } else {
-            self.to_string()
-        }
-    }
-
-    fn parse(text: &str) -> Result<Self, String> {
-        match text.parse::<f64>() {
-            Ok(value) if value.is_finite() => Ok(value),
-            _ => Err(format!("expected a number, found {text}")),
-        }
-    }
-}
-
-impl ScriptArg for bool {
-    fn render(&self) -> String {
-        if *self { "true" } else { "false" }.to_string()
-    }
-
-    fn parse(text: &str) -> Result<Self, String> {
-        match text.to_ascii_lowercase().as_str() {
-            "true" | "on" | "yes" => Ok(true),
-            "false" | "off" | "no" => Ok(false),
-            _ => Err(format!("expected true or false, found {text}")),
-        }
-    }
-}
-
-impl ScriptArg for String {
-    fn render(&self) -> String {
-        let mut out = String::with_capacity(self.len() + 2);
-        out.push('"');
-        for character in self.chars() {
-            match character {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                '\n' => out.push_str("\\n"),
-                '\t' => out.push_str("\\t"),
-                other => out.push(other),
-            }
-        }
-        out.push('"');
-        out
-    }
-
-    fn parse(text: &str) -> Result<Self, String> {
-        let inner = text
-            .strip_prefix('"')
-            .and_then(|rest| rest.strip_suffix('"'))
-            .ok_or_else(|| format!("expected text in double quotes, found {text}"))?;
-        let mut out = String::with_capacity(inner.len());
-        let mut characters = inner.chars();
-        while let Some(character) = characters.next() {
-            if character != '\\' {
-                out.push(character);
-                continue;
-            }
-            match characters.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some('"') => out.push('"'),
-                Some('\\') => out.push('\\'),
-                Some(other) => return Err(format!("\\{other} means nothing in a script")),
-                None => return Err("a backslash at the end of the text".to_string()),
-            }
-        }
-        Ok(out)
-    }
-}
-
-/// A moment, written the way `state::parse_date` reads it.
+/// The meaning of every shared command, from one table.
 ///
-/// Always with the time, even at midnight: a bare date is read back as eight in
-/// the morning, so writing one would not round trip.
-const DATE_IN_SCRIPT: &str = "%Y-%m-%d %H:%M";
-
-impl ScriptArg for NaiveDateTime {
-    fn render(&self) -> String {
-        self.format(DATE_IN_SCRIPT).to_string().render()
-    }
-
-    fn parse(text: &str) -> Result<Self, String> {
-        let quoted = String::parse(text)?;
-        crate::state::parse_date(&quoted)
-            .ok_or_else(|| format!("{quoted} is not a date this build understands"))
-    }
-}
-
-// ---- the table ----------------------------------------------------------
-
-/// Build `Cmd` and everything that has to agree with it from one list.
-///
-/// Each row gives the variant and its arguments, the name it is called by in a
-/// script, and what carrying it out means. From that come the enum, the `apply`
-/// dispatcher, `fn_name`, `to_script` and the parser's side of the round trip,
-/// so none of the five can be updated without the others.
-macro_rules! commands {
+/// Each row repeats the script name the command has in `aop_core`, so a test
+/// can hold the two tables to the same list.
+macro_rules! apply_table {
     ($(
         $(#[$about:meta])*
         $variant:ident { $($field:ident : $ty:ty),* $(,)? } = $name:literal => |$state:ident| $body:block
     );* $(;)?) => {
-        /// Everything a macro can do.
-        ///
-        /// Note what is not here: `open`, `save`, `save_as`, `import`, `export`
-        /// and `print`. A macro changes the plan that is in memory and nothing
-        /// else. The planner opens and saves deliberately from the interface,
-        /// which is what makes running somebody else's macro a reversible thing
-        /// rather than a leap of faith: whatever it did, Undo takes it back and
-        /// closing without saving loses it.
-        ///
-        /// It will be tempting to break this for "just export to CSV". Do not.
-        /// The moment one command can write a file, every macro has to be
-        /// trusted before it is run, and the whole safety story goes with it.
-        #[derive(Debug, Clone, PartialEq)]
-        pub enum Cmd {
-            $(
-                $(#[$about])*
-                $variant { $($field: $ty),* }
-            ),*
-        }
-
-        impl Cmd {
-            /// Every name a script may call, in table order.
-            pub const NAMES: &'static [&'static str] = &[$($name),*];
-
-            /// Carry the command out. The single place a macro can touch the plan.
-            ///
-            /// Takes a plain `&mut AppState` rather than a signal, so the whole
-            /// vocabulary can be exercised in tests with no Dioxus runtime.
-            pub fn apply(&self, state: &mut AppState) -> Result<(), MacroError> {
+        impl Apply for Cmd {
+            fn apply(&self, state: &mut AppState) -> Result<(), MacroError> {
                 match self {
                     $(
                         Cmd::$variant { $($field),* } => {
@@ -420,14 +153,60 @@ macro_rules! commands {
                             $body
                         }
                     )*
+                    Cmd::Local(view) => view.apply(state),
                 }
             }
+        }
 
-            /// Render as one line of script text, semicolon and all.
-            pub fn to_script(&self) -> String {
+        /// The script names the table above gives a meaning to, in order.
+        #[cfg(test)]
+        const APPLIED: &[&str] = &[$($name),*];
+    };
+}
+
+/// Build `ViewCmd` and everything that has to agree with it from one list.
+macro_rules! view_commands {
+    ($(
+        $(#[$about:meta])*
+        $variant:ident { $($field:ident : $ty:ty),* $(,)? } = $name:literal => |$state:ident| $body:block
+    );* $(;)?) => {
+        /// The commands this application keeps for itself: what is on screen
+        /// and how it is laid out. None of them changes the plan, which is the
+        /// contract `aop_core::command::VIEW_COMMANDS` publishes for copies
+        /// that draw nothing.
+        #[derive(Debug, Clone, PartialEq)]
+        pub enum ViewCmd {
+            $(
+                $(#[$about])*
+                $variant { $($field: $ty),* }
+            ),*
+        }
+
+        impl ViewCmd {
+            /// Every name a view command may be called by, in table order.
+            pub const NAMES: &'static [&'static str] = &[$($name),*];
+
+            pub fn apply(&self, state: &mut AppState) -> Result<(), MacroError> {
                 match self {
                     $(
-                        Cmd::$variant { $($field),* } => {
+                        ViewCmd::$variant { $($field),* } => {
+                            let $state: &mut AppState = state;
+                            $body
+                        }
+                    )*
+                }
+            }
+        }
+
+        impl LocalCommand for ViewCmd {
+            fn names() -> &'static [&'static str] {
+                ViewCmd::NAMES
+            }
+
+            fn to_script(&self) -> String {
+                match self {
+                    $(
+                        ViewCmd::$variant { $($field),* } => {
                             let args: Vec<String> = vec![$(ScriptArg::render($field)),*];
                             format!("{}({});", $name, args.join(", "))
                         }
@@ -435,36 +214,31 @@ macro_rules! commands {
                 }
             }
 
-            /// The name this command is called by in a script.
-            pub fn fn_name(&self) -> &'static str {
+            fn fn_name(&self) -> &str {
                 match self {
-                    $(Cmd::$variant { .. } => $name),*
+                    $(ViewCmd::$variant { .. } => $name),*
                 }
             }
 
-            /// Rebuild a command from a parsed call. The parser owns line
-            /// numbers, so the message here is about the call alone.
-            pub(super) fn from_call(name: &str, args: &[String]) -> Result<Cmd, String> {
+            fn from_call(name: &str, args: &[String]) -> Option<Result<ViewCmd, String>> {
                 match name {
                     $(
-                        $name => {
+                        $name => Some((|| {
                             const ARGS: &[&str] = &[$(stringify!($field)),*];
                             if args.len() != ARGS.len() {
                                 return Err(arity_message($name, ARGS, args.len()));
                             }
-                            #[allow(unused_mut)]
-                            let mut _taken = args.iter();
-                            Ok(Cmd::$variant {
+                            Ok(ViewCmd::$variant {
                                 $($field: {
-                                    let raw = _taken.next().map(String::as_str).unwrap_or("");
-                                    <$ty as ScriptArg>::parse(raw).map_err(|why| {
+                                    let at = ARGS.iter().position(|arg| *arg == stringify!($field)).unwrap_or(0);
+                                    <$ty as ScriptArg>::parse(args[at].as_str()).map_err(|why| {
                                         format!("{}: {why}", stringify!($field))
                                     })?
                                 }),*
                             })
-                        }
+                        })()),
                     )*
-                    other => Err(format!("there is no command called {other}")),
+                    _ => None,
                 }
             }
         }
@@ -483,7 +257,7 @@ fn arity_message(name: &str, expected: &[&str], given: usize) -> String {
     )
 }
 
-commands! {
+apply_table! {
     // ---- selection ------------------------------------------------------
 
     /// Select one row on its own, dropping whatever else was selected.
@@ -810,92 +584,6 @@ commands! {
         Ok(())
     };
 
-    // ---- view, filter, sort and group ------------------------------------
-
-    /// Switch which view is on screen.
-    SetView { view: ViewKind } = "set_view" => |state| {
-        state.view = *view;
-        Ok(())
-    };
-
-    /// Set the chart timescale.
-    SetZoom { zoom: Zoom } = "set_zoom" => |state| {
-        state.zoom = *zoom;
-        Ok(())
-    };
-
-    /// Pick the timescale that fits the whole plan on screen.
-    ZoomToFit {} = "zoom_to_fit" => |state| {
-        state.zoom_to_fit();
-        Ok(())
-    };
-
-    /// Show only some of the rows.
-    SetFilter { filter: TaskFilter } = "set_filter" => |state| {
-        state.set_filter(filter_key(*filter));
-        Ok(())
-    };
-
-    /// Band the rows by a field, or `none` to stop banding them.
-    GroupBy { field: Option<Field> } = "group_by" => |state| {
-        let key = match field {
-            Some(field) => group_key(*field)?,
-            None => "",
-        };
-        state.set_group_by(key);
-        Ok(())
-    };
-
-    /// Sort sibling blocks by a field, keeping the outline intact.
-    SortBy { field: Field } = "sort_by" => |state| {
-        state.sort_tasks(sort_key(*field)?);
-        Ok(())
-    };
-
-    /// Put a column into the table at a given position, counting from 1.
-    ShowColumn { field: Field, at: Row } = "show_column" => |state| {
-        if state.columns.iter().any(|column| column.field == *field) {
-            return Err(MacroError::ColumnAlreadyShown { field: *field });
-        }
-        let index = at.insert_index(state.columns.len())?;
-        state.insert_column(index, *field);
-        Ok(())
-    };
-
-    /// Take a column back out of the table.
-    HideColumn { field: Field } = "hide_column" => |state| {
-        let Some(index) = state.columns.iter().position(|column| column.field == *field) else {
-            return Err(MacroError::ColumnNotShown { field: *field });
-        };
-        if state.columns.len() <= 1 {
-            return Err(MacroError::LastColumn);
-        }
-        state.remove_column(index);
-        Ok(())
-    };
-
-    /// Put the table back to the Entry columns.
-    ResetColumns {} = "reset_columns" => |state| {
-        state.reset_columns();
-        Ok(())
-    };
-
-    /// Turn one of the view's on-or-off settings on or off.
-    SetViewOption { option: ViewOption, on: bool } = "set_view_option" => |state| {
-        let on = *on;
-        match option {
-            ViewOption::CriticalPath => state.show_critical = on,
-            ViewOption::Timeline => state.show_timeline = on,
-            ViewOption::OutlineNumber => state.show_outline_number = on,
-            ViewOption::Slack => state.show_slack = on,
-            ViewOption::Baseline => state.show_baseline = on,
-            ViewOption::Links => state.show_links = on,
-            ViewOption::BarText => state.bar_text = on,
-            ViewOption::RoundBars => state.round_bars = on,
-        }
-        Ok(())
-    };
-
     // ---- the plan as a whole ---------------------------------------------
 
     /// Record today's dates as the baseline to measure against.
@@ -950,6 +638,104 @@ commands! {
     /// Say something in the status bar. How a macro reports what it did.
     Note { message: String } = "note" => |state| {
         state.note(message.clone());
+        Ok(())
+    };
+
+    /// Make a change no other command names, written down as what it left
+    /// different. Recorded for the dialogs' edits so the log and the other
+    /// copies of the plan get them; not something anyone types.
+    Patch { change: aop_core::patch::Patch } = "patch" => |state| {
+        state.apply_patch(change).map_err(|why| MacroError::Refused {
+            what: "Change".to_string(),
+            why: why.to_string(),
+        })
+    };
+}
+
+view_commands! {
+
+    /// Switch which view is on screen.
+    SetView { view: ViewKind } = "set_view" => |state| {
+        state.view = *view;
+        Ok(())
+    };
+
+    /// Set the chart timescale.
+    SetZoom { zoom: Zoom } = "set_zoom" => |state| {
+        state.zoom = *zoom;
+        Ok(())
+    };
+
+    /// Pick the timescale that fits the whole plan on screen.
+    ZoomToFit {} = "zoom_to_fit" => |state| {
+        state.zoom_to_fit();
+        Ok(())
+    };
+
+    /// Show only some of the rows.
+    SetFilter { filter: TaskFilter } = "set_filter" => |state| {
+        state.set_filter(filter_key(*filter));
+        Ok(())
+    };
+
+    /// Band the rows by a field, or `none` to stop banding them.
+    GroupBy { field: Option<Field> } = "group_by" => |state| {
+        let key = match field {
+            Some(field) => group_key(*field)?,
+            None => "",
+        };
+        state.set_group_by(key);
+        Ok(())
+    };
+
+    /// Sort the task views by a field, ascending, keeping the outline and
+    /// the IDs, as Project's Sort does unless told to renumber.
+    SortBy { field: Field } = "sort_by" => |state| {
+        state.set_view_sort(aop_core::tables::SortSpec::by(*field, false));
+        Ok(())
+    };
+
+    /// Put a column into the table at a given position, counting from 1.
+    ShowColumn { field: ColumnKey, at: Row } = "show_column" => |state| {
+        if state.columns.iter().any(|column| column.key == *field) {
+            return Err(MacroError::ColumnAlreadyShown { field: *field });
+        }
+        let index = at.insert_index(state.columns.len())?;
+        state.insert_column(index, *field);
+        Ok(())
+    };
+
+    /// Take a column back out of the table.
+    HideColumn { field: ColumnKey } = "hide_column" => |state| {
+        let Some(index) = state.columns.iter().position(|column| column.key == *field) else {
+            return Err(MacroError::ColumnNotShown { field: *field });
+        };
+        if state.columns.len() <= 1 {
+            return Err(MacroError::LastColumn);
+        }
+        state.remove_column(index);
+        Ok(())
+    };
+
+    /// Put the table back to the Entry columns.
+    ResetColumns {} = "reset_columns" => |state| {
+        state.reset_columns();
+        Ok(())
+    };
+
+    /// Turn one of the view's on-or-off settings on or off.
+    SetViewOption { option: ViewOption, on: bool } = "set_view_option" => |state| {
+        let on = *on;
+        match option {
+            ViewOption::CriticalPath => state.show_critical = on,
+            ViewOption::Timeline => state.show_timeline = on,
+            ViewOption::OutlineNumber => state.show_outline_number = on,
+            ViewOption::Slack => state.show_slack = on,
+            ViewOption::Baseline => state.show_baseline = on,
+            ViewOption::Links => state.show_links = on,
+            ViewOption::BarText => state.bar_text = on,
+            ViewOption::RoundBars => state.round_bars = on,
+        }
         Ok(())
     };
 }
@@ -1062,22 +848,12 @@ fn group_key(field: Field) -> Result<&'static str, MacroError> {
     }
 }
 
-/// The key `AppState::sort_tasks` matches on.
-fn sort_key(field: Field) -> Result<&'static str, MacroError> {
-    match field {
-        Field::Start => Ok("start"),
-        Field::Finish => Ok("finish"),
-        Field::Duration => Ok("duration"),
-        Field::Cost => Ok("cost"),
-        Field::Name => Ok("name"),
-        other => Err(MacroError::CannotSortBy { field: other }),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::macros::script;
+    use aop_core::{LinkType, TaskMode};
+    use chrono::NaiveDateTime;
 
     /// One of every command, so the round trip test cannot quietly skip any.
     ///
@@ -1164,32 +940,51 @@ mod tests {
                 field: ResourceField::Rate,
                 value: "75".to_string(),
             },
-            Cmd::SetView {
+            ViewCmd::SetView {
                 view: ViewKind::TrackingGantt,
-            },
-            Cmd::SetZoom { zoom: Zoom::Weeks },
-            Cmd::ZoomToFit {},
-            Cmd::SetFilter {
+            }
+            .into(),
+            ViewCmd::SetZoom { zoom: Zoom::Weeks }.into(),
+            ViewCmd::ZoomToFit {}.into(),
+            ViewCmd::SetFilter {
                 filter: TaskFilter::Critical,
-            },
-            Cmd::GroupBy {
+            }
+            .into(),
+            ViewCmd::GroupBy {
                 field: Some(Field::ResourceNames),
-            },
-            Cmd::SortBy {
+            }
+            .into(),
+            ViewCmd::SortBy {
                 field: Field::Start,
-            },
-            Cmd::ShowColumn {
-                field: Field::Cost,
+            }
+            .into(),
+            ViewCmd::ShowColumn {
+                field: ColumnKey::Core(Field::Cost),
                 at: Row(5),
-            },
-            Cmd::HideColumn {
-                field: Field::Cost,
-            },
-            Cmd::ResetColumns {},
-            Cmd::SetViewOption {
+            }
+            .into(),
+            ViewCmd::ShowColumn {
+                field: ColumnKey::Task(crate::taskfields::TaskField::Custom(aop_core::custom::Slot::new(
+                    aop_core::custom::CustomKind::Text,
+                    3,
+                ))),
+                at: Row(2),
+            }
+            .into(),
+            ViewCmd::HideColumn {
+                field: ColumnKey::Core(Field::Cost),
+            }
+            .into(),
+            ViewCmd::HideColumn {
+                field: ColumnKey::Task(crate::taskfields::TaskField::OutlineCode(4)),
+            }
+            .into(),
+            ViewCmd::ResetColumns {}.into(),
+            ViewCmd::SetViewOption {
                 option: ViewOption::CriticalPath,
                 on: true,
-            },
+            }
+            .into(),
             Cmd::SetBaseline {},
             Cmd::ClearBaseline {},
             Cmd::SetProjectStart { date },
@@ -1200,16 +995,38 @@ mod tests {
             Cmd::Note {
                 message: "Half done".to_string(),
             },
+            Cmd::Patch {
+                change: {
+                    let mut before = aop_core::Project::blank(chrono::NaiveDate::from_ymd_opt(2026, 1, 5).unwrap().and_hms_opt(8, 0, 0).unwrap());
+                    before.push_task("Pour", aop_core::MINUTES_PER_DAY);
+                    let mut after = before.clone();
+                    after.tasks[0].priority = 800;
+                    aop_core::patch::Patch::between(&mut before, &mut after)
+                },
+            },
         ]
     }
 
     #[test]
     fn the_examples_cover_every_command_in_the_table() {
-        let mut named: Vec<&str> = every_command().iter().map(|cmd| cmd.fn_name()).collect();
+        let examples = every_command();
+        let mut named: Vec<&str> = examples.iter().map(|cmd| cmd.fn_name()).collect();
         named.sort_unstable();
-        let mut expected = Cmd::NAMES.to_vec();
+        // Some commands have more than one example, one per shape of argument.
+        named.dedup();
+        let mut expected = Cmd::names();
         expected.sort_unstable();
         assert_eq!(named, expected, "a command has no example to test with");
+    }
+
+    #[test]
+    fn every_shared_command_has_a_meaning_here_in_the_same_order() {
+        assert_eq!(APPLIED, Cmd::NAMES, "the apply table and aop_core's vocabulary have parted");
+    }
+
+    #[test]
+    fn the_view_commands_are_the_ones_aop_core_lets_a_server_skip() {
+        assert_eq!(ViewCmd::NAMES, aop_core::command::VIEW_COMMANDS);
     }
 
     #[test]
@@ -1237,7 +1054,7 @@ mod tests {
 
     #[test]
     fn no_two_commands_answer_to_the_same_name() {
-        let mut names = Cmd::NAMES.to_vec();
+        let mut names = Cmd::names();
         names.sort_unstable();
         let before = names.len();
         names.dedup();
@@ -1251,7 +1068,7 @@ mod tests {
         // means every macro has to be trusted before it is run.
         for banned in ["open", "save", "save_as", "import", "export", "print"] {
             assert!(
-                !Cmd::NAMES.contains(&banned),
+                !Cmd::names().contains(&banned),
                 "{banned} lets a macro reach the disk"
             );
         }
@@ -1291,15 +1108,15 @@ mod tests {
     fn rows_are_one_based_at_the_boundary_and_zero_based_after_it() {
         assert_eq!(Row(1).index(5), Ok(0));
         assert_eq!(Row(5).index(5), Ok(4));
-        assert_eq!(Row(0).index(5), Err(MacroError::RowsCountFromOne));
+        assert_eq!(Row(0).index(5).map_err(MacroError::from), Err(MacroError::RowsCountFromOne));
         assert_eq!(
-            Row(6).index(5),
+            Row(6).index(5).map_err(MacroError::from),
             Err(MacroError::NoSuchRow { row: 6, rows: 5 })
         );
         // A position to insert at may sit one past the end; a row may not.
         assert_eq!(Row(6).insert_index(5), Ok(5));
         assert_eq!(
-            Row(7).insert_index(5),
+            Row(7).insert_index(5).map_err(MacroError::from),
             Err(MacroError::NoSuchRow { row: 7, rows: 5 })
         );
     }

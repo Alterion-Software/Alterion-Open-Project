@@ -48,6 +48,57 @@ pub struct Offer {
 /// unreachable.
 pub type Handed<T> = (Session, Result<T, String>);
 
+/// What a call to a Collaborate server is made with.
+///
+/// Two kinds of key open the same protocol. An Alterion server takes the
+/// signed in session, which renews itself and so has to travel with the work
+/// and come back, exactly as before. A DuneSpan takes the token the person
+/// pasted, which never renews and is simply copied: there is no refresh token
+/// to spend twice, so there is nothing a second copy could break.
+///
+/// Which one a server takes is decided once, by [`crate::cloud::dunespan::key_for`],
+/// so a token is never sent to a server that did not issue it.
+///
+/// The session is boxed because it is many times the size of a token, and a
+/// pass is moved across a thread and back on every call.
+pub enum Pass {
+    Account(Box<Session>),
+    DuneSpan(String),
+}
+
+/// Written out by hand so the token cannot reach a log through a stray `{:?}`.
+impl std::fmt::Debug for Pass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Pass::Account(session) => f.debug_tuple("Account").field(session).finish(),
+            Pass::DuneSpan(_) => f.write_str("DuneSpan((withheld))"),
+        }
+    }
+}
+
+impl Pass {
+    /// A token that will still be good when the call lands.
+    fn token(&mut self) -> Result<String, String> {
+        match self {
+            Pass::Account(session) => token_for(session),
+            Pass::DuneSpan(token) => Ok(token.clone()),
+        }
+    }
+
+    /// Who the server will think this is, for the messages that have to say.
+    /// A DuneSpan token carries no address this copy can read.
+    fn signs_in_as(&self) -> Option<String> {
+        match self {
+            Pass::Account(session) => Some(session.account().email.clone()),
+            Pass::DuneSpan(_) => None,
+        }
+    }
+}
+
+/// A pass, and whatever the work came back with. The pass is first for the
+/// same reason the session is in [`Handed`].
+pub type Carried<T> = (Pass, Result<T, String>);
+
 /// Get a token that will still be good when the call lands.
 ///
 /// Renewing here rather than at the call site is the whole reason these
@@ -68,10 +119,10 @@ fn token_for(session: &mut Session) -> Result<String, String> {
 /// one of those is a reason to try again and the other is a reason to stop
 /// keeping a copy of a plan nobody can sync. So the error comes back as
 /// itself rather than as a sentence about itself.
-pub fn sync(mut session: Session, offer: Offer) -> (Session, Result<Pushed, collab::CollabError>) {
-    let token = match token_for(&mut session) {
+pub fn sync(mut pass: Pass, offer: Offer) -> (Pass, Result<Pushed, collab::CollabError>) {
+    let token = match pass.token() {
         Ok(token) => token,
-        Err(why) => return (session, Err(collab::CollabError::Refused(why))),
+        Err(why) => return (pass, Err(collab::CollabError::Refused(why))),
     };
 
     let pushed = collab::push(
@@ -96,7 +147,7 @@ pub fn sync(mut session: Session, offer: Offer) -> (Session, Result<Pushed, coll
         let _ = collab::put_snapshot(&offer.server, &token, &offer.project, *head, &offer.plan);
     }
 
-    (session, pushed)
+    (pass, pushed)
 }
 
 /// Put a fresh whole plan on the server, because it asked for one.
@@ -105,30 +156,30 @@ pub fn sync(mut session: Session, offer: Offer) -> (Session, Result<Pushed, coll
 /// engine to replay them with, so it cannot fold its own log into a plan and
 /// asks whoever it is talking to. Nothing waits on the answer.
 pub fn snapshot(
-    mut session: Session,
+    mut pass: Pass,
     server: String,
     project: String,
     head: i64,
     plan: Project,
-) -> Handed<()> {
-    let token = match token_for(&mut session) {
+) -> Carried<()> {
+    let token = match pass.token() {
         Ok(token) => token,
-        Err(why) => return (session, Err(why)),
+        Err(why) => return (pass, Err(why)),
     };
     let outcome = collab::put_snapshot(&server, &token, &project, head, &plan)
         .map(|_| ())
         .map_err(|error| error.to_string());
-    (session, outcome)
+    (pass, outcome)
 }
 
 /// Fetch a whole plan, for when replaying is no longer possible.
-pub fn fetch(mut session: Session, server: String, project: String) -> Handed<Fetched> {
-    let token = match token_for(&mut session) {
+pub fn fetch(mut pass: Pass, server: String, project: String) -> Carried<Fetched> {
+    let token = match pass.token() {
         Ok(token) => token,
-        Err(why) => return (session, Err(why)),
+        Err(why) => return (pass, Err(why)),
     };
     let outcome = collab::snapshot(&server, &token, &project).map_err(|error| error.to_string());
-    (session, outcome)
+    (pass, outcome)
 }
 
 /// Fetch the plan a link names, claiming an invitation if that is what is in
@@ -159,25 +210,55 @@ pub fn fetch(mut session: Session, server: String, project: String) -> Handed<Fe
 /// there, and that is on purpose: telling them apart would confirm which ids
 /// are real to anybody who tried a few. So the message covers both, because
 /// both are true as far as anybody here can tell.
-pub fn open(mut session: Session, server: String, project: String) -> Handed<Fetched> {
-    let token = match token_for(&mut session) {
+pub fn open(mut pass: Pass, server: String, project: String) -> Carried<Opened> {
+    let token = match pass.token() {
         Ok(token) => token,
-        Err(why) => return (session, Err(why)),
+        Err(why) => return (pass, Err(why)),
     };
     // The address the invitation would have to name. It is this account's own,
     // read from the sign in rather than asked for, and saying it is the whole
     // difference between "you are not a member" and a message somebody can act
     // on without a second conversation.
-    let signs_in_as = session.account().email.clone();
+    let signs_in_as = pass.signs_in_as();
 
-    let outcome = match collab::snapshot(&server, &token, &project) {
-        Ok(plan) => Ok(plan),
-        Err(collab::CollabError::NoSuchProject | collab::CollabError::NotAllowed) => {
-            claim_then_open(&server, &token, &project, &signs_in_as)
+    let fetched = match (collab::snapshot(&server, &token, &project), signs_in_as) {
+        (Ok(plan), _) => Ok(plan),
+        (
+            Err(collab::CollabError::NoSuchProject | collab::CollabError::NotAllowed),
+            Some(signs_in_as),
+        ) => claim_then_open(&server, &token, &project, &signs_in_as),
+        // DuneSpan has no invitations to claim: who is in a project is
+        // arranged on DuneSpan's own page, so that is where to send somebody.
+        (Err(collab::CollabError::NoSuchProject | collab::CollabError::NotAllowed), None) => {
+            Err(format!(
+                "DuneSpan at {} would not give you that plan. Either it is not there or your \
+                 DuneSpan account is not on its team: DuneSpan answers the same way for both. \
+                 Ask whoever runs the project to add you on DuneSpan, then try again.",
+                crate::cloud::dunespan::origin_of(&server)
+            ))
         }
-        Err(other) => Err(other.to_string()),
+        (Err(other), _) => Err(other.to_string()),
     };
-    (session, outcome)
+    // What this account may do with the plan, asked once it is known to be
+    // theirs. Read only is not something the snapshot says, and finding it
+    // out from the first refused push would have a viewer's edits offered and
+    // refused on a loop. A server that does not answer is no news.
+    let outcome = fetched.map(|fetched| Opened {
+        fetched,
+        role: collab::about(&server, &token, &project)
+            .ok()
+            .map(|standing| standing.role)
+            .filter(|role| !role.is_empty()),
+    });
+    (pass, outcome)
+}
+
+/// A plan fetched to be opened, and what this account may do with it.
+#[derive(Debug, Clone)]
+pub struct Opened {
+    pub fetched: Fetched,
+    /// owner, editor or viewer, when the server said.
+    pub role: Option<String>,
 }
 
 /// Present this account for a plan it could not open, and try again if that
@@ -221,13 +302,13 @@ fn claim_then_open(
 }
 
 /// Who a plan is shared with.
-pub fn sharing(mut session: Session, server: String, project: String) -> Handed<collab::Sharing> {
-    let token = match token_for(&mut session) {
+pub fn sharing(mut pass: Pass, server: String, project: String) -> Carried<collab::Sharing> {
+    let token = match pass.token() {
         Ok(token) => token,
-        Err(why) => return (session, Err(why)),
+        Err(why) => return (pass, Err(why)),
     };
     let outcome = collab::sharing(&server, &token, &project).map_err(|error| error.to_string());
-    (session, outcome)
+    (pass, outcome)
 }
 
 /// Everything a change to the sharing needs, gathered before the work is
@@ -251,14 +332,14 @@ pub enum Adjust {
 /// server made, is one that disagrees with the server the first time two
 /// people manage a plan at once.
 pub fn adjust(
-    mut session: Session,
+    mut pass: Pass,
     server: String,
     project: String,
     adjust: Adjust,
-) -> Handed<collab::Sharing> {
-    let token = match token_for(&mut session) {
+) -> Carried<collab::Sharing> {
+    let token = match pass.token() {
         Ok(token) => token,
-        Err(why) => return (session, Err(why)),
+        Err(why) => return (pass, Err(why)),
     };
 
     let made = match &adjust {
@@ -267,26 +348,26 @@ pub fn adjust(
         Adjust::Remove { subject } => collab::remove_member(&server, &token, &project, subject),
     };
     if let Err(error) = made {
-        return (session, Err(error.to_string()));
+        return (pass, Err(error.to_string()));
     }
 
     let outcome = collab::sharing(&server, &token, &project).map_err(|error| error.to_string());
-    (session, outcome)
+    (pass, outcome)
 }
 
 /// Put this plan on the server for the first time.
 pub fn publish(
-    mut session: Session,
+    mut pass: Pass,
     server: String,
     name: String,
     plan: Project,
-) -> Handed<Created> {
-    let token = match token_for(&mut session) {
+) -> Carried<Created> {
+    let token = match pass.token() {
         Ok(token) => token,
-        Err(why) => return (session, Err(why)),
+        Err(why) => return (pass, Err(why)),
     };
     let outcome = collab::create(&server, &token, &name, &plan).map_err(|error| error.to_string());
-    (session, outcome)
+    (pass, outcome)
 }
 
 /// Ask the server where this plan has got to.
@@ -294,13 +375,13 @@ pub fn publish(
 /// Asked rather than assumed: "nothing has changed here since I last pushed"
 /// is a different claim from "the server agrees this is the latest version",
 /// and only one of them is worth showing a planner.
-pub fn standing(mut session: Session, server: String, project: String) -> Handed<Standing> {
-    let token = match token_for(&mut session) {
+pub fn standing(mut pass: Pass, server: String, project: String) -> Carried<Standing> {
+    let token = match pass.token() {
         Ok(token) => token,
-        Err(why) => return (session, Err(why)),
+        Err(why) => return (pass, Err(why)),
     };
     let outcome = collab::about(&server, &token, &project).map_err(|error| error.to_string());
-    (session, outcome)
+    (pass, outcome)
 }
 
 /// A token to open the live socket with, and what the server says it speaks.
@@ -316,15 +397,27 @@ pub fn standing(mut session: Session, server: String, project: String) -> Handed
 /// own. It is asked here, before the socket exists, so nothing has to be
 /// undone when the answer is no, and the health endpoint carries no token, so
 /// it costs one unauthenticated request on a wait that was happening anyway.
+///
+/// The role is asked for in the same wait, for the same reason: a viewer's
+/// socket is welcome to watch, and the work it would offer is refused every
+/// time. Knowing before the socket opens is what keeps this copy from offering
+/// it on a loop.
 pub fn live_token(
-    mut session: Session,
+    mut pass: Pass,
     server: String,
-) -> Handed<(String, crate::cloud::health::Speaks)> {
+    project: String,
+) -> Carried<(String, crate::cloud::health::Speaks, Option<String>)> {
     // The token first, so a session that cannot be renewed fails on the thing
     // that actually stopped it rather than on a health check.
-    let outcome =
-        token_for(&mut session).map(|token| (token, crate::cloud::health::speaks_streaming(&server)));
-    (session, outcome)
+    let outcome = pass.token().map(|token| {
+        let speaks = crate::cloud::health::speaks_streaming(&server);
+        let role = collab::about(&server, &token, &project)
+            .ok()
+            .map(|standing| standing.role)
+            .filter(|role| !role.is_empty());
+        (token, speaks, role)
+    });
+    (pass, outcome)
 }
 
 /// Read the account's details again, for when they may have been changed.

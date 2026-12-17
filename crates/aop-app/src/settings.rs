@@ -5,23 +5,22 @@
 //! deliberately kept out of the `.aprj` file, since a plan sent to someone else
 //! should not carry the author's palette or their name over the top of theirs.
 //!
-//! The format is plain `key = value` under `[section]` headers, so it can be
-//! read and corrected in any editor without the application. Anything
-//! unrecognised is left alone rather than treated as an error: a settings file
-//! from a newer build should not stop an older one from starting.
+//! The file, its folder and every section the Alterion applications share
+//! (who you are, the theme, the account, the licence, updates, fonts) are the
+//! shell's, in `alterion_shell::settings`. What is Open Project's own is here:
+//! how dates read, what the chart shows, the sync server, the AI assistant,
+//! and the keyboard bindings.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::ops::{Deref, DerefMut};
 
-use crate::theme::ThemeChoice;
+use alterion_shell::settings::{CoreSettings, Values};
+pub use alterion_shell::settings::{config_root, is_skipped};
 
-/// Everything remembered between sessions.
+/// Everything remembered between sessions: the shared settings, and the
+/// scheduler's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    pub user_name: String,
-    pub user_initials: String,
-    pub company: String,
-    pub theme: ThemeChoice,
+    pub core: CoreSettings,
     pub date_format: usize,
     pub show_timeline: bool,
     pub show_outline_number: bool,
@@ -42,67 +41,18 @@ pub struct Settings {
     /// Whether annotation shapes are drawn over the chart. A per view choice
     /// in Project too, kept with the planner rather than in the plan.
     pub show_drawings: bool,
-
-    // ---- Alterion Collaborate -------------------------------------------
-    /// Where the identity provider lives. Everything else about it is read
-    /// from its own discovery document, so somebody running their own only
-    /// changes this one line.
-    ///
-    /// Empty until somebody fills it in, and deliberately so. The provider is
-    /// self hosted and self deployable, so any address shipped here would be
-    /// somebody else's server signing in every planner who never looked at the
-    /// setting. There is no address that is right for everyone, so there is
-    /// none.
-    pub idp_issuer: String,
-    /// How this application identifies itself to that provider. Not a secret:
-    /// a desktop application is a public client and proves itself with PKCE
-    /// rather than with something it would have to hide on disk. Issued by
-    /// whoever runs the provider, so it is empty until they say what it is.
-    pub idp_client_id: String,
-    /// The page a person manages their own account on, at the provider.
-    ///
-    /// Empty means "under the issuer", which is what nearly every deployment
-    /// wants and what nobody should have to fill in. It is here at all because
-    /// the provider is self hosted: whoever runs one can put its account page
-    /// wherever they like, and nothing in the discovery document says where.
-    pub idp_account_url: String,
     /// Where the sync server lives. A different address from the provider:
     /// one signs people in, the other keeps plans, and a deployment can put
     /// them on different machines.
     pub collaborate_server: String,
-    /// Whether to offer signing in and syncing at all.
-    pub collaborate: bool,
-
-    // ---- the licence, and what changed ----------------------------------
-    /// The version whose licence was acknowledged. Empty until somebody has,
-    /// and that emptiness is the whole record: absent means show it, present
-    /// means never again.
-    pub licence_acknowledged: String,
-    /// When that happened, as RFC 3339. Kept beside the version rather than
-    /// instead of it, since "which licence" and "when" are two different facts
-    /// and a record holding one of them answers half the question.
-    pub licence_acknowledged_at: String,
-    /// The version this copy last finished starting as. Empty on a first run,
-    /// which is how a first run is told from an update: nothing changed for
-    /// somebody who never had the previous one.
-    pub last_version: String,
-    /// Whether what changed is shown after an update.
-    pub patch_notes: bool,
-    /// Whether the support page is offered after an update. Its own key, and
-    /// deliberately so: silencing one must never silence the other.
-    pub support_page: bool,
-    /// Whether to look for a newer release at all. Honoured everywhere,
-    /// including the check made at start up.
-    pub update_check: bool,
-    /// The one version somebody asked never to be offered again. Empty until
-    /// they do, and that emptiness is the whole record.
-    ///
-    /// The version rather than a flag, and that is the point of the key. A
-    /// flag would either silence every release after it or need clearing at
-    /// some moment nobody could name, whereas a version answers exactly one
-    /// question: is the release that was just found this one. Anything newer
-    /// is a different release and is still offered.
-    pub skip_version: String,
+    /// Whether an AI assistant may connect at all, through the local endpoint
+    /// that `alterion-mcp` reaches. Off refuses every connection before
+    /// anything is asked or read.
+    pub ai_access: bool,
+    /// Whether the planner chose "Always allow", so a connection is let in
+    /// without asking. Never set except by that choice, and Forget in Options
+    /// clears it.
+    pub ai_always_allow: bool,
     /// Only the bindings the user has changed. Defaults are left out so a later
     /// release can improve one and have it reach anyone who never touched it.
     pub keys: crate::keymap::Keymap,
@@ -111,13 +61,13 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            user_name: String::new(),
-            user_initials: String::new(),
-            company: String::new(),
-            theme: ThemeChoice::default(),
+            core: CoreSettings::default(),
             date_format: 0,
             show_timeline: true,
             show_outline_number: false,
+            // Marking the critical path everywhere by default turns the whole
+            // plan red, which says nothing about which parts matter.
+            show_critical: false,
             grid_rows: true,
             grid_columns: true,
             grid_status_date: true,
@@ -125,83 +75,29 @@ impl Default for Settings {
             show_links: true,
             bar_text: true,
             show_drawings: true,
-            idp_issuer: String::new(),
-            idp_client_id: String::new(),
-            idp_account_url: String::new(),
             collaborate_server: String::new(),
-            // Off until somebody asks for it. A planner who never signs in
-            // should never be shown a sign in button.
-            collaborate: false,
-            licence_acknowledged: String::new(),
-            licence_acknowledged_at: String::new(),
-            last_version: String::new(),
-            // Both on, and both refusable. What changed is worth reading once
-            // per release; the ask for help is worth making once and then
-            // never again if the answer was no.
-            patch_notes: true,
-            support_page: true,
-            update_check: true,
-            // Nothing skipped until somebody skips something.
-            skip_version: String::new(),
-            // Marking the critical path everywhere by default turns the whole
-            // plan red, which says nothing about which parts matter.
-            show_critical: false,
+            // On, so connecting an assistant works the first time it is tried;
+            // nothing is read until the planner says yes in the window, and
+            // that question is not skipped until they choose Always allow.
+            ai_access: true,
+            ai_always_allow: false,
             keys: crate::keymap::Keymap::default(),
         }
     }
 }
 
-/// The folder this application keeps everything of its own in.
-///
-/// One answer, because there were six and every one of them was Unix only:
-/// `XDG_CONFIG_HOME`, or `HOME/.config`. Windows sets neither, so all six
-/// returned `None` there and the settings, the recent list, the added
-/// dictionary words, the crash recovery snapshots and the port file the
-/// single instance check depends on were silently never written. Nothing
-/// failed; everything simply forgot itself on every launch.
-///
-/// `APPDATA` is where Windows keeps exactly this kind of file, and it roams
-/// with the account. The Unix answer is unchanged, so nobody's existing
-/// settings move.
-pub fn config_root() -> Option<PathBuf> {
-    resolve_config_root(
-        cfg!(windows),
-        |name| std::env::var_os(name).map(PathBuf::from),
-        crate::state::home_dir(),
-    )
-}
+impl Deref for Settings {
+    type Target = CoreSettings;
 
-/// The decision behind [`config_root`], with the platform and the environment
-/// handed in.
-///
-/// Separated so it can be tested at all. `cfg!(windows)` is a constant on any
-/// one machine, so the branch that broke every Windows install could not be
-/// exercised from the machine it was written on, which is exactly how it
-/// shipped. Passing both in means both answers are checked everywhere.
-fn resolve_config_root(
-    windows: bool,
-    var: impl Fn(&str) -> Option<PathBuf>,
-    home: Option<PathBuf>,
-) -> Option<PathBuf> {
-    let present = |name: &str| var(name).filter(|path| !path.as_os_str().is_empty());
-
-    if windows {
-        if let Some(appdata) = present("APPDATA") {
-            return Some(appdata.join("Alterion Open Project"));
-        }
-        // Last resort, and better than forgetting everything: the usual place
-        // beside the profile rather than nowhere at all.
-        return home.map(|home| {
-            home.join("AppData").join("Roaming").join("Alterion Open Project")
-        });
+    fn deref(&self) -> &CoreSettings {
+        &self.core
     }
-    let base = present("XDG_CONFIG_HOME").or_else(|| home.map(|home| home.join(".config")))?;
-    Some(base.join("alterion-open-project"))
 }
 
-/// Where the file lives.
-pub fn path() -> Option<PathBuf> {
-    config_root().map(|dir| dir.join("config.cfg"))
+impl DerefMut for Settings {
+    fn deref_mut(&mut self) -> &mut CoreSettings {
+        &mut self.core
+    }
 }
 
 impl Settings {
@@ -210,19 +106,8 @@ impl Settings {
     /// The comments are the point: this is a file people are invited to edit,
     /// so it says what each section is for rather than being a bare dump.
     pub fn to_text(&self) -> String {
-        format!(
-            "# Alterion Open Project settings\n\
-             # Edited by hand is fine. Unknown keys are ignored.\n\
-             \n\
-             [general]\n\
-             user_name = {}\n\
-             user_initials = {}\n\
-             company = {}\n\
-             \n\
-             [appearance]\n\
-             # system, light or dark. system follows the desktop.\n\
-             theme = {}\n\
-             date_format = {}\n\
+        let own = format!(
+            "date_format = {}\n\
              \n\
              [view]\n\
              timeline = {}\n\
@@ -241,46 +126,16 @@ impl Settings {
              show_drawings = {}\n\
              \n\
              [collaborate]\n\
-             # The identity provider to sign in against. Self hosted providers\n\
-             # work by changing this alone: everything else is read from its\n\
-             # own discovery document. There is no default, because there is no\n\
-             # address that would be right for everybody.\n\
-             collaborate = {}\n\
-             idp_issuer = {}\n\
-             idp_client_id = {}\n\
-             # Where Manage account opens. Left empty it is the issuer's own\n\
-             # account page, which is where it lives unless a deployment has\n\
-             # moved it.\n\
-             idp_account_url = {}\n\
              # The sync server that keeps the plans. Its own address, since it\n\
              # need not live on the same machine as the provider.\n\
              collaborate_server = {}\n\
              \n\
-             [licence]\n\
-             # Which version's licence was acknowledged, and when. Delete both\n\
-             # lines to be shown it again on the next start.\n\
-             acknowledged = {}\n\
-             acknowledged_at = {}\n\
-             \n\
-             [updates]\n\
-             # The version this copy last started as. What changed is shown\n\
-             # when this and the running version differ, and only then.\n\
-             last_version = {}\n\
-             patch_notes = {}\n\
-             # Whether to offer the support page after an update. Separate\n\
-             # from patch_notes on purpose: turning one off leaves the other.\n\
-             support_page = {}\n\
-             # Whether to look for a newer release at all.\n\
-             update_check = {}\n\
-             # One version you chose to skip, and only that one. A release\n\
-             # newer than it is still offered. Delete this line to be offered\n\
-             # it again.\n\
-             skip_version = {}\n\
-             {}",
-            self.user_name,
-            self.user_initials,
-            self.company,
-            self.theme.label().to_ascii_lowercase(),
+             [assistant]\n\
+             # Whether an AI assistant (through alterion-mcp) may connect at all.\n\
+             ai_access = {}\n\
+             # Let it in without asking. Set by choosing Always allow; set it\n\
+             # back to false, or press Forget in Options, to be asked again.\n\
+             ai_always_allow = {}\n",
             self.date_format,
             self.show_timeline,
             self.show_outline_number,
@@ -292,20 +147,11 @@ impl Settings {
             self.show_links,
             self.bar_text,
             self.show_drawings,
-            self.collaborate,
-            self.idp_issuer,
-            self.idp_client_id,
-            self.idp_account_url,
             self.collaborate_server,
-            self.licence_acknowledged,
-            self.licence_acknowledged_at,
-            self.last_version,
-            self.patch_notes,
-            self.support_page,
-            self.update_check,
-            self.skip_version,
-            self.keyboard_section(),
-        )
+            self.ai_access,
+            self.ai_always_allow,
+        );
+        self.core.to_text(&own, &self.keyboard_section())
     }
 
     /// The keyboard section, listing only what has been changed.
@@ -334,98 +180,37 @@ impl Settings {
     /// A malformed line is skipped rather than failing the parse. Refusing to
     /// start over one bad line in a preferences file would be a poor trade.
     pub fn from_text(text: &str) -> Self {
-        let mut values: BTreeMap<String, String> = BTreeMap::new();
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
-                continue;
-            }
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            values.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
+        let values = Values::parse(text);
+        let mut settings = Settings { core: CoreSettings::read(&values), ..Settings::default() };
+        // Before the settings were shared, whether to offer signing in was
+        // `collaborate`, under [collaborate]. A file written then still says
+        // so, and only says so: `sign_in` wins once it is there.
+        if values.text("sign_in").is_none() {
+            settings.core.sign_in = values.flag("collaborate", settings.core.sign_in);
         }
-
-        let mut settings = Settings::default();
-        let text_of = |key: &str| values.get(key).cloned();
-        let flag = |key: &str, fallback: bool| {
-            values
-                .get(key)
-                .map(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "yes" | "1" | "on"))
-                .unwrap_or(fallback)
-        };
-
-        if let Some(value) = text_of("user_name") {
-            settings.user_name = value;
-        }
-        if let Some(value) = text_of("user_initials") {
-            settings.user_initials = value;
-        }
-        if let Some(value) = text_of("company") {
-            settings.company = value;
-        }
-        if let Some(value) = text_of("theme") {
-            // Written lower case, matched however it comes back.
-            let label = ThemeChoice::ORDER
-                .into_iter()
-                .find(|choice| choice.label().eq_ignore_ascii_case(&value));
-            settings.theme = label.unwrap_or_default();
-        }
-        if let Some(value) = text_of("date_format").and_then(|v| v.parse().ok()) {
+        if let Some(value) = values.text("date_format").and_then(|v| v.parse().ok()) {
             settings.date_format = value;
         }
         // Anything named after an action is a binding; everything else has
-        // already been taken above.
-        for (key, value) in &values {
+        // already been taken above or below.
+        for (key, value) in values.iter() {
             settings.keys.set_from_config(key, value);
         }
-
-        settings.show_timeline = flag("timeline", settings.show_timeline);
-        settings.show_outline_number = flag("outline_numbers", settings.show_outline_number);
-        settings.show_critical = flag("critical_path", settings.show_critical);
-        settings.grid_rows = flag("grid_rows", settings.grid_rows);
-        settings.grid_columns = flag("grid_columns", settings.grid_columns);
-        settings.grid_status_date = flag("grid_status_date", settings.grid_status_date);
-        settings.round_bars = flag("round_bars", settings.round_bars);
-        settings.show_links = flag("show_links", settings.show_links);
-        settings.bar_text = flag("bar_text", settings.bar_text);
-        settings.show_drawings = flag("show_drawings", settings.show_drawings);
-        settings.collaborate = flag("collaborate", settings.collaborate);
-        if let Some(value) = text_of("idp_issuer").filter(|v| !v.trim().is_empty()) {
-            settings.idp_issuer = value;
-        }
-        if let Some(value) = text_of("idp_client_id").filter(|v| !v.trim().is_empty()) {
-            settings.idp_client_id = value;
-        }
-        if let Some(value) = text_of("idp_account_url").filter(|v| !v.trim().is_empty()) {
-            settings.idp_account_url = value;
-        }
-        if let Some(value) = text_of("collaborate_server").filter(|v| !v.trim().is_empty()) {
+        settings.show_timeline = values.flag("timeline", settings.show_timeline);
+        settings.show_outline_number = values.flag("outline_numbers", settings.show_outline_number);
+        settings.show_critical = values.flag("critical_path", settings.show_critical);
+        settings.grid_rows = values.flag("grid_rows", settings.grid_rows);
+        settings.grid_columns = values.flag("grid_columns", settings.grid_columns);
+        settings.grid_status_date = values.flag("grid_status_date", settings.grid_status_date);
+        settings.round_bars = values.flag("round_bars", settings.round_bars);
+        settings.show_links = values.flag("show_links", settings.show_links);
+        settings.bar_text = values.flag("bar_text", settings.bar_text);
+        settings.show_drawings = values.flag("show_drawings", settings.show_drawings);
+        if let Some(value) = values.text("collaborate_server").filter(|v| !v.trim().is_empty()) {
             settings.collaborate_server = value;
         }
-
-        // Read whole rather than filtered for emptiness: an empty
-        // acknowledgement is the same as none, and writing one back empty is
-        // how somebody asks to be shown the licence again.
-        if let Some(value) = text_of("acknowledged") {
-            settings.licence_acknowledged = value;
-        }
-        if let Some(value) = text_of("acknowledged_at") {
-            settings.licence_acknowledged_at = value;
-        }
-        if let Some(value) = text_of("last_version") {
-            settings.last_version = value;
-        }
-        settings.patch_notes = flag("patch_notes", settings.patch_notes);
-        settings.support_page = flag("support_page", settings.support_page);
-        settings.update_check = flag("update_check", settings.update_check);
-        // Read whole rather than filtered for emptiness, for the same reason
-        // the acknowledgement above is: an empty value is a real answer, and
-        // writing one back empty is how a skip is withdrawn by hand.
-        if let Some(value) = text_of("skip_version") {
-            settings.skip_version = value;
-        }
-
+        settings.ai_access = values.flag("ai_access", settings.ai_access);
+        settings.ai_always_allow = values.flag("ai_always_allow", settings.ai_always_allow);
         settings
     }
 
@@ -435,12 +220,9 @@ impl Settings {
     /// change. The file is meant to be editable by hand, and a file that does
     /// not exist until you happen to change a setting is not discoverable.
     pub fn load() -> Self {
-        let Some(path) = path() else {
-            return Settings::default();
-        };
-        match std::fs::read_to_string(&path) {
-            Ok(text) => Settings::from_text(&text),
-            Err(_) => {
+        match alterion_shell::settings::read_file() {
+            Some(text) => Settings::from_text(&text),
+            None => {
                 let settings = Settings::default();
                 settings.save();
                 settings
@@ -454,64 +236,36 @@ impl Settings {
     /// dialog about an unwritable config directory in the middle of choosing a
     /// theme would be worse than the setting not sticking.
     pub fn save(&self) {
-        let Some(path) = path() else { return };
-        if let Some(parent) = path.parent()
-            && std::fs::create_dir_all(parent).is_err() {
-                return;
-            }
-        let _ = std::fs::write(path, self.to_text());
+        alterion_shell::settings::write_file(&self.to_text());
     }
-
-    /// Forget a skip the running copy has already gone past.
-    ///
-    /// A skip only ever means "not this one, I am staying where I am". Once
-    /// the running version is that one or later, whatever it took to get here
-    /// (the installer run by hand, a package manager, a rebuild), the record
-    /// describes a release nobody can be offered any more. Left alone it would
-    /// sit in the file for good, be shown in Options as though it still meant
-    /// something, and have to be reasoned about every time this is read.
-    ///
-    /// It also happens to be where a value that is not a version at all gets
-    /// dropped. Comparison treats anything unparseable as equal to everything,
-    /// so `skip_version = yes` typed into the file by hand would otherwise
-    /// silence every release. Equal is not newer, so it is cleared here on the
-    /// next start rather than quietly suppressing updates for ever.
-    pub fn forget_a_spent_skip(&mut self, running: &str) {
-        if !self.skip_version.is_empty()
-            && !crate::updates::is_newer(&self.skip_version, running)
-        {
-            self.skip_version.clear();
-        }
-    }
-}
-
-/// Whether a release that has been found is the one that was skipped.
-///
-/// Equality, and deliberately nothing wider. "Skip this version" is an answer
-/// about one release, not a ceiling: a person who skips `1.0.2` because it
-/// broke something they rely on still wants to hear about `1.0.3`, which may
-/// well be the release that fixes it. Suppressing anything at or below the
-/// skipped version would turn one refusal into a permanent silence.
-///
-/// Compared as versions rather than as text, since `1.0.10` and `1.0.9` are
-/// not ordered the way their strings are, and `1.0.0-beta` is not `1.0.0`.
-pub fn is_skipped(skipped: &str, version: &str) -> bool {
-    !skipped.is_empty()
-        && !crate::updates::is_newer(version, skipped)
-        && !crate::updates::is_newer(skipped, version)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alterion_shell::theme::ThemeChoice;
 
     #[test]
     fn settings_survive_a_round_trip() {
         let settings = Settings {
-            user_name: "Chace Berry".into(),
-            user_initials: "CB".into(),
-            company: "Alterion".into(),
-            theme: ThemeChoice::Light,
+            core: CoreSettings {
+                user_name: "Chace Berry".into(),
+                user_initials: "CB".into(),
+                company: "Alterion".into(),
+                theme: ThemeChoice::Light,
+                idp_issuer: "https://auth.example.test".into(),
+                idp_client_id: "a-client".into(),
+                idp_account_url: "https://auth.example.test/account".into(),
+                sign_in: true,
+                licence_acknowledged: "1.0.0-beta".into(),
+                licence_acknowledged_at: "2026-08-18T09:14:00Z".into(),
+                last_version: "1.0.0-beta".into(),
+                patch_notes: false,
+                support_page: false,
+                update_check: false,
+                skip_version: "1.0.2".into(),
+                recent_fonts: vec!["Noto Sans".into(), "DejaVu Serif".into()],
+            },
             date_format: 3,
             show_timeline: false,
             show_outline_number: true,
@@ -525,18 +279,9 @@ mod tests {
             show_links: false,
             bar_text: false,
             show_drawings: false,
-            idp_issuer: "https://auth.example.test".into(),
-            idp_client_id: "a-client".into(),
-            idp_account_url: "https://auth.example.test/account".into(),
             collaborate_server: "https://sync.example.test".into(),
-            collaborate: true,
-            licence_acknowledged: "1.0.0-beta".into(),
-            licence_acknowledged_at: "2026-08-18T09:14:00Z".into(),
-            last_version: "1.0.0-beta".into(),
-            patch_notes: false,
-            support_page: false,
-            update_check: false,
-            skip_version: "1.0.2".into(),
+            ai_access: false,
+            ai_always_allow: true,
             keys: {
                 let mut keys = crate::keymap::Keymap::default();
                 keys.bind(crate::keymap::Action::SetBaseline, "Ctrl+B");
@@ -550,6 +295,15 @@ mod tests {
     #[test]
     fn an_absent_file_reads_as_the_defaults() {
         assert_eq!(Settings::from_text(""), Settings::default());
+    }
+
+    /// Typed into the file by hand, the list is tidied on the way in: blanks
+    /// dropped, each family once, no more than the list shows.
+    #[test]
+    fn recent_fonts_read_back_tidy() {
+        let read = Settings::from_text("recent_fonts = Noto Sans, , noto sans, Cantarell, A, B, C, D");
+        assert_eq!(read.recent_fonts, ["Noto Sans", "Cantarell", "A", "B", "C"]);
+        assert!(Settings::from_text("recent_fonts =").recent_fonts.is_empty());
     }
 
     #[test]
@@ -632,191 +386,30 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_skipped_until_somebody_skips_something() {
-        assert!(Settings::default().skip_version.is_empty());
-        assert!(!is_skipped("", "1.0.2"));
+    fn a_file_from_before_the_shared_settings_still_offers_signing_in() {
+        // `collaborate` was the key for it, under [collaborate]. Somebody who
+        // turned it on then must not find it off after updating.
+        assert!(Settings::from_text("[collaborate]\ncollaborate = true\n").sign_in);
+        assert!(!Settings::from_text("collaborate = false\n").sign_in);
+        // Once the shared key is written, it is the answer.
+        assert!(!Settings::from_text("collaborate = true\nsign_in = false\n").sign_in);
     }
 
+    /// The bridge reads the ticket from this application's configuration
+    /// folder, worked out by `alterion-mcp-base` without the shell. The two
+    /// answers must never drift apart, or an assistant would be told the
+    /// application is not running while it is.
     #[test]
-    fn the_skipped_version_travels_through_the_file_with_everything_else() {
-        // Its own assertion as well as the round trip above, because this is
-        // the key whose loss would silently start offering a version somebody
-        // has already refused.
-        let settings = Settings {
-            skip_version: "1.0.2".into(),
-            ..Settings::default()
-        };
-        assert_eq!(Settings::from_text(&settings.to_text()).skip_version, "1.0.2");
+    fn the_bridge_looks_for_the_ticket_in_this_configuration_folder() {
+        crate::named();
+        let var = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
         assert_eq!(
-            Settings::from_text("skip_version = 1.0.2-beta.2").skip_version,
-            "1.0.2-beta.2"
-        );
-    }
-
-    #[test]
-    fn deleting_the_line_by_hand_offers_the_version_again() {
-        // The record is the only thing suppressing the offer, so a file
-        // without one has to read as nothing skipped.
-        assert!(Settings::from_text("update_check = true").skip_version.is_empty());
-        assert!(!is_skipped(&Settings::from_text("").skip_version, "1.0.2"));
-    }
-
-    #[test]
-    fn only_the_skipped_version_itself_is_suppressed() {
-        assert!(is_skipped("1.0.2", "1.0.2"));
-        // The whole feature: newer releases keep coming.
-        assert!(!is_skipped("1.0.2", "1.0.3"));
-        assert!(!is_skipped("1.0.9", "1.0.10"));
-        // And an older one is not resurrected by the skip either. It would
-        // never be offered anyway, since only something newer than the running
-        // copy is ever found, but the rule must not read as a ceiling.
-        assert!(!is_skipped("1.0.2", "1.0.1"));
-    }
-
-    #[test]
-    fn a_skip_is_matched_as_a_version_rather_than_as_text() {
-        // Written 1.0.02 by hand, or padded by a release script, is the same
-        // release and must stay skipped.
-        assert!(is_skipped("1.0.2", "1.0.2+build.7"));
-        // A pre-release is a different release from the version it leads to,
-        // which comparing text would get wrong in both directions.
-        assert!(!is_skipped("1.0.2-beta", "1.0.2"));
-        assert!(!is_skipped("1.0.2", "1.0.2-beta"));
-    }
-
-    #[test]
-    fn a_skip_the_running_copy_has_passed_is_forgotten() {
-        // Somebody who ran the installer by hand is now on the version they
-        // skipped, or past it, and the record describes a release nobody can
-        // be offered any more.
-        let mut caught_up = Settings {
-            skip_version: "1.0.2".into(),
-            ..Settings::default()
-        };
-        caught_up.forget_a_spent_skip("1.0.2");
-        assert!(caught_up.skip_version.is_empty());
-
-        let mut overtaken = Settings {
-            skip_version: "1.0.2".into(),
-            ..Settings::default()
-        };
-        overtaken.forget_a_spent_skip("1.0.3");
-        assert!(overtaken.skip_version.is_empty());
-
-        // Still ahead, so still worth honouring.
-        let mut still_ahead = Settings {
-            skip_version: "1.0.2".into(),
-            ..Settings::default()
-        };
-        still_ahead.forget_a_spent_skip("1.0.1");
-        assert_eq!(still_ahead.skip_version, "1.0.2");
-    }
-
-    #[test]
-    fn a_skip_that_is_not_a_version_is_dropped_rather_than_silencing_everything() {
-        // Comparison treats anything unparseable as equal to everything, so a
-        // hand typed `skip_version = yes` would suppress every release. It is
-        // not newer than the running version, so it goes on the next start.
-        let mut nonsense = Settings {
-            skip_version: "yes".into(),
-            ..Settings::default()
-        };
-        nonsense.forget_a_spent_skip("1.0.1");
-        assert!(nonsense.skip_version.is_empty());
-    }
-
-    #[test]
-    fn flags_accept_the_spellings_a_person_would_actually_write() {
-        for value in ["true", "yes", "1", "on"] {
-            assert!(Settings::from_text(&format!("timeline = {value}")).show_timeline);
-        }
-        assert!(!Settings::from_text("timeline = false").show_timeline);
-    }
-
-    fn no_vars(_: &str) -> Option<PathBuf> {
-        None
-    }
-
-    #[test]
-    fn windows_keeps_its_settings_in_appdata() {
-        // The bug: every path in this application was worked out from
-        // XDG_CONFIG_HOME or HOME/.config, both Unix variables that Windows
-        // does not set, so all of them returned None there and nothing was
-        // ever written. The settings, the recent list, the added dictionary
-        // words, the recovery snapshots and the single instance port file all
-        // forgot themselves on every launch.
-        let appdata = |name: &str| match name {
-            "APPDATA" => Some(PathBuf::from(r"C:\Users\ada\AppData\Roaming")),
-            _ => None,
-        };
-        let home = Some(PathBuf::from(r"C:\Users\ada"));
-
-        let root = resolve_config_root(true, appdata, home.clone())
-            .expect("Windows must resolve a config folder");
-        // Compared by component, not as a string: `join` uses the separator
-        // of whatever platform this is compiled on, so comparing the whole
-        // path here would be testing the separator rather than the decision.
-        assert!(root.ends_with("Alterion Open Project"), "got {root:?}");
-        assert!(
-            root.starts_with(PathBuf::from(r"C:\Users\ada\AppData\Roaming")),
-            "got {root:?}"
-        );
-
-        // And with APPDATA missing, which happens under some service and
-        // container accounts: the profile still gives an answer.
-        let root = resolve_config_root(true, no_vars, home)
-            .expect("a profile is enough on its own");
-        assert!(root.ends_with("Alterion Open Project"), "got {root:?}");
-        assert!(root.to_string_lossy().contains("Roaming"), "got {root:?}");
-
-        // With neither, nothing is invented.
-        assert!(resolve_config_root(true, no_vars, None).is_none());
-    }
-
-    #[test]
-    fn unix_is_unchanged_so_nobodys_settings_move() {
-        let xdg = |name: &str| match name {
-            "XDG_CONFIG_HOME" => Some(PathBuf::from("/home/ada/.config")),
-            _ => None,
-        };
-        let home = Some(PathBuf::from("/home/ada"));
-
-        assert_eq!(
-            resolve_config_root(false, xdg, home.clone()),
-            Some(PathBuf::from("/home/ada/.config/alterion-open-project"))
-        );
-        // Without XDG_CONFIG_HOME it falls to the home folder, as before.
-        assert_eq!(
-            resolve_config_root(false, no_vars, home),
-            Some(PathBuf::from("/home/ada/.config/alterion-open-project"))
-        );
-        // An empty variable is not an answer. Set-but-empty is common in
-        // stripped environments and would otherwise resolve to a bare
-        // "alterion-open-project" relative to wherever it was started.
-        let empty = |name: &str| match name {
-            "XDG_CONFIG_HOME" => Some(PathBuf::from("")),
-            _ => None,
-        };
-        assert_eq!(
-            resolve_config_root(false, empty, Some(PathBuf::from("/home/ada"))),
-            Some(PathBuf::from("/home/ada/.config/alterion-open-project"))
-        );
-        assert!(resolve_config_root(false, no_vars, None).is_none());
-    }
-
-    #[test]
-    fn the_two_platforms_never_agree_on_a_folder() {
-        // Not a style point: if they ever resolved to the same place, one
-        // platform's file layout would silently become the other's.
-        let both = |name: &str| match name {
-            "APPDATA" => Some(PathBuf::from(r"C:\Users\ada\AppData\Roaming")),
-            "XDG_CONFIG_HOME" => Some(PathBuf::from("/home/ada/.config")),
-            _ => None,
-        };
-        let home = Some(PathBuf::from("/home/ada"));
-        assert_ne!(
-            resolve_config_root(true, both, home.clone()),
-            resolve_config_root(false, both, home)
+            config_root(),
+            alterion_shell::mcp::apps::PROJECT.config_dir_with(
+                cfg!(windows),
+                var,
+                alterion_shell::settings::home_dir()
+            )
         );
     }
 }

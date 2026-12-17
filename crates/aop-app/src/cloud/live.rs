@@ -1029,6 +1029,7 @@ mod tests {
 
     #[test]
     fn a_server_that_says_nothing_does_not_stop_this_copy_from_sending() {
+        crate::named();
         // The shape of the fault, end to end: a server which accepts the
         // connection and then stays silent. Everything queued has to go out
         // anyway, because the reading and the writing share one thread and

@@ -552,6 +552,7 @@ pub fn add(calendar: &mut WorkCalendar, holidays: &[Holiday]) -> usize {
             from: holiday.from,
             to: holiday.to,
             shifts: DayShifts::nonworking(),
+            recurrence: None,
         });
         added += 1;
     }

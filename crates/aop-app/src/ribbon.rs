@@ -3,77 +3,138 @@
 //! Group and command names follow Microsoft Project 2021 so the muscle memory
 //! carries over, minus the commands that only make sense against Microsoft's
 //! own services. Every button drawn with a caret opens a real menu.
+//!
+//! PORT: from dioxus-ref/src/ribbon.rs. The window chrome the old title bar
+//! carried (drag region, window buttons, refusing a close) lives in `chrome`.
 
-#[cfg(feature = "desktop")]
-use dioxus::desktop::{use_window, WindowCloseBehaviour};
-use dioxus::prelude::*;
+use std::rc::Rc;
 
 use aop_core::draw::ShapeKind;
 use aop_core::leveling::LevelScope;
 use aop_core::textstyle::Emphasis;
-use aop_core::{TaskMode, APP_NAME};
-
-use crate::controls::{Choice, ComboBox, Dropdown, MenuBtn, MenuOption};
-use crate::icons::icon;
-use crate::state::{
-    AppState, BackstagePage, Dialog, PaneFocus, PendingAction, QatCommand, RibbonTab, ViewKind, Zoom,
+use aop_core::TaskMode;
+use gpui::{
+    AnyElement, App, BoxShadow, Context, Entity, Focusable, Hsla, MouseButton, Pixels, Point,
+    SharedString, Stateful, Window, div, point, prelude::*, px, relative,
 };
 
-// ---------------------------------------------------------------- buttons
+use alterion_shell::ribbon::{
+    Kit, LARGE, RibbonFrame, RibbonHost, RibbonView, SMALL, col, glyph_slot, qat_button, row,
+    small_shell, title_bar_with,
+};
 
-#[component]
-fn BigBtn(glyph: String, caption: String, enabled: bool, on: EventHandler<()>) -> Element {
-    let class = if enabled { "rbtn-lg" } else { "rbtn-lg disabled" };
-    rsx! {
-        button {
-            class: "{class}",
-            title: "{caption}",
-            onclick: move |_| { if enabled { on.call(()) } },
-            span { class: "glyph", {icon(&glyph, 28)} }
-            span { class: "caption", "{caption}" }
-        }
+use crate::controls::{Choice, MenuOption, Select, TextInput, TextInputEvent, Tooltip};
+use crate::fontlist::FontBox;
+use crate::keymap::Action;
+use crate::state::{
+    AppState, BackstagePage, Dialog, Edit, PaneFocus, QatCommand, RibbonTab, ViewKind, Zoom,
+};
+use crate::theme::{ActiveTheme, Colours, text};
+use crate::workspace::{Shared, run_action};
+
+/// The plan, as the ribbon's commands are handed it. A newtype so the shell's
+/// [`RibbonHost`] can be implemented on it, and a `Deref` so a command reads
+/// and edits the plan exactly as it would through the entity itself.
+#[derive(Clone)]
+pub struct Plan(pub Entity<AppState>);
+
+impl std::ops::Deref for Plan {
+    type Target = Entity<AppState>;
+
+    fn deref(&self) -> &Entity<AppState> {
+        &self.0
     }
 }
 
-#[component]
-fn SmallBtn(glyph: String, caption: String, enabled: bool, on: EventHandler<()>) -> Element {
-    let class = if enabled { "rbtn-sm" } else { "rbtn-sm disabled" };
-    rsx! {
-        button {
-            class: "{class}",
-            title: "{caption}",
-            onclick: move |_| { if enabled { on.call(()) } },
-            span { class: "glyph", {icon(&glyph, 16)} }
-            span { class: "caption", "{caption}" }
-        }
+impl RibbonHost for Plan {
+    type Tab = RibbonTab;
+
+    fn tabs(&self) -> &'static [RibbonTab] {
+        &RibbonTab::ORDER
+    }
+
+    fn label(&self, tab: RibbonTab) -> &'static str {
+        tab.label()
+    }
+
+    fn current(&self, cx: &App) -> RibbonTab {
+        self.0.read(cx).tab
+    }
+
+    fn select(&self, tab: RibbonTab, cx: &mut App) {
+        self.0.edit(cx, |s| s.tab = tab);
+    }
+
+    fn collapsed(&self, cx: &App) -> bool {
+        self.0.read(cx).ribbon_collapsed
+    }
+
+    fn set_collapsed(&self, collapsed: bool, cx: &mut App) {
+        self.0.edit(cx, |s| s.ribbon_collapsed = collapsed);
+    }
+
+    fn open_file_menu(&self, cx: &mut App) {
+        self.0.edit(cx, |s| s.backstage = Some(BackstagePage::Info));
+    }
+
+    fn contextual(&self) -> Option<RibbonTab> {
+        Some(RibbonTab::Format)
+    }
+
+    // The contextual tools belong to the chart. With the table taking the
+    // whole window there is no chart to format, so the banner and its tab go
+    // with it, the way Office drops a contextual tab when its object is not in
+    // view.
+    fn contextual_banner(&self, cx: &App) -> Option<SharedString> {
+        let s = self.0.read(cx);
+        (!s.view.has_chart() || s.pane_focus != PaneFocus::TableOnly).then(|| s.view.tools_label().into())
     }
 }
 
-#[component]
-fn CheckItem(label: String, on_state: bool, on: EventHandler<()>) -> Element {
-    let box_class = if on_state { "box on" } else { "box" };
-    rsx! {
-        div { class: "rcheck", onclick: move |_| on.call(()),
-            span { class: "{box_class}", if on_state { "\u{2713}" } }
-            span { "{label}" }
-        }
-    }
+/// A command that is one `AppState` method, the shape most of the ribbon is.
+fn act(f: impl Fn(&mut AppState) + 'static) -> impl Fn(&Plan, &mut Window, &mut App) + 'static {
+    move |state: &Plan, _: &mut Window, cx: &mut App| state.edit(cx, |s| f(s))
 }
 
-#[component]
-fn Group(title: String, launcher: bool, children: Element) -> Element {
-    rsx! {
-        div { class: "rgroup",
-            div { class: "rgroup-body", {children} }
-            div { class: "rgroup-title",
-                "{title}"
-                if launcher { span { class: "launcher", "\u{2935}" } }
-            }
-        }
-    }
+/// A command the keyboard also has, run the way the keyboard runs it, so the
+/// button and the shortcut cannot drift apart.
+fn run(action: Action) -> impl Fn(&Plan, &mut Window, &mut App) + 'static {
+    move |state: &Plan, _: &mut Window, cx: &mut App| run_action(state, action, cx)
 }
 
 // ------------------------------------------------------------ view menus
+
+/// The plan's own view definitions that say "Show in menu", for the task or
+/// the resource side, each picked by name. A definition that only restyles
+/// a built-in view and keeps its name is that view's row already.
+fn defined_views(s: &AppState, resources: bool) -> Vec<MenuOption> {
+    let rows: Vec<MenuOption> = s
+        .project
+        .tables
+        .views
+        .iter()
+        .filter(|v| v.show_in_menu && crate::dialogs::tables::view_kind(&v.name).is_none())
+        .filter(|v| {
+            crate::dialogs::tables::view_kind(&v.screen)
+                .is_some_and(|kind| crate::views::forms::is_resource_view(kind) == resources)
+        })
+        .map(|v| MenuOption::new("other-views", &v.name, &format!("view:{}", v.name)))
+        .collect();
+    if rows.is_empty() {
+        return rows;
+    }
+    std::iter::once(MenuOption::separator()).chain(rows).collect()
+}
+
+/// A view menu with the plan's own views above More Views.
+fn with_defined(mut options: Vec<MenuOption>, s: &AppState, resources: bool) -> Vec<MenuOption> {
+    let more = options.pop();
+    let separator = options.pop();
+    options.extend(defined_views(s, resources));
+    options.extend(separator);
+    options.extend(more);
+    options
+}
 
 fn task_view_options() -> Vec<MenuOption> {
     vec![
@@ -92,7 +153,39 @@ fn task_view_options() -> Vec<MenuOption> {
         MenuOption::new("burnup", "Burnup", "Burnup"),
         MenuOption::new("velocity", "Velocity", "Velocity"),
         MenuOption::new("critical-path", "Critical path", "CriticalPath"),
+        MenuOption::separator(),
+        MenuOption::new("gantt", "Detail Gantt", "DetailGantt"),
+        MenuOption::new("level", "Leveling Gantt", "LevelingGantt"),
+        MenuOption::new("baseline", "Multiple Baselines Gantt", "MultipleBaselinesGantt"),
+        MenuOption::new("summary", "Bar Rollup", "BarRollup"),
+        MenuOption::new("milestone", "Milestone Rollup", "MilestoneRollup"),
+        MenuOption::new("network", "Descriptive Network Diagram", "DescriptiveNetwork"),
+        MenuOption::new("links-between", "Relationship Diagram", "RelationshipDiagram"),
+        MenuOption::new("information", "Task Form", "TaskForm"),
+        MenuOption::new("details-pane", "Task Entry", "TaskEntry"),
+        MenuOption::separator(),
+        MenuOption::new("other-views", "More Views...", "more-views"),
     ]
+}
+
+/// View > Macros: start or stop the recorder, then the plan's macros, each
+/// run by picking it, as Project's Macros list runs the one picked.
+fn macro_options(s: &AppState) -> Vec<MenuOption> {
+    let mut options = vec![if s.is_recording() {
+        MenuOption::new("clear", "Stop Recording", "stop")
+    } else {
+        MenuOption::new("macros", "Record New Macro", "record")
+    }];
+    let names = s.macro_names();
+    if !names.is_empty() {
+        options.push(MenuOption::separator());
+        options.extend(
+            names.iter().enumerate().map(|(index, name)| MenuOption::new("macros", &format!("Run {name}"), &index.to_string())),
+        );
+    }
+    options.push(MenuOption::separator());
+    options.push(MenuOption::new("settings", "Macro Security...", "security"));
+    options
 }
 
 fn resource_view_options() -> Vec<MenuOption> {
@@ -100,8 +193,13 @@ fn resource_view_options() -> Vec<MenuOption> {
         MenuOption::new("team-planner", "Team Planner", "TeamPlanner"),
         MenuOption::new("resource-sheet", "Resource Sheet", "ResourceSheet"),
         MenuOption::new("resource-usage", "Resource Usage", "ResourceUsage"),
+        MenuOption::new("report-costs", "Resource Graph", "ResourceGraph"),
+        MenuOption::new("information", "Resource Form", "ResourceForm"),
+        MenuOption::new("details-pane", "Resource Allocation", "ResourceAllocation"),
         MenuOption::separator(),
         MenuOption::new("gantt", "Gantt Chart", "GanttChart"),
+        MenuOption::separator(),
+        MenuOption::new("other-views", "More Views...", "more-views"),
     ]
 }
 
@@ -120,346 +218,190 @@ fn view_from(value: &str) -> Option<ViewKind> {
         "Burnup" => ViewKind::Burnup,
         "Velocity" => ViewKind::Velocity,
         "CriticalPath" => ViewKind::CriticalPath,
+        "Report" => ViewKind::Report,
+        "DetailGantt" => ViewKind::DetailGantt,
+        "LevelingGantt" => ViewKind::LevelingGantt,
+        "MultipleBaselinesGantt" => ViewKind::MultipleBaselinesGantt,
+        "BarRollup" => ViewKind::BarRollup,
+        "MilestoneRollup" => ViewKind::MilestoneRollup,
+        "ResourceGraph" => ViewKind::ResourceGraph,
+        "DescriptiveNetwork" => ViewKind::DescriptiveNetwork,
+        "RelationshipDiagram" => ViewKind::RelationshipDiagram,
+        "TaskForm" => ViewKind::TaskForm,
+        "ResourceForm" => ViewKind::ResourceForm,
+        "TaskEntry" => ViewKind::TaskEntry,
+        "ResourceAllocation" => ViewKind::ResourceAllocation,
         _ => return None,
     })
 }
 
-// ---------------------------------------------------------------- chrome
+/// A menu whose every row names a view, which is most of them. More Views
+/// is the one row that is not a view.
+fn pick_view(state: &Entity<AppState>, value: &str, cx: &mut App) {
+    if value == "more-views" {
+        state.edit(cx, |s| s.dialog = Some(Dialog::Views));
+    } else if let Some(name) = value.strip_prefix("view:") {
+        let name = name.to_string();
+        state.edit(cx, |s| s.apply_view(&name));
+    } else if let Some(kind) = view_from(value) {
+        state.edit(cx, |s| s.view = kind);
+    }
+}
 
-#[component]
-pub fn TitleBar() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let (title, can_undo, can_redo, has_selection, qat, cannot_sync, live_on) = {
-        let s = state.read();
-        (
-            s.document_title(),
-            s.can_undo(),
-            s.can_redo(),
-            !s.selection.is_empty(),
-            s.qat.clone(),
-            // Why sharing cannot be pressed, when it cannot. Read here rather
-            // than inside the loop so a toolbar of eight buttons asks once.
-            s.sync_blocked(),
-            s.live.is_some(),
-        )
-    };
+/// The title bar along the top of the window: the Quick Access Toolbar, the
+/// document's name, and the window buttons.
+pub struct TitleBar {
+    shared: Shared,
+}
 
-    rsx! {
-        div { class: "titlebar",
-            div { class: "qat",
-                // Keyed by position below, for the reason the customise
-                // dialog gives: reordering the toolbar moves keyed nodes, and
-                // a keyed move is the mutation this renderer cannot apply.
-                for (slot, command) in qat.iter().copied().enumerate() {
-                    {
-                        let enabled = match command {
-                            QatCommand::Undo => can_undo,
-                            QatCommand::Redo => can_redo,
-                            QatCommand::Link | QatCommand::Unlink | QatCommand::TaskInformation => has_selection,
-                            // Turning it on needs a server and a sign in.
-                            // Copying the link while it is already on needs
-                            // neither, so a running session is never gated.
-                            QatCommand::Collaborate => cannot_sync.is_none() || live_on,
-                            _ => true,
-                        };
-                        // One button that does two things has to say which one
-                        // it will do next, or it is a button nobody can
-                        // predict. It is icon sized, so the tooltip is where
-                        // its words fit, and the reason it is grey goes in the
-                        // same place rather than nowhere.
-                        let title = match (command, live_on, &cannot_sync) {
-                            (QatCommand::Collaborate, true, _) => {
-                                "Copy the link to this plan again (live editing is already on)"
-                                    .to_string()
-                            }
-                            (QatCommand::Collaborate, false, Some(why)) => {
-                                format!("Collaborate: {why}")
-                            }
-                            (QatCommand::Collaborate, false, None) => {
-                                "Start live editing and copy the link to this plan".to_string()
-                            }
-                            _ => command.label().to_string(),
-                        };
-                        rsx! {
-                            button {
-                                key: "{slot}",
-                                class: "qat-btn",
-                                title: "{title}",
-                                disabled: !enabled,
-                                onclick: move |_| run_qat(&mut state, command),
-                                {icon(command.glyph(), 15)}
-                            }
-                        }
+impl TitleBar {
+    pub fn new(shared: &Shared, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
+        Self { shared: shared.clone() }
+    }
+}
+
+impl Render for TitleBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = *cx.colours();
+        let state = self.shared.state.clone();
+        let (title, can_undo, can_redo, has_selection, qat, cannot_sync, live_on) = {
+            let s = state.read(cx);
+            (
+                s.document_title(),
+                s.can_undo(),
+                s.can_redo(),
+                !s.selection.is_empty(),
+                s.qat.clone(),
+                // Why sharing cannot be pressed, when it cannot. Read here
+                // rather than inside the loop so a toolbar of eight buttons
+                // asks once.
+                s.sync_blocked(),
+                s.live.is_some(),
+            )
+        };
+
+        // Identified by position rather than by command. Reordering the
+        // toolbar in the customise dialog is then a change of what each slot
+        // holds, which is what it is, and never a move of one element to
+        // another place in the tree.
+        let buttons: Vec<AnyElement> = qat
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(slot, command)| {
+                let enabled = match command {
+                    QatCommand::Undo => can_undo,
+                    QatCommand::Redo => can_redo,
+                    QatCommand::Link | QatCommand::Unlink | QatCommand::TaskInformation => {
+                        has_selection
                     }
-                }
-                div { class: "qat-sep" }
-                button { class: "qat-btn", title: "Customize Quick Access Toolbar",
-                    onclick: move |_| state.write().dialog = Some(Dialog::CustomizeQat),
-                    span { class: "caret", {crate::icons::icon("caret-down", 12)} }
-                }
-            }
+                    // Turning it on needs a server and a sign in. Copying the
+                    // link while it is already on needs neither, so a running
+                    // session is never gated.
+                    QatCommand::Collaborate => cannot_sync.is_none() || live_on,
+                    _ => true,
+                };
+                // One button that does two things has to say which one it
+                // will do next, or it is a button nobody can predict. It is
+                // icon sized, so the tooltip is where its words fit, and the
+                // reason it is grey goes in the same place rather than nowhere.
+                let tip = match (command, live_on, &cannot_sync) {
+                    (QatCommand::Collaborate, true, _) => {
+                        "Copy the link to this plan again (live editing is already on)".to_string()
+                    }
+                    (QatCommand::Collaborate, false, Some(why)) => format!("Collaborate: {why}"),
+                    (QatCommand::Collaborate, false, None) => {
+                        "Start live editing and copy the link to this plan".to_string()
+                    }
+                    _ => command.label().to_string(),
+                };
+                let state = state.clone();
+                qat_button(("qat", slot), crate::icons::icon(command.glyph(), 15.0, cx), &c)
+                    .tooltip(Tooltip::text(tip))
+                    .map(|b| {
+                        if enabled {
+                            b.on_click(move |_, _, cx| run_qat(&state, command, cx))
+                        } else {
+                            b.opacity(0.32)
+                        }
+                    })
+                    .into_any_element()
+            })
+            .collect();
 
-            WindowChrome { title: title.clone() }
-        }
+        let customise = {
+            let state = state.clone();
+            qat_button(
+                "qat-customise",
+                crate::icons::icon("caret-down", 12.0, cx).text_color(c.ink_soft),
+                &c,
+            )
+            .tooltip(Tooltip::text("Customize Quick Access Toolbar"))
+            .on_click(move |_, _, cx| state.edit(cx, |s| s.dialog = Some(Dialog::CustomizeQat)))
+        };
+        let ai_chip = state.read(cx).ai_connected.then(|| ai_chip(&state, &c).into_any_element());
+
+        let mut quick = buttons;
+        quick.push(div().w(px(1.0)).h(px(15.0)).mx(px(4.0)).bg(c.line).into_any_element());
+        quick.push(customise.into_any_element());
+        title_bar_with(
+            title,
+            quick,
+            ai_chip.into_iter().collect(),
+            crate::workspace::guarded_quit(&state),
+            window,
+            cx,
+        )
     }
 }
 
-/// The webview build draws its own title bar, drag region and window buttons,
-/// because the operating system decorations are switched off.
-#[cfg(feature = "desktop")]
-#[component]
-fn WindowChrome(title: String) -> Element {
-    let window = use_window();
-    let mut state = use_context::<Signal<AppState>>();
-
-    // Refuse a close asked for from outside the application: a window manager
-    // keybinding, Alt+F4, the compositor.
-    //
-    // This has to happen at the toolkit layer. The portable event loop runs
-    // every handler and then carries the close out regardless, so the only
-    // portable option is to hide the window and put it back, and a tiling
-    // window manager treats that as the window closing and reopening: it
-    // unmaps, the layout closes the gap, and the window comes back somewhere
-    // else. GTK's own close signal can simply be refused, so the window is
-    // never unmapped and never moves.
-    #[cfg(target_os = "linux")]
-    {
-        use dioxus::core::Runtime;
-        use dioxus::desktop::tao::platform::unix::WindowExtUnix;
-        use gtk::glib;
-        use gtk::prelude::*;
-
-        let runtime = Runtime::current();
-        let scope = dioxus::core::current_scope_id();
-        let gtk_window = window.gtk_window().clone();
-
-        use_hook(move || {
-            // The toolkit's close signal already has a handler on it, put there
-            // by the windowing layer, and it reports the close as handled. That
-            // stops the signal, so a handler added afterwards is never reached.
-            // Taking that one off is what makes refusing the close possible at
-            // all; the application closes its own window by another route, so
-            // nothing is lost by removing it.
-            unsafe {
-                use glib::translate::{IntoGlib, ToGlibPtr};
-                let raw: *mut gtk::ffi::GtkApplicationWindow = gtk_window.to_glib_none().0;
-                let object = raw as *mut glib::gobject_ffi::GObject;
-                let signal = glib::gobject_ffi::g_signal_lookup(
-                    c"delete-event".as_ptr() as *const _,
-                    glib::prelude::ObjectExt::type_(&gtk_window).into_glib(),
-                );
-                if signal != 0 {
-                    glib::gobject_ffi::g_signal_handlers_disconnect_matched(
-                        object,
-                        glib::gobject_ffi::G_SIGNAL_MATCH_ID,
-                        signal,
-                        0,
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
-                    );
-                }
-            }
-
-            gtk_window.connect_delete_event(move |_, _| {
-                // The signal fires outside any reactive scope, so one has to be
-                // entered before the state can be touched.
-                let refuse = runtime.in_scope(scope, || {
-                    let mut state = state;
-                    state.write().guard(PendingAction::Quit);
-                    let settled = state.read().quit_requested;
-                    !settled
-                });
-                if refuse {
-                    // Refused: the window is never unmapped, so a tiling layout
-                    // never sees it go, and it stays exactly where it was.
-                    glib::Propagation::Stop
-                } else {
-                    glib::Propagation::Proceed
-                }
-            });
-        });
-    }
-
-    // Once the question has been answered, the window closes for real. This
-    // path does not go through the toolkit signal above, so nothing refuses it.
-    {
-        let window = use_window();
-        use_effect(move || {
-            if state.read().quit_requested {
-                window.set_close_behavior(WindowCloseBehaviour::WindowCloses);
-                window.close();
-            }
-        });
-    }
-
-    rsx! {
-        div {
-            class: "drag-region",
-            onmousedown: {
-                let window = window.clone();
-                move |_| window.drag()
-            },
-            ondoubleclick: {
-                let window = window.clone();
-                move |_| window.toggle_maximized()
-            },
-            div { class: "title-text", b { "{title}" } " | {APP_NAME}" }
-        }
-
-        div { class: "wincontrols",
-            button {
-                class: "wc", title: "Minimize",
-                onclick: {
-                    let window = window.clone();
-                    move |_| window.set_minimized(true)
-                },
-                {icon("win-min", 15)}
-            }
-            button {
-                class: "wc", title: "Maximize",
-                onclick: {
-                    let window = window.clone();
-                    move |_| window.toggle_maximized()
-                },
-                {icon("win-max", 13)}
-            }
-            button {
-                class: "wc close", title: "Close",
-                onclick: move |_| state.write().guard(PendingAction::Quit),
-                {icon("win-close", 14)}
-            }
-        }
-    }
-}
-
-/// The webview-free build keeps the operating system's own decorations, so it
-/// only needs the document title here.
-#[cfg(not(feature = "desktop"))]
-#[component]
-fn WindowChrome(title: String) -> Element {
-    rsx! {
-        div { class: "drag-region",
-            div { class: "title-text", b { "{title}" } " | {APP_NAME}" }
-        }
-    }
+/// The "AI connected" chip: on screen for as long as an assistant may read
+/// and edit the plan, so that is never true without the planner being able
+/// to see it. A click offers to disconnect.
+fn ai_chip(state: &Entity<AppState>, c: &Colours) -> Stateful<gpui::Div> {
+    let state = state.clone();
+    let (hover, accent) = (c.hover, c.accent);
+    div()
+        .id("ai-connected")
+        .flex_none()
+        .mr(px(8.0))
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(accent)
+        .text_color(accent)
+        .text_size(px(11.0))
+        .hover(move |s| s.bg(hover))
+        .child("AI connected")
+        .tooltip(Tooltip::text("An AI assistant can read and edit this plan. Click to disconnect it."))
+        .on_click(move |_, _, cx| state.edit(cx, |s| s.dialog = Some(Dialog::AiSession)))
 }
 
 /// Run whatever a Quick Access Toolbar button stands for.
-pub fn run_qat(state: &mut Signal<AppState>, command: QatCommand) {
+///
+/// The commands the keyboard also has go through `run_action`, so a toolbar
+/// button, a ribbon button and a shortcut are the same thing.
+pub fn run_qat(state: &Entity<AppState>, command: QatCommand, cx: &mut App) {
     match command {
-        QatCommand::New => state.write().backstage = Some(BackstagePage::New),
-        QatCommand::Open => state.write().backstage = Some(BackstagePage::Open),
-        QatCommand::Save => {
-            let saved = state.write().save();
-            if !saved {
-                state.write().backstage = Some(BackstagePage::SaveAs);
-            }
-        }
-        QatCommand::Print => state.write().backstage = Some(BackstagePage::Print),
-        QatCommand::Export => state.write().backstage = Some(BackstagePage::Export),
-        QatCommand::Undo => state.write().undo(),
-        QatCommand::Redo => state.write().redo(),
-        QatCommand::Link => state.write().link_selected(),
-        QatCommand::Unlink => state.write().unlink_selected(),
-        QatCommand::TaskInformation => {
-            let row = state.read().primary();
-            if let Some(row) = row {
-                state.write().dialog = Some(Dialog::TaskInformation(row));
-            }
-        }
-        QatCommand::AssignResources => {
-            state.write().dialog = Some(Dialog::AssignResources)
-        }
-        QatCommand::ProjectInformation => {
-            state.write().dialog = Some(Dialog::ProjectInformation)
-        }
-        QatCommand::SetBaseline => state.write().set_baseline(),
-        QatCommand::ScrollToTask => state.write().scroll_to_task(),
-        QatCommand::ZoomIn => {
-            let z = state.read().zoom.zoom_in();
-            state.write().zoom = z;
-        }
-        QatCommand::ZoomOut => {
-            let z = state.read().zoom.zoom_out();
-            state.write().zoom = z;
-        }
-        QatCommand::Cloud => {
-            let open = state.read().sync_open;
-            state.write().sync_open = !open;
-        }
-        QatCommand::Collaborate => crate::collaborate::share(*state),
-    }
-}
-
-#[component]
-pub fn TabStrip() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let (tab, view, focus) = {
-        let s = state.read();
-        (s.tab, s.view, s.pane_focus)
-    };
-
-    // The contextual tools belong to the chart. With the table taking the whole
-    // window there is no chart to format, so the banner and its tab go with it,
-    // the way Office drops a contextual tab when its object is not in view.
-    let chart_shown = !view.has_chart() || focus != PaneFocus::TableOnly;
-
-    // The banner keeps its space when it has nothing to say. Taking it out of
-    // the layout instead would shift the whole ribbon up and down every time
-    // the chart is hidden or brought back.
-    let banner_class = if chart_shown {
-        "tools-banner"
-    } else {
-        "tools-banner empty"
-    };
-
-    rsx! {
-        div { class: "{banner_class}",
-            // The banner has to sit exactly above the Format tab. Rather than
-            // guessing pixel widths, it repeats the tabs as hidden ghosts so
-            // the label lands wherever Format actually is.
-            span { class: "tab file ghost", "File" }
-            for entry in RibbonTab::ORDER {
-                span { key: "{entry:?}", class: "tab ghost", "{entry.label()}" }
-            }
-            if chart_shown {
-                div { class: "tools-label", "{view.tools_label()}" }
-            }
-        }
-        div { class: "tabstrip",
-            button { class: "tab file",
-                onclick: move |_| state.write().backstage = Some(BackstagePage::Info),
-                "File"
-            }
-            for entry in RibbonTab::ORDER {
-                {
-                    let class = if tab == entry { "tab active" } else { "tab" };
-                    rsx! {
-                        button { key: "{entry:?}", class: "{class}",
-                            onclick: move |_| state.write().tab = entry,
-                            "{entry.label()}"
-                        }
-                    }
-                }
-            }
-            if chart_shown {
-                {
-                    let class = if tab == RibbonTab::Format {
-                        "tab contextual active"
-                    } else {
-                        "tab contextual"
-                    };
-                    rsx! {
-                        button { class: "{class}",
-                            onclick: move |_| state.write().tab = RibbonTab::Format,
-                            "Format"
-                        }
-                    }
-                }
-            }
-            div { class: "filler" }
-        }
+        QatCommand::New => run_action(state, Action::New, cx),
+        QatCommand::Open => run_action(state, Action::Open, cx),
+        QatCommand::Save => run_action(state, Action::Save, cx),
+        QatCommand::Print => run_action(state, Action::Print, cx),
+        QatCommand::Export => run_action(state, Action::Export, cx),
+        QatCommand::Undo => run_action(state, Action::Undo, cx),
+        QatCommand::Redo => run_action(state, Action::Redo, cx),
+        QatCommand::Link => run_action(state, Action::Link, cx),
+        QatCommand::Unlink => run_action(state, Action::Unlink, cx),
+        QatCommand::TaskInformation => run_action(state, Action::TaskInformation, cx),
+        QatCommand::AssignResources => run_action(state, Action::AssignResources, cx),
+        QatCommand::ProjectInformation => run_action(state, Action::ProjectInformation, cx),
+        QatCommand::SetBaseline => run_action(state, Action::SetBaseline, cx),
+        QatCommand::ScrollToTask => run_action(state, Action::ScrollToTask, cx),
+        QatCommand::ZoomIn => run_action(state, Action::ZoomIn, cx),
+        QatCommand::ZoomOut => run_action(state, Action::ZoomOut, cx),
+        QatCommand::Cloud => state.edit(cx, |s| s.sync_open = !s.sync_open),
+        QatCommand::Collaborate => crate::collaborate::share(state, cx),
     }
 }
 
@@ -467,1242 +409,1569 @@ pub fn TabStrip() -> Element {
 ///
 /// Falls back to the first resource when nothing is selected, because the
 /// button is on a resource tab and doing nothing at all reads as broken.
-fn open_resource_information(mut state: Signal<AppState>, tab: usize) {
-    let row = {
-        let s = state.read();
-        s.selected_resource.or(if s.project.resources.is_empty() {
-            None
-        } else {
-            Some(0)
-        })
-    };
-    let mut writer = state.write();
-    match row {
-        Some(row) => {
-            writer.view = ViewKind::ResourceSheet;
-            writer.selected_resource = Some(row);
-            writer.dialog = Some(Dialog::ResourceInformation { row, tab });
+fn open_resource_information(state: &Entity<AppState>, tab: usize, cx: &mut App) {
+    state.edit(cx, |s| {
+        let row = s
+            .selected_resource
+            .or(if s.project.resources.is_empty() { None } else { Some(0) });
+        match row {
+            Some(row) => {
+                s.view = ViewKind::ResourceSheet;
+                s.selected_resource = Some(row);
+                s.dialog = Some(Dialog::ResourceInformation { row, tab });
+            }
+            None => {
+                s.status =
+                    "There are no resources yet. Add one on the Resource Sheet first.".to_string()
+            }
         }
-        None => writer.status = "There are no resources yet. Add one on the Resource Sheet first.".to_string(),
-    }
+    });
 }
 
 // ---------------------------------------------------------------- ribbon
 
-#[component]
-pub fn Ribbon() -> Element {
-    let state = use_context::<Signal<AppState>>();
-    let (tab, collapsed) = {
-        let s = state.read();
-        (s.tab, s.ribbon_collapsed)
-    };
+const FONT_SIZES: [&str; 8] = ["8", "9", "10", "11", "12", "14", "16", "18"];
 
-    if collapsed {
-        return rsx! { div { class: "ribbon collapsed" } };
-    }
-
-    rsx! {
-        div { class: "ribbon",
-            div { class: "ribbon-scroll",
-                match tab {
-                    RibbonTab::Task => rsx! { TaskTab {} },
-                    RibbonTab::Resource => rsx! { ResourceTab {} },
-                    RibbonTab::Report => rsx! { ReportTab {} },
-                    RibbonTab::Project => rsx! { ProjectTab {} },
-                    RibbonTab::View => rsx! { ViewTab {} },
-                    RibbonTab::Format => rsx! { FormatTab {} },
-                    RibbonTab::Help => rsx! { HelpTab {} },
-                }
-            }
-        }
-    }
+/// The tab strip and the ribbon body beneath it.
+pub struct Ribbon {
+    shared: Shared,
+    /// The plan, as the ribbon's commands take it.
+    plan: Plan,
+    /// The shell's ribbon state: which caret menu is open, and whether the
+    /// collapsed ribbon is peeking.
+    frame: RibbonFrame,
+    /// The colour picker under Background Color (`true`) or Font Color.
+    colour: Option<(bool, Point<Pixels>)>,
+    /// Where the size box's list drops from, when it is dropped.
+    sizes: Option<Point<Pixels>>,
+    family: Entity<FontBox>,
+    size: Entity<TextInput>,
+    /// What the size box last applied, so leaving it without typing anything
+    /// does not reapply a size to the selection.
+    applied_size: String,
 }
 
-// ---------------------------------------------------------------- Task tab
-
-#[component]
-fn TaskTab() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let (has_selection, multi, view, pinned) = {
-        let s = state.read();
-        (
-            !s.selection.is_empty(),
-            s.selection.len() > 1,
-            s.view,
-            s.selection_is_pinned(),
-        )
-    };
-
-    rsx! {
-        Group { title: "View".to_string(), launcher: false,
-            MenuBtn {
-                glyph: "gantt".to_string(), caption: view.label().to_string(),
-                large: true, enabled: true, options: task_view_options(),
-                on_pick: move |value: String| {
-                    if let Some(kind) = view_from(&value) { state.write().view = kind; }
-                },
-            }
+impl Ribbon {
+    pub fn new(shared: &Shared, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let family = {
+            let (read, recent, write) = (shared.state.clone(), shared.state.clone(), shared.state.clone());
+            let sources = crate::fontlist::Sources {
+                current: Box::new(move |cx| read.read(cx).current_row_family()),
+                // A plan has no theme to take fonts from.
+                theme: Box::new(|_| Vec::new()),
+                recent: Box::new(move |cx| recent.read(cx).recent_fonts.clone()),
+                pick: Box::new(move |family, cx| {
+                    let family = family.to_string();
+                    write.edit(cx, |s| {
+                        s.remember_font(&family);
+                        s.set_row_font(Some(family), None);
+                    });
+                }),
+            };
+            cx.new(|cx| FontBox::new((116.0, 24.0), sources, window, cx))
+        };
+        let size = cx.new(|cx| {
+            let mut input = TextInput::new("Size", cx).bare();
+            input.set_text("11", cx);
+            input
+        });
+        cx.subscribe_in(&size, window, |this, _, event, window, cx| this.size_event(*event, window, cx))
+            .detach();
+        let size_focus = size.read(cx).focus_handle(cx);
+        // Leaving the box applies what is in it, as the old field did on blur.
+        cx.on_blur(&size_focus, window, |this, _, cx| this.apply_size(cx)).detach();
+        Self {
+            shared: shared.clone(),
+            plan: Plan(shared.state.clone()),
+            frame: RibbonFrame::default(),
+            colour: None,
+            sizes: None,
+            family,
+            size,
+            applied_size: "11".into(),
         }
+    }
 
-        Group { title: "Clipboard".to_string(), launcher: true,
-            MenuBtn {
-                glyph: "paste".to_string(), caption: "Paste".to_string(),
-                large: true, enabled: true,
-                options: vec![
-                    MenuOption::new("paste", "Paste", "paste"),
-                    MenuOption::new("copy", "Paste as a copy below", "paste"),
-                ],
-                on_pick: move |_| state.write().paste(),
+    fn size_event(&mut self, event: TextInputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            TextInputEvent::Submit => {
+                self.apply_size(cx);
+                self.sizes = None;
+                cx.notify();
             }
-            div { class: "rcol",
-                SmallBtn { glyph: "cut".to_string(), caption: "Cut".to_string(), enabled: has_selection,
-                    on: move |_| state.write().cut_selected() }
-                SmallBtn { glyph: "copy".to_string(), caption: "Copy".to_string(), enabled: has_selection,
-                    on: move |_| state.write().copy_selected() }
-                SmallBtn { glyph: "format-painter".to_string(), caption: "Format Painter".to_string(), enabled: has_selection,
-                    on: move |_| state.write().brush_format() }
+            // Typing narrows the list while it is open.
+            TextInputEvent::Changed => cx.notify(),
+            TextInputEvent::Cancel => {
+                let was = self.applied_size.clone();
+                self.size.update(cx, |input, cx| input.set_text(was, cx));
+                self.sizes = None;
+                // Back to the plan, so the next key is a shortcut again.
+                window.blur(cx);
+                cx.notify();
             }
+            TextInputEvent::Leave(_)
+            | TextInputEvent::SubmitBack
+            | TextInputEvent::SubmitEverywhere
+            | TextInputEvent::Tab { .. } => {}
         }
+    }
 
-        Group { title: "Font".to_string(), launcher: true,
-            div { class: "rcol",
-                div { class: "font-row",
-                    ComboBox {
-                        value: "Calibri".to_string(),
-                        // What this machine actually has, asked once. A hard
-                        // coded list is a guess about somebody else's computer.
-                        options: crate::fonts::families()
-                            .iter().map(|f| Choice::plain(f.as_str())).collect(),
-                        width: 116.0,
-                        on_pick: move |value: String| state.write().set_row_font(Some(value), None),
-                    }
-                    ComboBox {
-                        value: "11".to_string(),
-                        options: ["8", "9", "10", "11", "12", "14", "16", "18"]
-                            .iter().map(|f| Choice::plain(*f)).collect(),
-                        width: 54.0,
-                        on_pick: move |value: String| {
-                            let size = value.trim().parse::<f32>().ok();
-                            state.write().set_row_font(None, size);
-                        },
-                    }
-                }
-                div { class: "font-row",
-                    button { class: "rbtn-icon", title: "Bold",
-                        onclick: move |_| state.write().toggle_emphasis(Emphasis::Bold), {icon("bold", 15)} }
-                    button { class: "rbtn-icon", title: "Italic",
-                        onclick: move |_| state.write().toggle_emphasis(Emphasis::Italic), {icon("italic", 15)} }
-                    button { class: "rbtn-icon", title: "Underline",
-                        onclick: move |_| state.write().toggle_emphasis(Emphasis::Underline), {icon("underline", 15)} }
-                    div { class: "qat-sep", style: "background: var(--line);" }
-                    ColourBtn {
-                        glyph: "fill-color".to_string(),
-                        title: "Background Color".to_string(),
-                        fill: true,
-                    }
-                    ColourBtn {
-                        glyph: "font-color".to_string(),
-                        title: "Font Color".to_string(),
-                        fill: false,
-                    }
-                }
-            }
+    /// Apply what the size box holds to the selected rows, if it changed since
+    /// it was last applied.
+    fn apply_size(&mut self, cx: &mut Context<Self>) {
+        let typed = self.size.read(cx).text().trim().to_string();
+        if typed == self.applied_size {
+            return;
         }
+        let Ok(points) = typed.parse::<f32>() else {
+            return;
+        };
+        self.applied_size = typed;
+        self.shared.state.edit(cx, |s| s.set_row_font(None, Some(points)));
+    }
 
-        Group { title: "Schedule".to_string(), launcher: false,
-            div { class: "rcol",
-                div { class: "rrow",
-                    MenuBtn {
-                        glyph: "mark-on-track".to_string(), caption: "Mark on Track".to_string(),
-                        large: false, enabled: has_selection,
-                        options: vec![
-                            MenuOption::new("mark-on-track", "Mark complete (100%)", "100"),
-                            MenuOption::new("percent", "Mark 75% complete", "75"),
-                            MenuOption::new("percent", "Mark 50% complete", "50"),
-                            MenuOption::new("percent", "Mark 25% complete", "25"),
-                            MenuOption::new("clear", "Mark not started (0%)", "0"),
+    /// Put a size picked from the list into its box and apply it.
+    fn choose_size(&mut self, value: String, cx: &mut Context<Self>) {
+        self.size.update(cx, |input, cx| input.set_text(value, cx));
+        self.sizes = None;
+        self.apply_size(cx);
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ Task tab
+
+    fn task_tab(&self, k: &Kit<Ribbon>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (has_selection, multi, view, pinned, on_timeline) = {
+            let s = k.host.read(cx);
+            (
+                !s.selection.is_empty(),
+                s.selection.len() > 1,
+                s.view,
+                s.selection_is_pinned(),
+                s.selection_on_timeline(),
+            )
+        };
+        // The button takes the selection off once all of it is on, so it
+        // says so, the way Project's does.
+        let timeline_caption = if on_timeline { "Remove from Timeline" } else { "Add to Timeline" };
+
+        vec![
+            k.group_with("View", false, vec![k.menu(
+                ("task-view", "gantt"), view.label(), LARGE,
+                with_defined(task_view_options(), k.host.read(cx), false), |state, value, _, cx| pick_view(state, value, cx), cx,
+            )]),
+            k.group_with("Clipboard", true, vec![
+                k.menu(
+                    ("task-paste", "paste"), "Paste", LARGE,
+                    crate::dialogs::clipboard_special::paste_menu(),
+                    |state, value, _, cx| crate::dialogs::clipboard_special::pick_paste(state, value, cx),
+                    cx,
+                ),
+                col(vec![
+                    k.small("task-cut", "cut", "Cut", has_selection, run(Action::Cut), cx),
+                    k.small("task-copy", "copy", "Copy", has_selection, run(Action::Copy), cx),
+                    k.small("task-painter", "format-painter", "Format Painter", has_selection,
+                        act(|s| s.brush_format()), cx),
+                ]),
+            ]),
+            k.group_with("Font", true, vec![self.font_group(k, cx)]),
+            k.group_with("Schedule", false, vec![col(vec![
+                row(vec![
+                    k.menu(
+                        ("task-mark", "mark-on-track"), "Mark on Track", SMALL.enabled(has_selection),
+                        crate::dialogs::tracking::mark_on_track_menu(),
+                        |state, value, _, cx| crate::dialogs::tracking::pick_mark_on_track(state, value, cx),
+                        cx,
+                    ),
+                    k.small("task-respect", "respect-links", "Respect Links", pinned,
+                        run(Action::RespectLinks), cx),
+                ]),
+                row(vec![
+                    k.small("task-link", "link", "Link", multi, run(Action::Link), cx),
+                    k.small("task-unlink", "unlink", "Unlink", has_selection, run(Action::Unlink), cx),
+                    k.small("task-inactivate", "inactivate", "Inactivate", has_selection,
+                        run(Action::ToggleActive), cx),
+                    k.small("task-split", "layout-split", "Split Task", true,
+                        act(|s| s.arm_split()), cx),
+                ]),
+            ])]),
+            k.group_with("Tasks", false, vec![
+                k.big("task-manual", "manual-schedule", "Manually Schedule", has_selection,
+                    run(Action::ManuallySchedule), cx),
+                k.big("task-auto", "auto-schedule", "Auto Schedule", has_selection,
+                    run(Action::AutoSchedule), cx),
+                col(vec![
+                    k.menu(
+                        ("task-inspect", "inspect"), "Inspect", SMALL.enabled(has_selection),
+                        vec![
+                            MenuOption::new("information", "Task Information...", "info"),
+                            MenuOption::new("assign-resources", "Assign Resources...", "resources"),
+                            MenuOption::new("network", "Show on the network diagram", "network"),
                         ],
-                        on_pick: move |value: String| {
-                            let percent = value.parse::<u8>().unwrap_or(100);
-                            state.write().set_percent_complete(percent);
+                        |state, value, _, cx| match value {
+                            "resources" => run_action(state, Action::AssignResources, cx),
+                            "network" => state.edit(cx, |s| s.view = ViewKind::NetworkDiagram),
+                            _ => run_action(state, Action::TaskInformation, cx),
                         },
-                    }
-                    SmallBtn { glyph: "respect-links".to_string(), caption: "Respect Links".to_string(), enabled: pinned,
-                        on: move |_| state.write().respect_links() }
-                }
-                div { class: "rrow",
-                    SmallBtn { glyph: "link".to_string(), caption: "Link".to_string(), enabled: multi,
-                        on: move |_| state.write().link_selected() }
-                    SmallBtn { glyph: "unlink".to_string(), caption: "Unlink".to_string(), enabled: has_selection,
-                        on: move |_| state.write().unlink_selected() }
-                    SmallBtn { glyph: "inactivate".to_string(), caption: "Inactivate".to_string(), enabled: has_selection,
-                        on: move |_| state.write().toggle_active() }
-                }
-            }
-        }
-
-        Group { title: "Tasks".to_string(), launcher: false,
-            BigBtn { glyph: "manual-schedule".to_string(), caption: "Manually Schedule".to_string(), enabled: has_selection,
-                on: move |_| state.write().set_task_mode(TaskMode::Manual) }
-            BigBtn { glyph: "auto-schedule".to_string(), caption: "Auto Schedule".to_string(), enabled: has_selection,
-                on: move |_| state.write().set_task_mode(TaskMode::Auto) }
-            div { class: "rcol",
-                MenuBtn {
-                    glyph: "inspect".to_string(), caption: "Inspect".to_string(),
-                    large: false, enabled: has_selection,
-                    options: vec![
-                        MenuOption::new("information", "Task Information...", "info"),
-                        MenuOption::new("assign-resources", "Assign Resources...", "resources"),
-                        MenuOption::new("network", "Show on the network diagram", "network"),
+                        cx,
+                    ),
+                    k.menu(
+                        ("task-move", "move"), "Move", SMALL.enabled(has_selection),
+                        crate::dialogs::tracking::move_menu(),
+                        |state, value, _, cx| crate::dialogs::tracking::pick_move(state, value, cx),
+                        cx,
+                    ),
+                    k.menu(
+                        ("task-mode", "mode"), "Mode", SMALL.enabled(has_selection),
+                        vec![
+                            MenuOption::new("auto-schedule", "Auto Scheduled", "auto"),
+                            MenuOption::new("manual-schedule", "Manually Scheduled", "manual"),
+                            MenuOption::separator(),
+                            MenuOption::new("respect-links", "As Soon As Possible", "asap"),
+                        ],
+                        |state, value, _, cx| match value {
+                            "manual" => state.edit(cx, |s| s.set_task_mode(TaskMode::Manual)),
+                            "asap" => run_action(state, Action::RespectLinks, cx),
+                            _ => state.edit(cx, |s| s.set_task_mode(TaskMode::Auto)),
+                        },
+                        cx,
+                    ),
+                ]),
+            ]),
+            k.group_with("Insert", false, vec![
+                k.menu(
+                    ("task-insert", "task-add"), "Task", LARGE,
+                    vec![
+                        MenuOption::new("task-add", "Task", "task"),
+                        MenuOption::new("summary", "Summary task", "summary"),
+                        MenuOption::new("milestone", "Milestone", "milestone"),
+                        MenuOption::new("calendar", "Recurring Task...", "recurring"),
+                        MenuOption::separator(),
+                        MenuOption::new("links-between", "Hyperlink... (Ctrl+K)", "hyperlink"),
                     ],
-                    on_pick: move |value: String| {
-                        let row = state.read().primary();
-                        match value.as_str() {
-                            "resources" => state.write().dialog = Some(Dialog::AssignResources),
-                            "network" => state.write().view = ViewKind::NetworkDiagram,
-                            _ => {
-                                if let Some(row) = row {
-                                    state.write().dialog = Some(Dialog::TaskInformation(row));
-                                }
+                    |state, value, _, cx| match value {
+                        "summary" => run_action(state, Action::InsertSummary, cx),
+                        "milestone" => run_action(state, Action::InsertMilestone, cx),
+                        "recurring" => state.edit(cx, |s| s.open_recurring_task()),
+                        "hyperlink" => run_action(state, Action::InsertHyperlink, cx),
+                        _ => run_action(state, Action::InsertTask, cx),
+                    },
+                    cx,
+                ),
+                col(vec![
+                    k.small("task-summary", "summary", "Summary", true, run(Action::InsertSummary), cx),
+                    k.small("task-milestone", "milestone", "Milestone", true,
+                        run(Action::InsertMilestone), cx),
+                    k.small("task-deliverable", "deliverable", "Deliverable", true,
+                        run(Action::InsertMilestone), cx),
+                ]),
+            ]),
+            k.group_with("Properties", false, vec![
+                k.big("task-information", "information", "Information", has_selection,
+                    run(Action::TaskInformation), cx),
+                col(vec![
+                    k.small("task-notes", "notes", "Notes", has_selection,
+                        run(Action::TaskInformation), cx),
+                    k.small("task-details", "details", "Details", true,
+                        act(|s| s.toggle_details(false)), cx),
+                    k.small("task-timeline", "add-to-timeline", timeline_caption, has_selection,
+                        act(|s| s.add_to_timeline()), cx),
+                ]),
+            ]),
+            k.group_with("Editing", false, vec![
+                k.big("task-scroll", "scroll-to-task", "Scroll to Task", has_selection,
+                    run(Action::ScrollToTask), cx),
+                col(vec![
+                    k.menu(
+                        ("task-find", "find"), "Find", SMALL,
+                        vec![
+                            MenuOption::new("find", "Find... (Ctrl+F)", "find"),
+                            MenuOption::new("find", "Replace... (Ctrl+H)", "replace"),
+                            MenuOption::separator(),
+                            MenuOption::new("scroll-to-task", "Go to selected task", "goto"),
+                            MenuOption::new("critical-tasks", "Go to the critical path", "critical"),
+                            MenuOption::new("scroll-to-task", "Go To... (F5)", "go-to"),
+                        ],
+                        |state, value, _, cx| {
+                            if value == "go-to" {
+                                run_action(state, Action::GoTo, cx);
+                                return;
                             }
-                        }
-                    },
-                }
-                MenuBtn {
-                    glyph: "move".to_string(), caption: "Move".to_string(),
-                    large: false, enabled: has_selection,
-                    options: vec![
-                        MenuOption::new("move", "Move up", "up"),
-                        MenuOption::new("move", "Move down", "down"),
-                        MenuOption::separator(),
-                        MenuOption::new("outline", "Indent", "indent"),
-                        MenuOption::new("outline", "Outdent", "outdent"),
-                    ],
-                    on_pick: move |value: String| match value.as_str() {
-                        "up" => state.write().move_selected(-1),
-                        "down" => state.write().move_selected(1),
-                        "indent" => state.write().indent_selected(),
-                        _ => state.write().outdent_selected(),
-                    },
-                }
-                MenuBtn {
-                    glyph: "mode".to_string(), caption: "Mode".to_string(),
-                    large: false, enabled: has_selection,
-                    options: vec![
-                        MenuOption::new("auto-schedule", "Auto Scheduled", "auto"),
-                        MenuOption::new("manual-schedule", "Manually Scheduled", "manual"),
-                        MenuOption::separator(),
-                        MenuOption::new("respect-links", "As Soon As Possible", "asap"),
-                    ],
-                    on_pick: move |value: String| match value.as_str() {
-                        "manual" => state.write().set_task_mode(TaskMode::Manual),
-                        "asap" => state.write().respect_links(),
-                        _ => state.write().set_task_mode(TaskMode::Auto),
-                    },
-                }
-            }
-        }
-
-        Group { title: "Insert".to_string(), launcher: false,
-            MenuBtn {
-                glyph: "task-add".to_string(), caption: "Task".to_string(),
-                large: true, enabled: true,
-                options: vec![
-                    MenuOption::new("task-add", "Task", "task"),
-                    MenuOption::new("summary", "Summary task", "summary"),
-                    MenuOption::new("milestone", "Milestone", "milestone"),
-                ],
-                on_pick: move |value: String| match value.as_str() {
-                    "summary" => state.write().insert_summary(),
-                    "milestone" => state.write().insert_milestone(),
-                    _ => state.write().insert_task(),
-                },
-            }
-            div { class: "rcol",
-                SmallBtn { glyph: "summary".to_string(), caption: "Summary".to_string(), enabled: true,
-                    on: move |_| state.write().insert_summary() }
-                SmallBtn { glyph: "milestone".to_string(), caption: "Milestone".to_string(), enabled: true,
-                    on: move |_| state.write().insert_milestone() }
-                SmallBtn { glyph: "deliverable".to_string(), caption: "Deliverable".to_string(), enabled: true,
-                    on: move |_| state.write().insert_milestone() }
-            }
-        }
-
-        Group { title: "Properties".to_string(), launcher: false,
-            BigBtn { glyph: "information".to_string(), caption: "Information".to_string(), enabled: has_selection,
-                on: move |_| {
-                    let row = state.read().primary();
-                    if let Some(row) = row {
-                        state.write().dialog = Some(Dialog::TaskInformation(row));
-                    }
-                } }
-            div { class: "rcol",
-                SmallBtn { glyph: "notes".to_string(), caption: "Notes".to_string(), enabled: has_selection,
-                    on: move |_| {
-                        let row = state.read().primary();
-                        if let Some(row) = row {
-                            state.write().dialog = Some(Dialog::TaskInformation(row));
-                        }
-                    } }
-                SmallBtn { glyph: "details".to_string(), caption: "Details".to_string(), enabled: true,
-                    on: move |_| state.write().view = ViewKind::TaskUsage }
-                SmallBtn { glyph: "add-to-timeline".to_string(), caption: "Add to Timeline".to_string(), enabled: has_selection,
-                    on: move |_| {
-                        let on = state.read().show_timeline;
-                        state.write().show_timeline = !on;
-                    } }
-            }
-        }
-
-        Group { title: "Editing".to_string(), launcher: false,
-            BigBtn { glyph: "scroll-to-task".to_string(), caption: "Scroll to Task".to_string(), enabled: has_selection,
-                on: move |_| state.write().scroll_to_task() }
-            div { class: "rcol",
-                MenuBtn {
-                    glyph: "find".to_string(), caption: "Find".to_string(),
-                    large: false, enabled: true,
-                    options: vec![
-                        MenuOption::new("scroll-to-task", "Go to selected task", "goto"),
-                        MenuOption::new("critical-tasks", "Go to the critical path", "critical"),
-                    ],
-                    on_pick: move |value: String| {
-                        if value == "critical" {
-                            let row = {
-                                let s = state.read();
-                                (0..s.project.tasks.len()).find(|&i| {
+                            if value == "find" {
+                                run_action(state, Action::Find, cx);
+                                return;
+                            }
+                            if value == "replace" {
+                                run_action(state, Action::Replace, cx);
+                                return;
+                            }
+                            if value != "critical" {
+                                run_action(state, Action::ScrollToTask, cx);
+                                return;
+                            }
+                            state.edit(cx, |s| {
+                                let row = (0..s.project.tasks.len()).find(|&i| {
                                     !s.project.is_summary(i) && s.project.tasks[i].scheduled.critical
-                                })
-                            };
-                            match row {
-                                Some(row) => {
-                                    state.write().select(row);
-                                    state.write().note("Jumped to the first critical task");
+                                });
+                                match row {
+                                    Some(row) => {
+                                        s.select(row);
+                                        s.note("Jumped to the first critical task");
+                                    }
+                                    None => s.note("No critical tasks in this plan"),
                                 }
-                                None => state.write().note("No critical tasks in this plan"),
-                            }
-                        } else {
-                            state.write().scroll_to_task();
+                            });
+                        },
+                        cx,
+                    ),
+                    k.menu(
+                        ("task-clear", "clear"), "Clear", SMALL.enabled(has_selection),
+                        crate::dialogs::clipboard_special::clear_menu(),
+                        |state, value, _, cx| crate::dialogs::clipboard_special::pick_clear(state, value, cx),
+                        cx,
+                    ),
+                    k.menu(
+                        ("task-fill", "fill-down"), "Fill", SMALL.enabled(has_selection),
+                        vec![MenuOption::new("fill-down", "Fill down", "down")],
+                        |state, _, _, cx| state.edit(cx, |s| s.fill_down()),
+                        cx,
+                    ),
+                ]),
+            ]),
+        ]
+    }
+
+    /// The Font group: the typeable family and size boxes, emphasis, and the
+    /// two colour commands.
+    fn font_group(&self, k: &Kit<Ribbon>, cx: &mut Context<Self>) -> AnyElement {
+        let c = k.c;
+        let boxes = row(vec![self.family.clone().into_any_element(), self.size_box(54.0, cx)]);
+        let colours = [self.colour_button(true, cx), self.colour_button(false, cx)];
+        let emphasis = |id: &'static str, glyph: &'static str, tip: &'static str, mark: Emphasis| {
+            k.icon_button(id, glyph, tip, act(move |s| s.toggle_emphasis(mark)), cx)
+        };
+        let mut marks = vec![
+            emphasis("font-bold", "bold", "Bold", Emphasis::Bold),
+            emphasis("font-italic", "italic", "Italic", Emphasis::Italic),
+            emphasis("font-underline", "underline", "Underline", Emphasis::Underline),
+            div().w(px(1.0)).h(px(15.0)).mx(px(4.0)).bg(c.line).into_any_element(),
+        ];
+        marks.extend(colours);
+        col(vec![boxes, row(marks)])
+    }
+
+    /// The size box: a typeable field with the list of sizes attached.
+    fn size_box(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let c = *cx.colours();
+        let input = self.size.clone();
+        let open_at = self.sizes;
+        let this = cx.entity().downgrade();
+        let was_open = open_at.is_some();
+        let caret = div()
+            .id("combo-size")
+            .w(px(18.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_l_1()
+            .border_color(c.line)
+            .hover(move |s| s.bg(c.hover))
+            .on_mouse_down(MouseButton::Left, {
+                let this = this.clone();
+                move |event, _, cx| {
+                    let below = point(event.position.x - px(width - 22.0), event.position.y + px(16.0));
+                    let _ = this.update(cx, |r, cx| {
+                        r.sizes = if was_open { None } else { Some(below) };
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                }
+            })
+            .child(crate::icons::icon("caret-down", 12.0, cx).text_color(c.ink_soft));
+
+        let list = open_at.map(|at| {
+            let typed = input.read(cx).text().to_string();
+            let options: Vec<String> = FONT_SIZES
+                .iter()
+                .filter(|size| crate::controls::fuzzy_matches(size, &typed))
+                .map(|size| size.to_string())
+                .collect();
+            self.size_list(typed, options, width, at, cx)
+        });
+
+        div()
+            .w(px(width))
+            .flex_none()
+            .flex()
+            .items_stretch()
+            // The box draws the border and the fill now that the field inside
+            // it is bare. The same fill as the family box beside it.
+            .h(px(24.0))
+            .bg(c.surface_3)
+            .border_1()
+            .border_color(c.line)
+            .rounded(px(3.0))
+            .child(div().flex_1().min_w_0().h_full().text_size(px(text::BODY)).child(input))
+            .child(caret)
+            .children(list)
+            .into_any_element()
+    }
+
+    fn size_list(
+        &self,
+        typed: String,
+        options: Vec<String>,
+        width: f32,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = *cx.colours();
+        let this = cx.entity().downgrade();
+        let dismiss = {
+            let this = this.clone();
+            move |_: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |r, cx| {
+                    r.sizes = None;
+                    cx.notify();
+                });
+            }
+        };
+        let content = if options.is_empty() {
+            div()
+                .px(px(10.0))
+                .py(px(7.0))
+                .text_color(c.ink_faint)
+                .child("No match")
+                .into_any_element()
+        } else {
+            const ROW: f32 = 26.0;
+            let height = (options.len() as f32 * ROW).min(320.0);
+            let options = Rc::new(options);
+            let count = options.len();
+            crate::viewport::virtual_rows("combo-list", count, move |index, _, cx| {
+                let c = *cx.colours();
+                let value = options[index].clone();
+                let chosen = value == typed;
+                let this = this.clone();
+                div()
+                    .id(("combo-row", index))
+                    .h(px(ROW))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(9.0))
+                    .rounded(px(3.0))
+                    .whitespace_nowrap()
+                    .text_size(px(text::BODY))
+                    .text_color(if chosen { c.accent_bright } else { c.ink })
+                    .hover(move |s| s.bg(c.accent_dim).text_color(c.accent_bright))
+                    .child(div().w(px(12.0)).flex_none().when(chosen, |slot| {
+                        slot.child(crate::icons::icon("check", 12.0, cx).text_color(c.accent))
+                    }))
+                    .child(value.clone())
+                    .on_click(move |_, _, cx| {
+                        let value = value.clone();
+                        let _ = this.update(cx, |r, cx| r.choose_size(value, cx));
+                    })
+            })
+            .h(px(height))
+            .into_any_element()
+        };
+        crate::floating::popover(
+            at,
+            div().min_w(px(width.max(120.0))).max_w(px(320.0)).p(px(4.0)).child(content),
+            dismiss,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    /// A colour command, drawn the way Office draws one: the glyph with a bar
+    /// of the current colour beneath it, so the button says what it will
+    /// apply.
+    ///
+    /// The swatch is a separate element rather than part of the icon. Baking
+    /// a colour into the artwork would mean redrawing the icon to change it,
+    /// and the whole point is that it follows the selection.
+    fn colour_button(&self, fill: bool, cx: &mut Context<Self>) -> AnyElement {
+        let c = *cx.colours();
+        let (text_colour, fill_colour) = self.shared.state.read(cx).current_row_colours();
+        let current = if fill { fill_colour } else { text_colour };
+        let swatch = crate::theme::parse_colour(current.trim())
+            .unwrap_or(if fill { gpui::transparent_black() } else { c.ink });
+        let (id, glyph, tip) = if fill {
+            ("colour-fill", "fill-color", "Background Color")
+        } else {
+            ("colour-font", "font-color", "Font Color")
+        };
+        let open_at = self.colour.filter(|(which, _)| *which == fill).map(|(_, at)| at);
+        let was_open = open_at.is_some();
+        let this = cx.entity().downgrade();
+
+        let button = div()
+            .id(id)
+            .w(px(22.0))
+            .h(px(21.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(1.0))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .rounded(px(3.0))
+            .hover(move |s| s.bg(c.hover).border_color(c.line))
+            .active(move |s| s.bg(c.pressed))
+            .tooltip(Tooltip::text(tip))
+            .on_mouse_down(MouseButton::Left, {
+                let this = this.clone();
+                move |event, _, cx| {
+                    let below = point(event.position.x - px(10.0), event.position.y + px(16.0));
+                    let _ = this.update(cx, |r, cx| {
+                        r.colour = if was_open { None } else { Some((fill, below)) };
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                }
+            })
+            .child(crate::icons::icon(glyph, 15.0, cx))
+            .child(
+                div()
+                    .w(px(15.0))
+                    .h(px(3.0))
+                    .rounded(px(1.0))
+                    .border_1()
+                    .border_color(c.line)
+                    .bg(swatch),
+            );
+
+        let pop = open_at.map(|at| {
+            // A short spread rather than every colour there is: a wall of
+            // swatches is harder to choose from than a row of obvious ones.
+            // These are the values written into the plan, so they are data
+            // rather than a palette, and the same in either theme.
+            const CHOICES: [(&str, &str); 8] = [
+                ("#d9636a", "Red"),
+                ("#d9a441", "Amber"),
+                ("#5fa855", "Green"),
+                ("#4f9ecf", "Blue"),
+                ("#8a7fd1", "Violet"),
+                ("#7f8c8c", "Grey"),
+                ("#d8e7e8", "Pale"),
+                ("#20403f", "Deep"),
+            ];
+            let state = self.shared.state.clone();
+            let set = move |value: &'static str, cx: &mut App| {
+                state.edit(cx, |s| {
+                    if fill {
+                        s.set_row_colour(None, Some(value));
+                    } else {
+                        s.set_row_colour(Some(value), None);
+                    }
+                });
+            };
+            let set = Rc::new(set);
+            let close = {
+                let this = this.clone();
+                move |cx: &mut App| {
+                    let _ = this.update(cx, |r, cx| {
+                        r.colour = None;
+                        cx.notify();
+                    });
+                }
+            };
+            let close = Rc::new(close);
+            let chips = CHOICES.iter().map(|(value, name)| {
+                let (set, close) = (set.clone(), close.clone());
+                let value: &'static str = value;
+                div()
+                    .id(SharedString::from(format!("chip-{value}")))
+                    .size(px(20.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(c.line)
+                    .bg(crate::theme::parse_colour(value).unwrap_or(c.ink))
+                    .hover(move |s| s.border_2().border_color(c.accent))
+                    .tooltip(Tooltip::text(*name))
+                    .on_click(move |_, _, cx| {
+                        set(value, cx);
+                        close(cx);
+                    })
+            });
+            let clear = {
+                let (set, close) = (set.clone(), close.clone());
+                div()
+                    .id("colour-clear")
+                    .w_full()
+                    .py(px(3.0))
+                    .rounded(px(4.0))
+                    .text_center()
+                    .whitespace_nowrap()
+                    .text_size(px(10.5))
+                    .text_color(c.ink_soft)
+                    .hover(move |s| s.bg(c.hover).text_color(c.ink))
+                    .on_click(move |_, _, cx| {
+                        set("", cx);
+                        close(cx);
+                    })
+                    .child("Use the theme's colour")
+            };
+            let dismiss = close.clone();
+            crate::floating::popover(
+                at,
+                div()
+                    .p(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.0))
+                    .child(div().w(px(95.0)).flex().flex_wrap().gap(px(5.0)).children(chips))
+                    .child(clear),
+                move |_, cx| dismiss(cx),
+                cx,
+            )
+        });
+
+        div().flex_none().child(button).children(pop).into_any_element()
+    }
+
+    // ------------------------------------------------------------ Format tab
+
+    fn format_tab(&self, k: &Kit<Ribbon>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let c = k.c;
+        let (critical, slack, outline_number, summary, summaries, baseline, style, timeline, drawings, tool, swatch) = {
+            let s = k.host.read(cx);
+            (
+                s.show_critical,
+                s.show_slack,
+                s.show_outline_number,
+                s.project.show_project_summary,
+                !s.hides_summary_tasks(),
+                s.show_baseline,
+                s.gantt_style,
+                s.show_timeline,
+                s.show_drawings,
+                s.draw_tool,
+                s.project.bar_styles.task.clone(),
+            )
+        };
+
+        let gallery: Vec<AnyElement> = aop_core::BarStyles::PRESETS
+            .iter()
+            .enumerate()
+            .map(|(index, (name, colours))| {
+                let on = index == style;
+                let paint = |n: usize| crate::theme::parse_colour(colours[n]).unwrap_or(c.bar);
+                let bar = |colour: Hsla, width: f32, left: f32| {
+                    div().h(px(4.0)).flex_none().rounded(px(2.0)).bg(colour).w(relative(width)).ml(relative(left))
+                };
+                let state = k.host.clone();
+                let mut item = div()
+                    .id(("gallery", index))
+                    .w(px(60.0))
+                    .h(px(46.0))
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .justify_center()
+                    .px(px(5.0))
+                    .py(px(6.0))
+                    .overflow_hidden()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(if on { c.accent } else { c.line })
+                    .bg(c.surface_2)
+                    .tooltip(Tooltip::text(*name))
+                    .on_click(move |_, _, cx| state.edit(cx, |s| s.apply_bar_preset(index)))
+                    .child(bar(paint(2), 0.88, 0.0))
+                    .child(bar(paint(0), 0.46, 0.08))
+                    .child(bar(paint(1), 0.38, 0.34))
+                    .child(bar(paint(0), 0.30, 0.60));
+                if on {
+                    item = item.shadow(vec![BoxShadow {
+                        color: c.accent_dim,
+                        offset: point(px(0.0), px(0.0)),
+                        blur_radius: px(0.0),
+                        spread_radius: px(2.0),
+                        inset: false,
+                    }]);
+                } else {
+                    item = item.hover(move |s| s.border_color(c.accent_line).bg(c.surface_3));
+                }
+                item.into_any_element()
+            })
+            .collect();
+
+        // The bar colour it will open on, shown on the button, so the command
+        // says what it is about before it is opened.
+        let bar_colours = {
+            let state = k.host.clone();
+            let swatch = crate::theme::parse_colour(&swatch).unwrap_or(c.bar);
+            small_shell("format-bar-colours", &c)
+                .tooltip(Tooltip::text("Bar Colors..."))
+                .on_click(move |_, _, cx| state.edit(cx, |s| s.dialog = Some(Dialog::BarStyles)))
+                .child(glyph_slot("fill-color", 15.0, &c, cx))
+                .child("Bar Colors...")
+                .child(div().ml(px(2.0)).w(px(14.0)).h(px(10.0)).rounded(px(2.0)).border_1().border_color(c.line).bg(swatch))
+                .into_any_element()
+        };
+
+        // A view that is not a Gantt chart puts its own formatting first,
+        // when it has any; the chart's groups follow as they always have.
+        let view = k.host.read(cx).view;
+        let own = crate::views::view_format::format_menu(view);
+        let mut groups = Vec::new();
+        if !view.has_chart() && !own.is_empty() {
+            groups.push(k.group_with(view.label(), false, vec![k.menu(
+                ("format-view", "layout"), "Format", LARGE, own, |state, value, _, cx| crate::views::view_format::pick_format(state, value, cx), cx,
+            )]));
+        }
+        groups.extend(vec![
+            k.group_with("Format", false, vec![
+                k.big("format-text-styles", "text-styles", "Text Styles", true,
+                    act(|s| s.dialog = Some(Dialog::TextStyles)), cx),
+                k.menu(
+                    ("format-gridlines", "gridlines"), "Gridlines", LARGE,
+                    crate::views::gantt_format::gridlines_menu(k.host.read(cx)),
+                    |state, value, _, cx| crate::views::gantt_format::pick_gridlines(state, value, cx),
+                    cx,
+                ),
+                k.big("format-layout", "layout", "Layout", true,
+                    act(|s| s.dialog = Some(Dialog::Layout)), cx),
+            ]),
+            k.group_with("Columns", false, vec![
+                k.big("format-insert-column", "insert-column", "Insert Column", true,
+                    act(|s| s.dialog = Some(Dialog::InsertColumn(s.columns.len()))), cx),
+                col(vec![
+                    k.menu(
+                        ("format-column-settings", "column-settings"), "Column Settings", SMALL,
+                        vec![
+                            MenuOption::new("insert-column", "Insert a column...", "insert"),
+                            MenuOption::new("column-settings", "Reset to the Entry table", "reset"),
+                            MenuOption::separator(),
+                            MenuOption::new("outline-number", "Show outline numbers", "outline"),
+                            MenuOption::new("wbs", "Hide outline numbers", "plain"),
+                        ],
+                        |state, value, _, cx| match value {
+                            "insert" => state.edit(cx, |s| s.dialog = Some(Dialog::InsertColumn(s.columns.len()))),
+                            "reset" => state.edit(cx, |s| s.reset_columns()),
+                            "outline" => state.edit(cx, |s| s.show_outline_number = true),
+                            _ => state.edit(cx, |s| s.show_outline_number = false),
+                        },
+                        cx,
+                    ),
+                    k.small("format-custom-fields", "custom-fields", "Custom Fields", true,
+                        act(|s| s.dialog = Some(Dialog::CustomFields)), cx),
+                ]),
+            ]),
+            k.group_with("Bar Styles", true, vec![
+                k.menu(
+                    ("format-bars", "gantt"), "Format", LARGE,
+                    crate::views::gantt_format::bar_format_menu(k.host.read(cx)),
+                    |state, value, _, cx| crate::views::gantt_format::pick_bar_format(state, value, cx),
+                    cx,
+                ),
+                col(vec![
+                    k.check("format-critical", "Critical Tasks", critical, run(Action::ToggleCriticalPath), cx),
+                    k.check("format-slack", "Slack", slack, act(|s| s.show_slack = !s.show_slack), cx),
+                    k.check("format-baseline", "Baseline", baseline,
+                        act(|s| s.show_baseline = !s.show_baseline), cx),
+                ]),
+            ]),
+            k.group_with("Gantt Chart Style", true, vec![
+                div().flex().items_center().gap(px(5.0)).py(px(2.0)).children(gallery).into_any_element(),
+                col(vec![bar_colours]),
+            ]),
+            k.group_with("Show/Hide", false, vec![col(vec![
+                k.check("format-outline-number", "Outline Number", outline_number,
+                    run(Action::ToggleOutlineNumber), cx),
+                k.check("format-project-summary", "Project Summary Task", summary,
+                    act(|s| s.project.show_project_summary = !s.project.show_project_summary), cx),
+                k.check("format-summary-tasks", "Summary Tasks", summaries,
+                    act(|s| s.toggle_summary_tasks()), cx),
+                k.check("format-timeline", "Timeline", timeline, run(Action::ToggleTimeline), cx),
+            ])]),
+            k.group_with("Drawings", false, vec![
+                k.menu(
+                    ("format-drawing", "drawing"),
+                    // The armed tool is named on the button, because a
+                    // crosshair pointer over the chart is the only other sign
+                    // there is one.
+                    tool.map_or("Drawing", |kind| kind.label()),
+                    LARGE,
+                    vec![
+                        // Named literally rather than derived, so the test
+                        // that checks every referenced icon exists can see
+                        // them.
+                        MenuOption::new("shape-line", "Line", ShapeKind::Line.key()),
+                        MenuOption::new("shape-arrow", "Arrow", ShapeKind::Arrow.key()),
+                        MenuOption::new("shape-rectangle", "Rectangle", ShapeKind::Rectangle.key()),
+                        MenuOption::new("shape-oval", "Oval", ShapeKind::Oval.key()),
+                        MenuOption::new("shape-text", "Text Box", ShapeKind::TextBox.key()),
+                    ],
+                    |state, value, _, cx| {
+                        if let Some(kind) = ShapeKind::from_key(value) {
+                            state.edit(cx, |s| s.arm_draw_tool(kind));
                         }
                     },
-                }
-                MenuBtn {
-                    glyph: "clear".to_string(), caption: "Clear".to_string(),
-                    large: false, enabled: has_selection,
-                    options: vec![
-                        MenuOption::new("clear", "Delete task", "delete"),
-                        MenuOption::new("unlink", "Clear links", "links"),
-                        MenuOption::new("percent", "Clear progress", "progress"),
-                        MenuOption::new("respect-links", "Clear constraint", "constraint"),
-                    ],
-                    on_pick: move |value: String| match value.as_str() {
-                        "links" => state.write().unlink_selected(),
-                        "progress" => state.write().set_percent_complete(0),
-                        "constraint" => state.write().respect_links(),
-                        _ => state.write().delete_selected(),
-                    },
-                }
-                MenuBtn {
-                    glyph: "fill-down".to_string(), caption: "Fill".to_string(),
-                    large: false, enabled: has_selection,
-                    options: vec![MenuOption::new("fill-down", "Fill down", "down")],
-                    on_pick: move |_| state.write().fill_down(),
-                }
-            }
-        }
+                    cx,
+                ),
+                col(vec![k.check("format-show-drawings", "Show Drawings", drawings,
+                    act(|s| s.show_drawings = !s.show_drawings), cx)]),
+            ]),
+        ]);
+        groups
     }
 }
 
 // ------------------------------------------------------------ Resource tab
 
-#[component]
-fn ResourceTab() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
+fn resource_tab(k: &Kit<Ribbon>, cx: &mut App) -> Vec<AnyElement> {
     let (has_selection, overallocated) = {
-        let s = state.read();
-        let over = s
-            .report
-            .as_ref()
-            .map(|r| !r.overallocations.is_empty())
-            .unwrap_or(false);
+        let s = k.host.read(cx);
+        let over = s.report.as_ref().map(|r| !r.overallocations.is_empty()).unwrap_or(false);
         (!s.selection.is_empty(), over)
     };
 
-    rsx! {
-        Group { title: "View".to_string(), launcher: false,
-            MenuBtn {
-                glyph: "team-planner".to_string(), caption: "Team Planner".to_string(),
-                large: true, enabled: true, options: resource_view_options(),
-                on_pick: move |value: String| {
-                    if let Some(kind) = view_from(&value) { state.write().view = kind; }
-                },
-            }
-        }
-
-        Group { title: "Assignments".to_string(), launcher: false,
-            BigBtn { glyph: "assign-resources".to_string(), caption: "Assign Resources".to_string(), enabled: has_selection,
-                on: move |_| state.write().dialog = Some(Dialog::AssignResources) }
-            div { class: "rcol",
-                MenuBtn {
-                    glyph: "resource-pool".to_string(), caption: "Resource Pool".to_string(),
-                    large: false, enabled: true,
-                    options: vec![
-                        MenuOption::new("resource-sheet", "Open the resource sheet", "sheet"),
-                        MenuOption::new("resource-usage", "Open resource usage", "usage"),
-                    ],
-                    on_pick: move |value: String| {
-                        state.write().view = if value == "usage" {
-                            ViewKind::ResourceUsage
-                        } else {
-                            ViewKind::ResourceSheet
-                        };
-                    },
-                }
-            }
-        }
-
-        Group { title: "Insert".to_string(), launcher: false,
-            MenuBtn {
-                glyph: "add-resource".to_string(), caption: "Add Resources".to_string(),
-                large: true, enabled: true,
-                options: vec![
-                    MenuOption::new("add-resource", "Work resource", "Work"),
-                    MenuOption::new("deliverable", "Material resource", "Material"),
-                    MenuOption::new("report-costs", "Cost resource", "Cost"),
-                ],
-                on_pick: move |kind: String| {
-                    let name = format!("New {kind} Resource");
-                    state.write().add_resource(&name);
-                    let index = state.read().project.resources.len().saturating_sub(1);
-                    state.write().commit_resource_cell(index, "kind", &kind);
-                    state.write().view = ViewKind::ResourceSheet;
-                },
-            }
-        }
-
-        Group { title: "Properties".to_string(), launcher: false,
-            BigBtn { glyph: "information".to_string(), caption: "Information".to_string(), enabled: true,
-                on: move |_| open_resource_information(state, 0) }
-            div { class: "rcol",
-                SmallBtn { glyph: "notes".to_string(), caption: "Notes".to_string(), enabled: true,
-                    on: move |_| open_resource_information(state, 2) }
-                SmallBtn { glyph: "details".to_string(), caption: "Details".to_string(), enabled: true,
-                    on: move |_| state.write().view = ViewKind::ResourceUsage }
-            }
-        }
-
-        Group { title: "Level".to_string(), launcher: false,
-            div { class: "rcol",
-                SmallBtn { glyph: "level-options".to_string(), caption: "Leveling Options".to_string(), enabled: true,
-                    on: move |_| state.write().dialog = Some(Dialog::LevelingOptions) }
-                SmallBtn { glyph: "level".to_string(), caption: "Level Resource".to_string(), enabled: true,
-                    on: move |_| {
-                        let picked = {
-                            let s = state.read();
-                            s.selected_resource.and_then(|row| s.project.resources.get(row).map(|r| r.id))
-                        };
+    vec![
+        k.group_with("View", false, vec![k.menu(
+            ("res-view", "team-planner"), "Team Planner", LARGE,
+            with_defined(resource_view_options(), k.host.read(cx), true), |state, value, _, cx| pick_view(state, value, cx), cx,
+        )]),
+        k.group_with("Assignments", false, vec![
+            k.big("res-assign", "assign-resources", "Assign Resources", has_selection,
+                run(Action::AssignResources), cx),
+            col(vec![k.menu(
+                ("res-pool", "resource-pool"), "Resource Pool", SMALL,
+                crate::dialogs::pool::pool_menu(),
+                |state, value, _, cx| crate::dialogs::pool::pick_pool(state, value, cx),
+                cx,
+            )]),
+        ]),
+        k.group_with("Insert", false, vec![k.menu(
+            ("res-add", "add-resource"), "Add Resources", LARGE,
+            vec![
+                MenuOption::new("add-resource", "Work resource", "Work"),
+                MenuOption::new("deliverable", "Material resource", "Material"),
+                MenuOption::new("report-costs", "Cost resource", "Cost"),
+            ],
+            |state, kind, _, cx| {
+                let name = format!("New {kind} Resource");
+                state.edit(cx, |s| {
+                    s.add_resource(&name);
+                    let index = s.project.resources.len().saturating_sub(1);
+                    s.commit_resource_cell(index, "kind", kind);
+                    s.view = ViewKind::ResourceSheet;
+                });
+            },
+            cx,
+        )]),
+        k.group_with("Properties", false, vec![
+            k.big("res-information", "information", "Information", true,
+                |state, _, cx| open_resource_information(state, 0, cx), cx),
+            col(vec![
+                k.small("res-notes", "notes", "Notes", true,
+                    |state, _, cx| open_resource_information(state, 2, cx), cx),
+                k.small("res-details", "details", "Details", true,
+                    act(|s| s.toggle_details(true)), cx),
+            ]),
+        ]),
+        k.group_with("Level", false, vec![
+            col(vec![
+                k.small("res-level-options", "level-options", "Leveling Options", true,
+                    act(|s| s.dialog = Some(Dialog::LevelingOptions)), cx),
+                k.small("res-level-one", "level", "Level Resource", true,
+                    act(|s| {
+                        let picked = s
+                            .selected_resource
+                            .and_then(|row| s.project.resources.get(row).map(|r| r.id));
                         match picked {
-                            Some(id) => state.write().level(LevelScope::Resource(id)),
-                            None => state.write().note("Select a resource on the Resource Sheet first."),
+                            Some(id) => s.level(LevelScope::Resource(id)),
+                            None => s.note("Select a resource on the Resource Sheet first."),
                         }
-                    } }
-                SmallBtn { glyph: "level".to_string(), caption: "Level All".to_string(), enabled: true,
-                    on: move |_| state.write().level(LevelScope::EntireProject) }
-            }
-            div { class: "rcol",
-                SmallBtn { glyph: "clear".to_string(), caption: "Clear Leveling".to_string(), enabled: true,
-                    on: move |_| state.write().clear_leveling() }
-                SmallBtn { glyph: "next-over".to_string(), caption: "Next Overallocation".to_string(), enabled: overallocated,
-                    on: move |_| {
-                        let message = {
-                            let s = state.read();
-                            s.report.as_ref().ok().and_then(|r| {
-                                r.overallocations.first().map(|o| {
-                                    format!(
-                                        "{} is booked at {:.0}% on {}",
-                                        o.resource_name, o.peak_units * 100.0, o.first_date
-                                    )
-                                })
+                    }),
+                    cx),
+                k.small("res-level-all", "level", "Level All", true,
+                    act(|s| s.level(LevelScope::EntireProject)), cx),
+            ]),
+            col(vec![
+                k.small("res-clear-leveling", "clear", "Clear Leveling", true,
+                    act(|s| s.dialog = Some(Dialog::ClearLeveling)), cx),
+                k.small("res-next-over", "next-over", "Next Overallocation", overallocated,
+                    act(|s| {
+                        let message = s.report.as_ref().ok().and_then(|r| {
+                            r.overallocations.first().map(|o| {
+                                format!(
+                                    "{} is booked at {:.0}% on {}",
+                                    o.resource_name,
+                                    o.peak_units * 100.0,
+                                    o.first_date
+                                )
                             })
-                        };
+                        });
                         if let Some(message) = message {
-                            state.write().note(message);
-                            state.write().view = ViewKind::ResourceSheet;
+                            s.note(message);
+                            s.view = ViewKind::ResourceSheet;
                         }
-                    } }
-                SmallBtn { glyph: "selected-tasks".to_string(), caption: "Level Selection".to_string(), enabled: has_selection,
-                    on: move |_| {
-                        let rows = state.read().selection.clone();
+                    }),
+                    cx),
+                k.small("res-level-selection", "selected-tasks", "Level Selection", has_selection,
+                    act(|s| {
+                        let rows = s.selection.clone();
                         if rows.is_empty() {
-                            state.write().note("Select the tasks to level first.");
+                            s.note("Select the tasks to level first.");
                         } else {
-                            state.write().level(LevelScope::Selected(rows));
+                            s.level(LevelScope::Selected(rows));
                         }
-                    } }
-            }
-        }
-    }
+                    }),
+                    cx),
+            ]),
+        ]),
+    ]
 }
 
 // -------------------------------------------------------------- Report tab
 
-#[component]
-fn ReportTab() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-
-    rsx! {
-        Group { title: "View Reports".to_string(), launcher: false,
-            MenuBtn {
-                glyph: "dashboard".to_string(), caption: "Dashboards".to_string(),
-                large: true, enabled: true,
-                options: vec![
-                    MenuOption::new("project-info", "Project overview", "info"),
-                    MenuOption::new("tracking-gantt", "Work in progress", "tracking"),
-                ],
-                on_pick: move |value: String| match value.as_str() {
-                    "tracking" => state.write().view = ViewKind::TrackingGantt,
-                    "info" => state.write().backstage = Some(BackstagePage::Info),
-                    other => {
-                        if let Some(kind) = view_from(other) {
-                            state.write().view = kind;
-                        }
-                    }
-                },
-            }
-            MenuBtn {
-                glyph: "resource-sheet".to_string(), caption: "Resources".to_string(),
-                large: true, enabled: true, options: resource_view_options(),
-                on_pick: move |value: String| {
-                    if let Some(kind) = view_from(&value) { state.write().view = kind; }
-                },
-            }
-            MenuBtn {
-                glyph: "cost-resource".to_string(), caption: "Costs".to_string(),
-                large: true, enabled: true,
-                options: vec![
-                    MenuOption::new("cost-task", "Cost by task", "TaskSheet"),
-                    MenuOption::new("cost-resource", "Cost by resource", "ResourceSheet"),
-                ],
-                on_pick: move |value: String| {
-                    if let Some(kind) = view_from(&value) { state.write().view = kind; }
-                },
-            }
-            MenuBtn {
-                glyph: "report-progress".to_string(), caption: "In Progress".to_string(),
-                large: true, enabled: true,
-                options: vec![
-                    MenuOption::new("tracking-gantt", "Tracking Gantt", "TrackingGantt"),
-                    MenuOption::new("task-usage", "Task Usage", "TaskUsage"),
-                ],
-                on_pick: move |value: String| {
-                    if let Some(kind) = view_from(&value) { state.write().view = kind; }
-                },
-            }
-            MenuBtn {
-                glyph: "report-custom".to_string(), caption: "Other".to_string(),
-                large: true, enabled: true,
-                options: vec![
-                    MenuOption::new("burndown", "Burndown", "Burndown"),
+fn report_tab(k: &Kit<Ribbon>, cx: &mut App) -> Vec<AnyElement> {
+    use crate::reporting::ReportKind;
+    // Project's View Reports menus, each listing the reports filed under it.
+    let reports = |menu: &str| -> Vec<MenuOption> {
+        ReportKind::ALL
+            .iter()
+            .filter(|kind| kind.menu() == menu)
+            .map(|kind| MenuOption::new("report-custom", kind.label(), kind.key()))
+            .collect()
+    };
+    let mut dashboards = vec![MenuOption::new("burndown", "Burndown", "Burndown")];
+    dashboards.extend(reports("Dashboards"));
+    let resources = reports("Resources");
+    let mut in_progress = reports("In Progress");
+    in_progress.push(MenuOption::separator());
+    in_progress.push(MenuOption::new("tracking-gantt", "Tracking Gantt", "TrackingGantt"));
+    // A report key opens that report; anything else names a view.
+    let open = |state: &Plan, value: &str, _: &mut Window, cx: &mut App| {
+        if ReportKind::from_key(value).is_some() {
+            crate::reporting::open(state, value, cx);
+        } else {
+            pick_view(state, value, cx);
+        }
+    };
+    vec![
+        k.group_with("View Reports", false, vec![
+            k.menu(("rep-dashboards", "dashboard"), "Dashboards", LARGE, dashboards, open, cx),
+            k.menu(("rep-resources", "resource-sheet"), "Resources", LARGE, resources, open, cx),
+            k.menu(("rep-costs", "cost-resource"), "Costs", LARGE, reports("Costs"), open, cx),
+            k.menu(("rep-progress", "report-progress"), "In Progress", LARGE, in_progress, open, cx),
+            k.menu(
+                ("rep-custom", "report-custom"), "Custom", LARGE,
+                crate::reporting::custom_menu(k.host.read(cx)),
+                |state, value, _, cx| crate::reporting::pick_custom(state, value, cx),
+                cx,
+            ),
+            k.menu(
+                ("rep-other", "report-custom"), "Other", LARGE,
+                vec![
                     MenuOption::new("burnup", "Burnup", "Burnup"),
                     MenuOption::new("velocity", "Velocity", "Velocity"),
                     MenuOption::new("critical-path", "Critical path", "CriticalPath"),
                     MenuOption::separator(),
                     MenuOption::new("network", "Network Diagram", "NetworkDiagram"),
                     MenuOption::new("calendar", "Calendar", "CalendarView"),
+                    MenuOption::new("project-info", "Project statistics", "info"),
                 ],
-                on_pick: move |value: String| {
-                    if let Some(kind) = view_from(&value) { state.write().view = kind; }
+                |state, value, _, cx| match value {
+                    "info" => state.edit(cx, |s| s.backstage = Some(BackstagePage::Info)),
+                    other => pick_view(state, other, cx),
                 },
-            }
-        }
-
-        Group { title: "Export".to_string(), launcher: false,
-            div { class: "rcol",
-                SmallBtn { glyph: "export".to_string(), caption: "Export".to_string(), enabled: true,
-                    on: move |_| state.write().backstage = Some(BackstagePage::Export) }
-                SmallBtn { glyph: "print".to_string(), caption: "Print".to_string(), enabled: true,
-                    on: move |_| state.write().backstage = Some(BackstagePage::Print) }
-            }
-        }
-    }
+                cx,
+            ),
+        ]),
+        k.group_with("Schedule Risk", false, vec![
+            k.big("rep-risk", "report-progress", "Schedule Risk", true,
+                act(|s| s.dialog = Some(Dialog::ScheduleRisk)), cx),
+            col(vec![
+                k.small("rep-pert-entry", "tables", "PERT Entry Sheet", true,
+                    act(|s| s.dialog = Some(Dialog::PertEntry)), cx),
+                k.small("rep-pert-weights", "custom-fields", "PERT Weights", true,
+                    act(|s| s.dialog = Some(Dialog::PertWeights)), cx),
+                k.small("rep-pert-calc", "calculate", "Calculate PERT", true,
+                    act(|s| s.calculate_pert()), cx),
+            ]),
+        ]),
+        k.group_with("Project", false, vec![
+            k.big("rep-compare", "compare", "Compare Projects", true,
+                act(|s| s.dialog = Some(Dialog::CompareProjects)), cx),
+            k.big("rep-new", "report-custom", "New Report", true,
+                act(|s| s.dialog = Some(Dialog::NewReport)), cx),
+        ]),
+        k.group_with("Export", false, vec![col(vec![
+            k.small("rep-export", "export", "Export", true, run(Action::Export), cx),
+            k.small("rep-print", "print", "Print", true, run(Action::Print), cx),
+            k.small("rep-page-setup", "page-portrait", "Page Setup", true,
+                act(|s| s.dialog = Some(Dialog::PageSetup)), cx),
+        ])]),
+    ]
 }
 
 // ------------------------------------------------------------- Project tab
 
-#[component]
-fn ProjectTab() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let has_baseline = state.read().project.has_baseline();
+fn project_tab(k: &Kit<Ribbon>, cx: &mut App) -> Vec<AnyElement> {
+    let has_baseline = k.host.read(cx).project.has_baseline();
 
-    rsx! {
-        Group { title: "Insert".to_string(), launcher: false,
-            BigBtn { glyph: "subproject".to_string(), caption: "Subproject".to_string(), enabled: true,
-                on: move |_| state.write().dialog = Some(Dialog::InsertSubproject) }
-        }
-
-        Group { title: "Properties".to_string(), launcher: false,
-            SmallBtn { glyph: "link".to_string(), caption: "External Dependencies".to_string(), enabled: true,
-                on: move |_| state.write().dialog = Some(Dialog::ExternalDependencies) }
-            BigBtn { glyph: "project-info".to_string(), caption: "Project Information".to_string(), enabled: true,
-                on: move |_| state.write().dialog = Some(Dialog::ProjectInformation) }
-            div { class: "rcol",
-                SmallBtn { glyph: "custom-fields".to_string(), caption: "Custom Fields".to_string(), enabled: true,
-                    on: move |_| state.write().dialog = Some(Dialog::CustomFields) }
-                SmallBtn { glyph: "links-between".to_string(), caption: "Links Between Projects".to_string(), enabled: true,
-                    on: move |_| state.write().dialog = Some(Dialog::LinksBetweenProjects) }
-                SmallBtn { glyph: "history".to_string(), caption: "Change Log".to_string(), enabled: true,
-                    on: move |_| state.write().dialog = Some(Dialog::History) }
-                MenuBtn {
-                    glyph: "wbs".to_string(), caption: "WBS".to_string(),
-                    large: false, enabled: true,
-                    options: vec![
+    vec![
+        k.group_with("Insert", false, vec![
+            k.big("proj-subproject", "subproject", "Subproject", true,
+                act(|s| s.dialog = Some(Dialog::InsertSubproject)), cx),
+            col(vec![k.small("proj-organizer", "arrange-all", "Organizer", true,
+                act(|s| s.dialog = Some(Dialog::Organizer)), cx)]),
+        ]),
+        k.group_with("Properties", false, vec![
+            k.small("proj-external", "link", "External Dependencies", true,
+                act(|s| s.dialog = Some(Dialog::ExternalDependencies)), cx),
+            k.big("proj-information", "project-info", "Project Information", true,
+                run(Action::ProjectInformation), cx),
+            col(vec![
+                k.small("proj-custom-fields", "custom-fields", "Custom Fields", true,
+                    act(|s| s.dialog = Some(Dialog::CustomFields)), cx),
+                k.small("proj-links-between", "links-between", "Links Between Projects", true,
+                    act(|s| s.dialog = Some(Dialog::LinksBetweenProjects)), cx),
+                k.small("proj-change-log", "history", "Change Log", true,
+                    act(|s| s.dialog = Some(Dialog::History)), cx),
+                k.menu(
+                    ("proj-wbs", "wbs"), "WBS", SMALL,
+                    vec![
+                        MenuOption::new("wbs", "Define Code...", "define"),
+                        MenuOption::new("outline-number", "Renumber selected tasks", "renumber-selected"),
+                        MenuOption::new("outline-number", "Renumber entire project", "renumber-all"),
+                        MenuOption::separator(),
                         MenuOption::new("outline-number", "Show outline numbers", "show"),
                         MenuOption::new("clear", "Hide outline numbers", "hide"),
                     ],
-                    on_pick: move |value: String| {
-                        state.write().show_outline_number = value == "show";
-                    },
-                }
-            }
-            BigBtn { glyph: "working-time".to_string(), caption: "Change Working Time".to_string(), enabled: true,
-                on: move |_| state.write().dialog = Some(Dialog::ChangeWorkingTime) }
-        }
-
-        Group { title: "Schedule".to_string(), launcher: false,
-            div { class: "rcol",
-                SmallBtn { glyph: "calculate".to_string(), caption: "Calculate Project".to_string(), enabled: true,
-                    on: move |_| {
-                        state.write().reschedule();
-                        state.write().note("Project recalculated");
-                    } }
-                MenuBtn {
-                    glyph: "baseline".to_string(), caption: "Set Baseline".to_string(),
-                    large: false, enabled: true,
-                    options: vec![
-                        MenuOption::new("baseline", "Set baseline", "set"),
-                        MenuOption::new("clear", "Clear baseline", "clear"),
-                        MenuOption::separator(),
-                        MenuOption::new("slack", "Show baseline on the chart", "show"),
-                    ],
-                    on_pick: move |value: String| match value.as_str() {
-                        "clear" => state.write().clear_baseline(),
-                        "show" => {
-                            let on = state.read().show_baseline;
-                            state.write().show_baseline = !on;
+                    |state, value, _, cx| {
+                        if value == "define" {
+                            state.edit(cx, |s| s.dialog = Some(Dialog::WbsCode));
+                            return;
                         }
-                        _ => state.write().set_baseline(),
+                        if let Some(scope) = value.strip_prefix("renumber-") {
+                            state.edit(cx, |s| s.renumber_wbs(scope == "selected"));
+                            return;
+                        }
+                        let show = value == "show";
+                        state.edit(cx, |s| s.show_outline_number = show);
                     },
-                }
-                SmallBtn { glyph: "clear".to_string(), caption: "Clear Baseline".to_string(), enabled: has_baseline,
-                    on: move |_| state.write().clear_baseline() }
-                SmallBtn { glyph: "move-project".to_string(), caption: "Move Project".to_string(), enabled: true,
-                    on: move |_| state.write().dialog = Some(Dialog::ProjectInformation) }
-            }
-        }
-
-        Group { title: "Status".to_string(), launcher: false,
-            div { class: "rcol",
-                SmallBtn { glyph: "status-date".to_string(), caption: "Status Date".to_string(), enabled: true,
-                    on: move |_| state.write().dialog = Some(Dialog::ProjectInformation) }
-                SmallBtn { glyph: "update-project".to_string(), caption: "Update Project".to_string(), enabled: true,
-                    on: move |_| state.write().dialog = Some(Dialog::UpdateProject) }
-            }
-        }
-
-        Group { title: "Proofing".to_string(), launcher: false,
-            BigBtn { glyph: "spelling".to_string(), caption: "Spelling".to_string(), enabled: true,
-                on: move |_| {
-                    let open = state.read().spelling_open;
-                    state.write().spelling_open = !open;
-                } }
-        }
-    }
+                    cx,
+                ),
+            ]),
+            k.big("proj-working-time", "working-time", "Change Working Time", true,
+                act(|s| s.dialog = Some(Dialog::ChangeWorkingTime)), cx),
+        ]),
+        k.group_with("Schedule", false, vec![col(vec![
+            k.small("proj-calculate", "calculate", "Calculate Project", true,
+                act(|s| {
+                    s.calculate_project();
+                    s.note("Project recalculated");
+                }),
+                cx),
+            k.menu(
+                ("proj-baseline", "baseline"), "Set Baseline", SMALL,
+                vec![
+                    MenuOption::new("baseline", "Set Baseline...", "set"),
+                    MenuOption::new("clear", "Clear Baseline...", "clear"),
+                    MenuOption::separator(),
+                    MenuOption::new("slack", "Show baseline on the chart", "show"),
+                ],
+                |state, value, _, cx| match value {
+                    "clear" => state.edit(cx, |s| s.dialog = Some(Dialog::ClearBaseline)),
+                    "show" => state.edit(cx, |s| s.show_baseline = !s.show_baseline),
+                    _ => state.edit(cx, |s| s.dialog = Some(Dialog::SetBaseline)),
+                },
+                cx,
+            ),
+            k.small("proj-clear-baseline", "clear", "Clear Baseline", has_baseline,
+                act(|s| s.dialog = Some(Dialog::ClearBaseline)), cx),
+            k.small("proj-move", "move-project", "Move Project", true,
+                act(|s| s.dialog = Some(Dialog::MoveProject)), cx),
+        ])]),
+        k.group_with("Status", false, vec![col(vec![
+            k.small("proj-status-date", "status-date", "Status Date", true,
+                act(|s| s.dialog = Some(Dialog::StatusDate)), cx),
+            k.small("proj-update", "update-project", "Update Project", true,
+                act(|s| s.dialog = Some(Dialog::UpdateProject)), cx),
+        ])]),
+        k.group_with("Proofing", false, vec![k.big(
+            "proj-spelling", "spelling", "Spelling", true,
+            act(|s| s.spelling_open = !s.spelling_open), cx,
+        )]),
+    ]
 }
 
 // ---------------------------------------------------------------- View tab
 
-#[component]
-fn ViewTab() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let (view, zoom, show_timeline, has_selection, filter, group_label) = {
-        let s = state.read();
+fn view_tab(k: &Kit<Ribbon>, cx: &mut App) -> Vec<AnyElement> {
+    let (details_shown, zoom, show_timeline, has_selection, filter_caption, group_label, cannot_sync, live_on) = {
+        let s = k.host.read(cx);
         (
-            s.view,
+            s.details_shown(),
             s.zoom,
             s.show_timeline,
             !s.selection.is_empty(),
-            s.filter,
-            s.group_by
-                .as_ref()
-                .map(|spec| spec.field.label().to_string())
-                .unwrap_or_else(|| "None".to_string()),
+            s.filter_caption(),
+            // A resource view groups by its own resource groups, kept apart
+            // from the task grouping, so the caption names whichever applies.
+            if crate::views::forms::is_resource_view(s.view) {
+                crate::filters::resource_view().group.label().to_string()
+            } else {
+                s.group_by
+                    .as_ref()
+                    .map(|spec| spec.field.label().to_string())
+                    .unwrap_or_else(|| "None".to_string())
+            },
+            // Read once for the whole tab: the reason the collaborate
+            // commands cannot be used, or nothing when they can.
+            s.sync_blocked(),
+            s.live.is_some(),
+        )
+    };
+    let c = k.c;
+    let (custom_filters, custom_groups): (Vec<String>, Vec<String>) = {
+        let library = &k.host.read(cx).project;
+        (
+            library.filters.iter().map(|f| f.name.clone()).collect(),
+            library.groups.iter().map(|g| g.name.clone()).collect(),
         )
     };
 
-    // Read once for the whole tab: the reason the collaborate commands cannot
-    // be used, or nothing when they can.
-    let cannot_sync = state.read().sync_blocked();
-    let live_on = state.read().live.is_some();
+    let zoom_select = {
+        let state = k.host.clone();
+        Select::new(
+            "view-zoom",
+            zoom.label(),
+            Zoom::ORDER.iter().map(|z| Choice::plain(z.label())).collect(),
+        )
+        .width(98.0)
+        .on_change(move |picked, _, cx| {
+            let choice = match picked {
+                "Weeks" => Zoom::Weeks,
+                "Months" => Zoom::Months,
+                "Quarters" => Zoom::Quarters,
+                _ => Zoom::Days,
+            };
+            state.edit(cx, |s| s.zoom = choice);
+        })
+    };
 
-    rsx! {
-        Group { title: "Task Views".to_string(), launcher: false,
-            MenuBtn {
-                glyph: "gantt".to_string(), caption: "Gantt Chart".to_string(),
-                large: true, enabled: true,
-                options: vec![
+    vec![
+        k.group_with("Task Views", false, vec![
+            k.menu(
+                ("view-gantt", "gantt"), "Gantt Chart", LARGE,
+                vec![
                     MenuOption::new("gantt", "Gantt Chart", "GanttChart"),
                     MenuOption::new("tracking-gantt", "Tracking Gantt", "TrackingGantt"),
+                    MenuOption::separator(),
+                    MenuOption::new("gantt", "Detail Gantt", "DetailGantt"),
+                    MenuOption::new("level", "Leveling Gantt", "LevelingGantt"),
+                    MenuOption::new("baseline", "Multiple Baselines Gantt", "MultipleBaselinesGantt"),
+                    MenuOption::new("summary", "Bar Rollup", "BarRollup"),
+                    MenuOption::new("milestone", "Milestone Rollup", "MilestoneRollup"),
                 ],
-                on_pick: move |value: String| {
-                    if let Some(kind) = view_from(&value) { state.write().view = kind; }
-                },
-            }
-            MenuBtn {
-                glyph: "task-usage".to_string(), caption: "Task Usage".to_string(),
-                large: true, enabled: true,
-                options: vec![
+                |state, value, _, cx| pick_view(state, value, cx),
+                cx,
+            ),
+            k.menu(
+                ("view-task-usage", "task-usage"), "Task Usage", LARGE,
+                vec![
                     MenuOption::new("task-usage", "Task Usage", "TaskUsage"),
                     MenuOption::new("task-sheet", "Task Sheet", "TaskSheet"),
                 ],
-                on_pick: move |value: String| {
-                    if let Some(kind) = view_from(&value) { state.write().view = kind; }
-                },
-            }
-            div { class: "rcol",
-                SmallBtn { glyph: "network".to_string(), caption: "Network Diagram".to_string(), enabled: true,
-                    on: move |_| state.write().view = ViewKind::NetworkDiagram }
-                SmallBtn { glyph: "calendar".to_string(), caption: "Calendar".to_string(), enabled: true,
-                    on: move |_| state.write().view = ViewKind::CalendarView }
-                MenuBtn {
-                    glyph: "other-views".to_string(), caption: "Other Views".to_string(),
-                    large: false, enabled: true, options: task_view_options(),
-                    on_pick: move |value: String| {
-                        if let Some(kind) = view_from(&value) { state.write().view = kind; }
+                |state, value, _, cx| pick_view(state, value, cx),
+                cx,
+            ),
+            col(vec![
+                k.small("view-network", "network", "Network Diagram", true,
+                    act(|s| s.view = ViewKind::NetworkDiagram), cx),
+                k.small("view-calendar", "calendar", "Calendar", true,
+                    act(|s| s.view = ViewKind::CalendarView), cx),
+                k.menu(("view-other-tasks", "other-views"), "Other Views", SMALL,
+                    with_defined(task_view_options(), k.host.read(cx), false), |state, value, _, cx| pick_view(state, value, cx), cx),
+            ]),
+        ]),
+        k.group_with("Resource Views", false, vec![
+            k.big("view-team-planner", "team-planner", "Team Planner", true,
+                act(|s| s.view = ViewKind::TeamPlanner), cx),
+            k.big("view-resource-usage", "resource-usage", "Resource Usage", true,
+                act(|s| s.view = ViewKind::ResourceUsage), cx),
+            col(vec![
+                k.small("view-resource-sheet", "resource-sheet", "Resource Sheet", true,
+                    act(|s| s.view = ViewKind::ResourceSheet), cx),
+                k.menu(("view-other-resources", "other-views"), "Other Views", SMALL,
+                    with_defined(resource_view_options(), k.host.read(cx), true), |state, value, _, cx| pick_view(state, value, cx), cx),
+            ]),
+        ]),
+        k.group_with("Data", false, vec![
+            col(vec![
+                k.menu(
+                    ("view-sort", "sort"), "Sort", SMALL,
+                    crate::dialogs::sorting::sort_menu(),
+                    |state, value, _, cx| crate::dialogs::sorting::pick_sort(state, value, cx),
+                    cx,
+                ),
+                k.menu(
+                    ("view-outline", "outline"), "Outline", SMALL,
+                    crate::dialogs::sorting::outline_menu(),
+                    |state, value, _, cx| crate::dialogs::sorting::pick_outline(state, value, cx),
+                    cx,
+                ),
+                k.menu(
+                    ("view-tables", "tables"), "Tables", SMALL,
+                    crate::dialogs::tables::tables_menu(),
+                    |state, value, _, cx| crate::dialogs::tables::pick_table(state, value, cx),
+                    cx,
+                ),
+            ]),
+            col(vec![
+                k.menu(
+                    ("view-highlight", "highlight"), "Highlight", SMALL,
+                    filter_options(&custom_filters, true),
+                    |state, value, _, cx| match value {
+                        "slack" => state.edit(cx, |s| s.show_slack = !s.show_slack),
+                        "critical-path" => run_action(state, Action::ToggleCriticalPath, cx),
+                        other => pick_filter(state, other, true, cx),
                     },
-                }
-            }
-        }
-
-        Group { title: "Resource Views".to_string(), launcher: false,
-            BigBtn { glyph: "team-planner".to_string(), caption: "Team Planner".to_string(), enabled: true,
-                on: move |_| state.write().view = ViewKind::TeamPlanner }
-            BigBtn { glyph: "resource-usage".to_string(), caption: "Resource Usage".to_string(), enabled: true,
-                on: move |_| state.write().view = ViewKind::ResourceUsage }
-            div { class: "rcol",
-                SmallBtn { glyph: "resource-sheet".to_string(), caption: "Resource Sheet".to_string(), enabled: true,
-                    on: move |_| state.write().view = ViewKind::ResourceSheet }
-                MenuBtn {
-                    glyph: "other-views".to_string(), caption: "Other Views".to_string(),
-                    large: false, enabled: true, options: resource_view_options(),
-                    on_pick: move |value: String| {
-                        if let Some(kind) = view_from(&value) { state.write().view = kind; }
-                    },
-                }
-            }
-        }
-
-        Group { title: "Data".to_string(), launcher: false,
-            div { class: "rcol",
-                MenuBtn {
-                    glyph: "sort".to_string(), caption: "Sort".to_string(),
-                    large: false, enabled: true,
-                    options: vec![
-                        MenuOption::new("sort", "by Start date", "start"),
-                        MenuOption::new("sort", "by Finish date", "finish"),
-                        MenuOption::new("sort", "by Duration", "duration"),
-                        MenuOption::new("sort", "by Cost", "cost"),
-                    ],
-                    on_pick: move |value: String| state.write().sort_tasks(&value),
-                }
-                MenuBtn {
-                    glyph: "outline".to_string(), caption: "Outline".to_string(),
-                    large: false, enabled: true,
-                    options: vec![
-                        MenuOption::new("outline", "Show all subtasks", "expand"),
-                        MenuOption::new("outline", "Collapse all", "collapse"),
-                        MenuOption::separator(),
-                        MenuOption::new("outline", "Indent selection", "indent"),
-                        MenuOption::new("outline", "Outdent selection", "outdent"),
-                    ],
-                    on_pick: move |value: String| match value.as_str() {
-                        "collapse" => state.write().expand_all(true),
-                        "indent" => state.write().indent_selected(),
-                        "outdent" => state.write().outdent_selected(),
-                        _ => state.write().expand_all(false),
-                    },
-                }
-                MenuBtn {
-                    glyph: "tables".to_string(), caption: "Tables".to_string(),
-                    large: false, enabled: true,
-                    options: vec![
-                        MenuOption::new("tables", "Entry", "GanttChart"),
-                        MenuOption::new("task-sheet", "Task Sheet", "TaskSheet"),
-                        MenuOption::new("task-usage", "Task Usage", "TaskUsage"),
-                    ],
-                    on_pick: move |value: String| {
-                        if let Some(kind) = view_from(&value) { state.write().view = kind; }
-                    },
-                }
-            }
-            div { class: "rcol",
-                MenuBtn {
-                    glyph: "highlight".to_string(), caption: "Highlight".to_string(),
-                    large: false, enabled: true,
-                    options: vec![
-                        MenuOption::new("critical-tasks", "Critical path", "critical"),
-                        MenuOption::new("slack", "Tasks with slack", "slack"),
-                    ],
-                    on_pick: move |value: String| {
-                        let mut writer = state.write();
-                        if value == "slack" {
-                            let on = writer.show_slack;
-                            writer.show_slack = !on;
-                        } else {
-                            let on = writer.show_critical;
-                            writer.show_critical = !on;
-                        }
-                    },
-                }
-                MenuBtn {
-                    glyph: "filter".to_string(),
-                    caption: format!("Filter: {}", filter.label()),
-                    large: false, enabled: true,
-                    options: vec![
-                        MenuOption::new("other-views", "All tasks", "all"),
-                        MenuOption::new("critical-tasks", "Critical tasks only", "critical"),
-                        MenuOption::new("milestone", "Milestones only", "milestones"),
-                        MenuOption::new("report-progress", "Incomplete tasks", "incomplete"),
-                    ],
-                    on_pick: move |value: String| state.write().set_filter(&value),
-                }
-                MenuBtn {
-                    glyph: "group-by".to_string(), caption: format!("Group: {group_label}"),
-                    large: false, enabled: true,
-                    options: vec![
-                        MenuOption::new("group-by", "No group", "none"),
-                        MenuOption::new("critical-tasks", "Critical", "critical"),
-                        MenuOption::new("milestone", "Milestones", "milestone"),
-                        MenuOption::new("assign-resources", "Resource", "resources"),
-                        MenuOption::new("duration", "Duration", "duration"),
-                        MenuOption::new("start-date", "Start date", "start"),
-                        MenuOption::new("finish-date", "Finish date", "finish"),
-                        MenuOption::new("report-progress", "Percent complete", "complete"),
-                    ],
-                    on_pick: move |value: String| state.write().set_group_by(&value),
-                }
-            }
-        }
-
-        Group { title: "Zoom".to_string(), launcher: false,
-            div { class: "rcol",
-                div { class: "rrow",
-                    span { class: "glyph", {icon("timescale", 16)} }
-                    Dropdown {
-                        value: zoom.label().to_string(),
-                        options: Zoom::ORDER.iter().map(|z| Choice::plain(z.label())).collect(),
-                        width: 98.0, large: false, disabled: false,
-                        on_pick: move |picked: String| {
-                            let choice = match picked.as_str() {
-                                "Weeks" => Zoom::Weeks,
-                                "Months" => Zoom::Months,
-                                "Quarters" => Zoom::Quarters,
-                                _ => Zoom::Days,
-                            };
-                            state.write().zoom = choice;
-                        },
-                    }
-                }
-                div { class: "rrow",
-                    SmallBtn { glyph: "zoom-in".to_string(), caption: "Zoom In".to_string(), enabled: true,
-                        on: move |_| { let z = state.read().zoom.zoom_in(); state.write().zoom = z; } }
-                    SmallBtn { glyph: "zoom-out".to_string(), caption: "Zoom Out".to_string(), enabled: true,
-                        on: move |_| { let z = state.read().zoom.zoom_out(); state.write().zoom = z; } }
-                }
-                div { class: "rrow",
-                    SmallBtn { glyph: "entire-project".to_string(), caption: "Entire Project".to_string(), enabled: true,
-                        on: move |_| state.write().zoom_to_fit() }
-                    SmallBtn { glyph: "selected-tasks".to_string(), caption: "Selected Tasks".to_string(), enabled: has_selection,
-                        on: move |_| state.write().scroll_to_task() }
-                }
-            }
-        }
-
-        Group { title: "Split View".to_string(), launcher: false,
-            div { class: "rcol",
-                CheckItem { label: "Timeline".to_string(), on_state: show_timeline,
-                    on: move |_| { let on = state.read().show_timeline; state.write().show_timeline = !on; } }
-                CheckItem { label: "Details".to_string(), on_state: view == ViewKind::TaskUsage,
-                    on: move |_| {
-                        let current = state.read().view;
-                        state.write().view = if current == ViewKind::TaskUsage {
-                            ViewKind::GanttChart
-                        } else {
-                            ViewKind::TaskUsage
-                        };
-                    } }
-            }
-        }
-
+                    cx,
+                ),
+                k.menu(
+                    ("view-filter", "filter"), format!("Filter: {filter_caption}"), SMALL,
+                    filter_options(&custom_filters, false),
+                    |state, value, _, cx| pick_filter(state, value, false, cx),
+                    cx,
+                ),
+                k.menu(
+                    ("view-group", "group-by"), format!("Group: {group_label}"), SMALL,
+                    group_options(&custom_groups),
+                    |state, value, _, cx| pick_group(state, value, cx),
+                    cx,
+                ),
+            ]),
+        ]),
+        k.group_with("Zoom", false, vec![col(vec![
+            row(vec![
+                glyph_slot("timescale", 16.0, &c, cx).into_any_element(),
+                zoom_select.into_any_element(),
+            ]),
+            row(vec![
+                k.small("view-zoom-in", "zoom-in", "Zoom In", true, run(Action::ZoomIn), cx),
+                k.small("view-zoom-out", "zoom-out", "Zoom Out", true, run(Action::ZoomOut), cx),
+            ]),
+            row(vec![
+                k.small("view-entire", "entire-project", "Entire Project", true,
+                    act(|s| s.zoom_to_fit()), cx),
+                k.small("view-selected", "selected-tasks", "Selected Tasks", has_selection,
+                    run(Action::ScrollToTask), cx),
+                k.small("view-timescale", "timescale", "Timescale", true,
+                    act(|s| s.dialog = Some(Dialog::Timescale)), cx),
+            ]),
+        ])]),
+        k.group_with("Split View", false, vec![col(vec![
+            k.check("view-timeline", "Timeline", show_timeline, run(Action::ToggleTimeline), cx),
+            k.check("view-details", "Details", details_shown,
+                act(|s| {
+                    let resources = matches!(
+                        s.view,
+                        ViewKind::ResourceSheet
+                            | ViewKind::ResourceUsage
+                            | ViewKind::TeamPlanner
+                            | ViewKind::ResourceGraph
+                            | ViewKind::ResourceForm
+                    );
+                    s.toggle_details(resources);
+                }),
+                cx),
+        ])]),
         // Everything that needs a server is disabled rather than hidden, and
         // the group says which of the three reasons it is. A hidden button
         // teaches nobody that the feature exists; a disabled one that says
         // "not signed in" teaches them what to do next.
-        Group { title: "Collaborate".to_string(), launcher: false,
-            BigBtn {
-                glyph: "history".to_string(), caption: "History and Sync".to_string(),
+        k.group_with("Collaborate", false, {
+            let mut items = vec![
                 // Not gated: the versions half is this machine's own, and the
                 // sync half is where the reason for the rest is spelled out.
-                enabled: true,
-                on: move |_| {
-                    let open = state.read().sync_open;
-                    state.write().sync_open = !open;
-                },
+                k.big("view-history", "history", "History and Sync", true,
+                    act(|s| s.sync_open = !s.sync_open), cx),
+                col(vec![
+                    k.small("view-sync", "sync", "Sync Now", cannot_sync.is_none(),
+                        |state, _, cx| crate::collaborate::sync(state, cx), cx),
+                    // Deliberate, and separate from Sync on purpose: this
+                    // takes what is on the server and shows what it would do
+                    // before it touches the plan, without offering anything
+                    // back.
+                    k.small("view-pull", "file-input", "Pull Changes", cannot_sync.is_none(),
+                        |state, _, cx| crate::collaborate::pull(state, cx), cx),
+                    k.small("view-check", "compare", "Check Server", cannot_sync.is_none(),
+                        |state, _, cx| crate::collaborate::check(state, cx), cx),
+                    // A button rather than a tick box, so it can be disabled
+                    // and say why like the two above it. The caption carries
+                    // the state that the tick would have.
+                    k.small(
+                        "view-live",
+                        "team-planner",
+                        if live_on { "Live Editing: On" } else { "Live Editing: Off" },
+                        // Turning it off is always allowed: a socket that is
+                        // already open is not waiting on anything.
+                        cannot_sync.is_none() || live_on,
+                        move |state, _, cx| crate::collaborate::live(state, cx, !live_on),
+                        cx,
+                    ),
+                ]),
+            ];
+            if let Some(why) = cannot_sync {
+                items.push(
+                    div()
+                        .max_w(px(176.0))
+                        .flex()
+                        .items_center()
+                        .px(px(6.0))
+                        .text_size(px(text::TINY))
+                        .line_height(relative(1.4))
+                        .text_color(c.ink_faint)
+                        .child(div().min_w_0().child(why))
+                        .into_any_element(),
+                );
             }
-            div { class: "rcol",
-                SmallBtn {
-                    glyph: "sync".to_string(), caption: "Sync Now".to_string(),
-                    enabled: cannot_sync.is_none(),
-                    on: move |_| crate::collaborate::sync(state),
-                }
-                // Deliberate, and separate from Sync on purpose: this takes
-                // what is on the server and shows what it would do before it
-                // touches the plan, without offering anything back.
-                SmallBtn {
-                    glyph: "file-input".to_string(), caption: "Pull Changes".to_string(),
-                    enabled: cannot_sync.is_none(),
-                    on: move |_| crate::collaborate::pull(state),
-                }
-                SmallBtn {
-                    glyph: "compare".to_string(), caption: "Check Server".to_string(),
-                    enabled: cannot_sync.is_none(),
-                    on: move |_| crate::collaborate::check(state),
-                }
-                // A button rather than a tick box, so it can be disabled and
-                // say why like the two above it. The caption carries the state
-                // that the tick would have.
-                SmallBtn {
-                    glyph: "team-planner".to_string(),
-                    caption: if live_on {
-                        "Live Editing: On".to_string()
-                    } else {
-                        "Live Editing: Off".to_string()
-                    },
-                    // Turning it off is always allowed: a socket that is
-                    // already open is not waiting on anything.
-                    enabled: cannot_sync.is_none() || live_on,
-                    on: move |_| crate::collaborate::live(state, !live_on),
-                }
-            }
-            if let Some(why) = &cannot_sync {
-                div { class: "rwhy", "{why}" }
-            }
-        }
-
-        Group { title: "Window".to_string(), launcher: false,
-            div { class: "rcol",
-                SmallBtn { glyph: "hide".to_string(), caption: "Collapse Ribbon".to_string(), enabled: true,
-                    on: move |_| { let on = state.read().ribbon_collapsed; state.write().ribbon_collapsed = !on; } }
-                MenuBtn {
-                    glyph: "macros".to_string(), caption: "Macros".to_string(),
-                    large: false, enabled: true,
-                    options: vec![MenuOption::new("macros", "No macros recorded", "none")],
-                    on_pick: move |_| state.write().not_implemented("Macros"),
-                }
-            }
-        }
-    }
+            items
+        }),
+        k.group_with("Window", false, vec![col(vec![
+            k.small("view-collapse", "hide", "Collapse Ribbon", true,
+                act(|s| s.ribbon_collapsed = !s.ribbon_collapsed), cx),
+            k.menu(
+                ("view-window", "switch-windows"), "Window", SMALL,
+                crate::workspace::windows::window_menu(),
+                |state, value, _, cx| crate::workspace::windows::pick_window(state, value, cx),
+                cx,
+            ),
+            k.menu(
+                ("view-macros", "macros"), "Macros", SMALL,
+                macro_options(k.host.read(cx)),
+                |state, value, _, cx| state.edit(cx, |s| match value {
+                    "record" => s.start_recording(),
+                    "stop" => s.stop_recording(),
+                    "security" => s.dialog = Some(Dialog::MacroSecurity),
+                    other => {
+                        if let Ok(index) = other.parse::<usize>() {
+                            s.run_macro(index);
+                        }
+                    }
+                }),
+                cx,
+            ),
+        ])]),
+    ]
 }
 
-// -------------------------------------------------------------- Format tab
-
-#[component]
-fn FormatTab() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let (critical, slack, outline_number, summary, baseline, style, timeline, drawings, tool) = {
-        let s = state.read();
-        (
-            s.show_critical,
-            s.show_slack,
-            s.show_outline_number,
-            s.project.show_project_summary,
-            s.show_baseline,
-            s.gantt_style,
-            s.show_timeline,
-            s.show_drawings,
-            s.draw_tool,
-        )
-    };
-
-    rsx! {
-        Group { title: "Format".to_string(), launcher: false,
-            BigBtn { glyph: "text-styles".to_string(), caption: "Text Styles".to_string(), enabled: true,
-                on: move |_| state.write().dialog = Some(Dialog::TextStyles) }
-            MenuBtn {
-                glyph: "gridlines".to_string(), caption: "Gridlines".to_string(),
-                large: true, enabled: true,
-                options: vec![
-                    MenuOption::new("gridlines", "Row lines", "rows"),
-                    MenuOption::new("gridlines", "Column lines", "columns"),
-                    MenuOption::new("status-date", "Status date line", "status"),
-                ],
-                on_pick: move |value: String| state.write().toggle_gridline(&value),
-            }
-            BigBtn { glyph: "layout".to_string(), caption: "Layout".to_string(), enabled: true,
-                on: move |_| state.write().dialog = Some(Dialog::Layout) }
+/// The Filter and Highlight menus: Project's built-in filters, the ones
+/// defined this session, and the commands that manage them. Highlight also
+/// keeps the two chart highlights it always had.
+fn filter_options(custom: &[String], highlight: bool) -> Vec<MenuOption> {
+    use crate::filters::{BuiltIn, ResourceFilter};
+    let mut options = Vec::new();
+    // A resource view is filtered by Project's resource filters, which the
+    // defined (task) filters and the chart highlights do not apply to.
+    if crate::views::forms::is_resource_view(crate::views::forms::shown_view()) {
+        options.push(MenuOption::new("clear", if highlight { "Clear Highlight" } else { "Clear Filter" }, "clear"));
+        options.push(MenuOption::separator());
+        for (i, which) in ResourceFilter::ALL.iter().enumerate().skip(1) {
+            options.push(MenuOption::new("filter", which.label(), &format!("resource:{i}")));
         }
-
-        Group { title: "Columns".to_string(), launcher: false,
-            BigBtn { glyph: "insert-column".to_string(), caption: "Insert Column".to_string(), enabled: true,
-                on: move |_| {
-                    let at = state.read().columns.len();
-                    state.write().dialog = Some(Dialog::InsertColumn(at));
-                } }
-            div { class: "rcol",
-                MenuBtn {
-                    glyph: "column-settings".to_string(), caption: "Column Settings".to_string(),
-                    large: false, enabled: true,
-                    options: vec![
-                        MenuOption::new("insert-column", "Insert a column...", "insert"),
-                        MenuOption::new("column-settings", "Reset to the Entry table", "reset"),
-                        MenuOption::separator(),
-                        MenuOption::new("outline-number", "Show outline numbers", "outline"),
-                        MenuOption::new("wbs", "Hide outline numbers", "plain"),
-                    ],
-                    on_pick: move |value: String| match value.as_str() {
-                        "insert" => {
-                            let at = state.read().columns.len();
-                            state.write().dialog = Some(Dialog::InsertColumn(at));
-                        }
-                        "reset" => state.write().reset_columns(),
-                        "outline" => state.write().show_outline_number = true,
-                        _ => state.write().show_outline_number = false,
-                    },
-                }
-                SmallBtn { glyph: "custom-fields".to_string(), caption: "Custom Fields".to_string(), enabled: true,
-                    on: move |_| state.write().dialog = Some(Dialog::CustomFields) }
-            }
-        }
-
-        Group { title: "Bar Styles".to_string(), launcher: true,
-            MenuBtn {
-                glyph: "gantt".to_string(), caption: "Format".to_string(),
-                large: true, enabled: true,
-                options: vec![
-                    MenuOption::new("critical-tasks", "Toggle critical tasks", "critical"),
-                    MenuOption::new("slack", "Toggle slack", "slack"),
-                    MenuOption::new("baseline", "Toggle baseline", "baseline"),
-                ],
-                on_pick: move |value: String| {
-                    let mut writer = state.write();
-                    match value.as_str() {
-                        "slack" => { let on = writer.show_slack; writer.show_slack = !on; }
-                        "baseline" => { let on = writer.show_baseline; writer.show_baseline = !on; }
-                        _ => { let on = writer.show_critical; writer.show_critical = !on; }
-                    }
-                },
-            }
-            div { class: "rcol",
-                CheckItem { label: "Critical Tasks".to_string(), on_state: critical,
-                    on: move |_| { let on = state.read().show_critical; state.write().show_critical = !on; } }
-                CheckItem { label: "Slack".to_string(), on_state: slack,
-                    on: move |_| { let on = state.read().show_slack; state.write().show_slack = !on; } }
-                CheckItem { label: "Baseline".to_string(), on_state: baseline,
-                    on: move |_| { let on = state.read().show_baseline; state.write().show_baseline = !on; } }
-            }
-        }
-
-        Group { title: "Gantt Chart Style".to_string(), launcher: true,
-            div { class: "gallery",
-                for (index, (name, colours)) in aop_core::BarStyles::PRESETS.iter().enumerate() {
-                    {
-                        let class = if index == style { "gallery-item on" } else { "gallery-item" };
-                        rsx! {
-                            button { key: "{index}", class: "{class}", title: "{name}",
-                                onclick: move |_| state.write().apply_bar_preset(index),
-                                div { class: "g-bar", style: "background: {colours[2]}; width: 88%; margin-left: 0;" }
-                                div { class: "g-bar", style: "background: {colours[0]}; width: 46%; margin-left: 8%;" }
-                                div { class: "g-bar", style: "background: {colours[1]}; width: 38%; margin-left: 34%;" }
-                                div { class: "g-bar", style: "background: {colours[0]}; width: 30%; margin-left: 60%;" }
-                            }
-                        }
-                    }
-                }
-            }
-            div { class: "rcol",
-                {
-                    // The bar colour it will open on, shown on the button, so
-                    // the command says what it is about before it is opened.
-                    let swatch = state.read().project.bar_styles.task.clone();
-                    rsx! {
-                        button {
-                            class: "rbtn-sm swatch-btn",
-                            onclick: move |_| state.write().dialog = Some(Dialog::BarStyles),
-                            span { class: "glyph", {icon("fill-color", 15)} }
-                            span { class: "caption", "Bar Colors..." }
-                            span { class: "colour-bar", style: "background: {swatch};" }
-                        }
-                    }
-                }
-            }
-        }
-
-        Group { title: "Show/Hide".to_string(), launcher: false,
-            div { class: "rcol",
-                CheckItem { label: "Outline Number".to_string(), on_state: outline_number,
-                    on: move |_| { let on = state.read().show_outline_number; state.write().show_outline_number = !on; } }
-                CheckItem { label: "Project Summary Task".to_string(), on_state: summary,
-                    on: move |_| {
-                        let on = state.read().project.show_project_summary;
-                        state.write().project.show_project_summary = !on;
-                    } }
-                CheckItem { label: "Timeline".to_string(), on_state: timeline,
-                    on: move |_| { let on = state.read().show_timeline; state.write().show_timeline = !on; } }
-            }
-        }
-
-        Group { title: "Drawings".to_string(), launcher: false,
-            MenuBtn {
-                // The armed tool is named on the button, because a crosshair
-                // pointer over the chart is the only other sign there is one.
-                glyph: "drawing".to_string(),
-                caption: tool.map_or_else(|| "Drawing".to_string(), |kind| kind.label().to_string()),
-                large: true, enabled: true,
-                options: vec![
-                    // Named literally rather than derived, so the test that
-                    // checks every referenced icon exists can see them.
-                    MenuOption::new("shape-line", "Line", ShapeKind::Line.key()),
-                    MenuOption::new("shape-arrow", "Arrow", ShapeKind::Arrow.key()),
-                    MenuOption::new("shape-rectangle", "Rectangle", ShapeKind::Rectangle.key()),
-                    MenuOption::new("shape-oval", "Oval", ShapeKind::Oval.key()),
-                    MenuOption::new("shape-text", "Text Box", ShapeKind::TextBox.key()),
-                ],
-                on_pick: move |value: String| {
-                    if let Some(kind) = ShapeKind::from_key(&value) {
-                        state.write().arm_draw_tool(kind);
-                    }
-                },
-            }
-            div { class: "rcol",
-                CheckItem { label: "Show Drawings".to_string(), on_state: drawings,
-                    on: move |_| {
-                        let on = state.read().show_drawings;
-                        state.write().show_drawings = !on;
-                    } }
-            }
+        options.push(MenuOption::separator());
+        options.push(MenuOption::new("filter", if highlight { "More Highlight Filters..." } else { "More Filters..." }, "more"));
+        return options;
+    }
+    if highlight {
+        options.push(MenuOption::new("critical-tasks", "Critical path on the chart", "critical-path"));
+        options.push(MenuOption::new("slack", "Slack on the chart", "slack"));
+        options.push(MenuOption::separator());
+        options.push(MenuOption::new("clear", "Clear Highlight", "clear"));
+    } else {
+        options.push(MenuOption::new("clear", "Clear Filter", "clear"));
+    }
+    options.push(MenuOption::separator());
+    for (i, which) in BuiltIn::ALL.iter().enumerate().skip(1) {
+        options.push(MenuOption::new("filter", which.label(), &format!("built:{i}")));
+    }
+    if !custom.is_empty() {
+        options.push(MenuOption::separator());
+        for (i, name) in custom.iter().enumerate() {
+            options.push(MenuOption::new("filter", name, &format!("custom:{i}")));
         }
     }
+    options.push(MenuOption::separator());
+    options.push(MenuOption::new("filter", "New Filter...", "new"));
+    options.push(MenuOption::new("filter", if highlight { "More Highlight Filters..." } else { "More Filters..." }, "more"));
+    options
+}
+
+/// Act on a row of the Filter or Highlight menu. A filter that asks a
+/// question first opens More Filters, where the question is.
+fn pick_filter(state: &Entity<AppState>, value: &str, highlight: bool, cx: &mut App) {
+    use crate::filters::{BuiltIn, FilterKind, Params, ResourceFilter, ResourceFilterApplied};
+    if crate::views::forms::is_resource_view(state.read(cx).view) {
+        match value {
+            "clear" => crate::filters::set_resource_view(state, cx, |v| v.filter = None),
+            "more" => state.edit(cx, |s| s.dialog = Some(Dialog::Filters)),
+            other => match other.strip_prefix("resource:").and_then(|i| i.parse::<usize>().ok()) {
+                // Group and Resource Range ask their question in More Filters.
+                Some(i) if ResourceFilter::ALL.get(i).is_some_and(|w| w.asks()) => {
+                    state.edit(cx, |s| s.dialog = Some(Dialog::Filters))
+                }
+                Some(i) => {
+                    if let Some(which) = ResourceFilter::ALL.get(i).copied() {
+                        let applied = ResourceFilterApplied { which, highlight, ..Default::default() };
+                        crate::filters::set_resource_view(state, cx, |v| {
+                            v.filter = (which != ResourceFilter::AllResources).then_some(applied)
+                        });
+                    }
+                }
+                None => {}
+            },
+        }
+        return;
+    }
+    state.edit(cx, |s| {
+        if value == "clear" {
+            s.clear_filters();
+        } else if value == "new" || value == "more" {
+            s.dialog = Some(Dialog::Filters);
+        } else if let Some(i) = value.strip_prefix("built:").and_then(|i| i.parse::<usize>().ok()) {
+            match BuiltIn::ALL.get(i) {
+                Some(which) if which.asks() => s.dialog = Some(Dialog::Filters),
+                Some(which) => s.apply_filter(FilterKind::BuiltIn(*which, Params::default()), highlight),
+                None => {}
+            }
+        } else if let Some(i) = value.strip_prefix("custom:").and_then(|i| i.parse::<usize>().ok())
+            && let Some(def) = s.project.filters.get(i).cloned()
+        {
+            s.apply_filter(FilterKind::Custom(def), highlight);
+        }
+    });
+}
+
+fn group_options(custom: &[String]) -> Vec<MenuOption> {
+    // A resource view is grouped by Project's resource groups.
+    if crate::views::forms::is_resource_view(crate::views::forms::shown_view()) {
+        let now = crate::filters::resource_view().group;
+        return crate::filters::ResourceGroup::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, group)| MenuOption::new("group-by", group.label(), &format!("resource:{i}")).checked(*group == now))
+            .collect();
+    }
+    let mut options: Vec<MenuOption> = crate::filters::BUILT_IN_GROUPS
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| MenuOption::new("group-by", name, &format!("built:{i}")))
+        .collect();
+    if !custom.is_empty() {
+        options.push(MenuOption::separator());
+        for (i, name) in custom.iter().enumerate() {
+            options.push(MenuOption::new("group-by", name, &format!("custom:{i}")));
+        }
+    }
+    options.push(MenuOption::separator());
+    options.push(MenuOption::new("group-by", "More Groups...", "more"));
+    options
+}
+
+fn pick_group(state: &Entity<AppState>, value: &str, cx: &mut App) {
+    if let Some(group) = value
+        .strip_prefix("resource:")
+        .and_then(|i| i.parse::<usize>().ok())
+        .and_then(|i| crate::filters::ResourceGroup::ALL.get(i).copied())
+    {
+        crate::filters::set_resource_view(state, cx, |v| v.group = group);
+        return;
+    }
+    state.edit(cx, |s| {
+        if value == "more" {
+            s.dialog = Some(Dialog::Groups);
+        } else if let Some((name, spec)) = value
+            .strip_prefix("built:")
+            .and_then(|i| i.parse::<usize>().ok())
+            .and_then(crate::filters::built_in_group)
+        {
+            s.apply_group(name, spec);
+        } else if let Some(group) = value
+            .strip_prefix("custom:")
+            .and_then(|i| i.parse::<usize>().ok())
+            .and_then(|i| s.project.groups.get(i).cloned())
+        {
+            s.apply_group(&group.name, Some(group.spec));
+        }
+    });
 }
 
 // ---------------------------------------------------------------- Help tab
 
-#[component]
-fn HelpTab() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let checking = state.read().working.is_some();
-
-    rsx! {
-        Group { title: "Help".to_string(), launcher: false,
-            BigBtn { glyph: "help".to_string(), caption: "Help".to_string(), enabled: true,
-                on: move |_| state.write().backstage = Some(BackstagePage::About) }
-            BigBtn { glyph: "training".to_string(), caption: "About".to_string(), enabled: true,
-                on: move |_| state.write().backstage = Some(BackstagePage::About) }
-        }
-
+fn help_tab(k: &Kit<Ribbon>, cx: &mut App) -> Vec<AnyElement> {
+    let checking = k.host.read(cx).working.is_some();
+    vec![
+        k.group_with("Help", false, vec![
+            k.big("help-help", "help", "Help", true,
+                act(|s| s.backstage = Some(BackstagePage::About)), cx),
+            k.big("help-about", "training", "About", true,
+                act(|s| s.backstage = Some(BackstagePage::About)), cx),
+            k.menu(
+                ("help-more", "whats-new"), "More", LARGE,
+                crate::workspace::windows::help_menu(),
+                |state, value, _, cx| crate::workspace::windows::pick_help(state, value, cx),
+                cx,
+            ),
+        ]),
         // Never gated, which is the point. The server's own check needs no
         // sign in, so this is the one command that still answers when signing
         // in is the thing that is broken.
-        Group { title: "Collaborate".to_string(), launcher: false,
-            BigBtn {
-                glyph: "inspect".to_string(), caption: "Check Collaborate".to_string(),
-                enabled: !checking,
-                on: move |_| crate::collaborate::health(state),
-            }
+        k.group_with("Collaborate", false, vec![k.big(
+            "help-check", "inspect", "Check Collaborate", !checking,
+            |state, _, cx| crate::collaborate::health(state, cx), cx,
+        )]),
+    ]
+}
+
+// ---------------------------------------------------------------- pieces
+
+impl RibbonView for Ribbon {
+    type Host = Plan;
+
+    fn host(&self) -> &Plan {
+        &self.plan
+    }
+
+    fn frame(&mut self) -> &mut RibbonFrame {
+        &mut self.frame
+    }
+
+    fn frame_ref(&self) -> &RibbonFrame {
+        &self.frame
+    }
+
+    fn groups(&mut self, tab: RibbonTab, kit: &Kit<Self>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        match tab {
+            RibbonTab::Task => self.task_tab(kit, cx),
+            RibbonTab::Resource => resource_tab(kit, cx),
+            RibbonTab::Report => report_tab(kit, cx),
+            RibbonTab::Project => project_tab(kit, cx),
+            RibbonTab::View => view_tab(kit, cx),
+            RibbonTab::Format => self.format_tab(kit, cx),
+            RibbonTab::Help => help_tab(kit, cx),
         }
+    }
+
+    fn something_open(&self, cx: &App) -> bool {
+        self.colour.is_some() || self.sizes.is_some() || self.family.read(cx).is_open()
     }
 }
 
-/// A colour command, drawn the way Office draws one: the glyph with a bar of
-/// the current colour beneath it, so the button says what it will apply.
-///
-/// The swatch is a separate element rather than part of the icon. Baking a
-/// colour into the artwork would mean redrawing the icon to change it, and the
-/// whole point is that it follows the selection.
-#[component]
-fn ColourBtn(glyph: String, title: String, fill: bool) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let mut open = use_signal(|| false);
-
-    let (text_colour, fill_colour) = state.read().current_row_colours();
-    let current = if fill { fill_colour } else { text_colour };
-    let swatch = if current.trim().is_empty() {
-        if fill { "transparent".to_string() } else { "var(--ink)".to_string() }
-    } else {
-        current.clone()
-    };
-
-    // A short spread rather than every colour there is: a wall of swatches is
-    // harder to choose from than a row of obvious ones.
-    const CHOICES: [(&str, &str); 8] = [
-        ("#d9636a", "Red"),
-        ("#d9a441", "Amber"),
-        ("#5fa855", "Green"),
-        ("#4f9ecf", "Blue"),
-        ("#8a7fd1", "Violet"),
-        ("#7f8c8c", "Grey"),
-        ("#d8e7e8", "Pale"),
-        ("#20403f", "Deep"),
-    ];
-
-    rsx! {
-        div { class: "colour-btn-wrap",
-            button {
-                class: "rbtn-icon colour-btn",
-                title: "{title}",
-                onclick: move |_| {
-                    let now = open();
-                    open.set(!now);
-                },
-                {icon(&glyph, 15)}
-                span { class: "colour-bar", style: "background: {swatch};" }
-            }
-
-            if open() {
-                div { class: "colour-pop",
-                    div { class: "colour-grid",
-                        for (value, name) in CHOICES {
-                            button {
-                                key: "{value}",
-                                class: "colour-chip",
-                                style: "background: {value};",
-                                title: "{name}",
-                                onclick: move |_| {
-                                    let mut writer = state.write();
-                                    if fill {
-                                        writer.set_row_colour(None, Some(value));
-                                    } else {
-                                        writer.set_row_colour(Some(value), None);
-                                    }
-                                    drop(writer);
-                                    open.set(false);
-                                },
-                            }
-                        }
-                    }
-                    button {
-                        class: "colour-clear",
-                        onclick: move |_| {
-                            let mut writer = state.write();
-                            if fill {
-                                writer.set_row_colour(None, Some(""));
-                            } else {
-                                writer.set_row_colour(Some(""), None);
-                            }
-                            drop(writer);
-                            open.set(false);
-                        },
-                        "Use the theme's colour"
-                    }
-                }
-            }
-        }
+impl Render for Ribbon {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        alterion_shell::ribbon::render(self, cx)
     }
 }

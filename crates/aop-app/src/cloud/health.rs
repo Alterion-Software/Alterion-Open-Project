@@ -200,7 +200,7 @@ fn ask(base: &str) -> Result<Health, CollabError> {
         .call()
         .map_err(|error| CollabError::NotReached {
             server: base.to_string(),
-            why: oauth::describe(&error),
+            why: alterion_shell::net::describe(&error),
         })?;
 
     let status = response.status().as_u16();
@@ -390,6 +390,7 @@ mod tests {
 
     #[test]
     fn every_check_is_reported_separately() {
+        crate::named();
         // One combined verdict is the thing this exists instead of: which
         // check failed is the diagnosis.
         let checks = run("", "");
@@ -399,6 +400,7 @@ mod tests {
 
     #[test]
     fn with_no_address_the_server_checks_say_they_did_not_run() {
+        crate::named();
         // Rather than passing, or failing for a reason that is not the reason.
         let checks = run("", "");
         assert_eq!(checks[0].outcome, Outcome::Bad, "no address is the fault");
@@ -480,6 +482,7 @@ mod tests {
 
     #[test]
     fn nothing_in_a_check_could_carry_a_token() {
+        crate::named();
         // Not the token, not a piece of it, and not its length: a length says
         // which of two providers issued it.
         let checks = run("", "");

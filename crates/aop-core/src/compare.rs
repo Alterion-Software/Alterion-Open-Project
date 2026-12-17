@@ -28,7 +28,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
-use crate::duration::parse_duration;
 use crate::fields::Field;
 use crate::model::{
     Assignment, ConstraintType, Link, LinkType, Project, Resource, ResourceId, ResourceKind, Task,
@@ -1061,6 +1060,7 @@ fn apply_inner(project: &mut Project, differences: &[Difference], force: bool) -
                         held.assignments.push(Assignment {
                             resource: *resource,
                             units: *units,
+                            ..Default::default()
                         });
                         done.applied += 1;
                     }
@@ -1132,6 +1132,7 @@ fn apply_inner(project: &mut Project, differences: &[Difference], force: bool) -
                     successor: *successor,
                     kind: *kind,
                     lag_minutes: *lag_minutes,
+                    ..Default::default()
                 }) {
                     done.applied += 1;
                 } else {
@@ -1287,6 +1288,7 @@ fn reserve_resource_id(project: &mut Project, id: ResourceId) {
 /// could not be read, which the caller reports rather than guessing at.
 fn write(project: &mut Project, index: usize, field: Field, text: &str) -> bool {
     let currency = project.currency_symbol.clone();
+    let units = project.duration_units();
     let Some(task) = project.tasks.get_mut(index) else {
         return false;
     };
@@ -1307,7 +1309,7 @@ fn write(project: &mut Project, index: usize, field: Field, text: &str) -> bool 
                 return false;
             }
         }
-        Field::Duration => match parse_duration(text) {
+        Field::Duration => match crate::duration::parse_duration_with(text, crate::DurationUnit::Days, units) {
             Some((minutes, estimated)) => {
                 task.duration_minutes = minutes;
                 task.estimated = estimated;
@@ -1429,6 +1431,7 @@ mod tests {
         project.tasks[1].assignments.push(Assignment {
             resource: ana,
             units: 1.0,
+            ..Default::default()
         });
         schedule(&mut project).expect("the sample plan schedules");
         project
@@ -1638,12 +1641,14 @@ mod tests {
             successor: ids[3],
             kind: LinkType::SS,
             lag_minutes: MINUTES_PER_DAY,
+            ..Default::default()
         });
         let rig = after.add_resource("Rig");
         after.resources[0].standard_rate = 95.0;
         after.tasks[2].assignments.push(Assignment {
             resource: rig,
             units: 0.5,
+            ..Default::default()
         });
         let fresh = after.allocate_task_id();
         let mut extra = Task::new(fresh, "Snagging", MINUTES_PER_DAY * 3);

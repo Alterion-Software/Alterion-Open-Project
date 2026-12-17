@@ -46,7 +46,7 @@ pub async fn list(
     window: web::Query<Window>,
 ) -> Result<HttpResponse, SyncError> {
     let id = path.into_inner();
-    super::role_on(&state.db, id, &who.subject).await?;
+    super::role_of(&state, id, &who).await?;
     let project = super::load_project(&state.db, id).await?;
     let range = super::log_range(&state.db, &project).await?;
     let after = window.after.unwrap_or(0);
@@ -116,7 +116,7 @@ pub async fn push(
 ) -> Result<HttpResponse, SyncError> {
     let id = path.into_inner();
     let body = body.into_inner();
-    let landed = land(&state, id, &who.subject, body.after, &body.changes, body.connection).await?;
+    let landed = land(&state, id, &who, body.after, &body.changes, body.connection).await?;
 
     match landed {
         Landed::Applied { head, applied, snapshot_wanted } => {
@@ -178,7 +178,7 @@ pub enum Landed {
 pub async fn land(
     state: &AppState,
     id: Uuid,
-    subject: &str,
+    who: &Authenticated,
     after: Option<i64>,
     changes: &[Change],
     except: Option<ConnId>,
@@ -186,7 +186,8 @@ pub async fn land(
     // Checked here rather than at the socket handshake, because a role can be
     // taken away while a socket is held open and the check that counts is the
     // one in front of the write.
-    super::writer_on(&state.db, id, subject).await?;
+    super::writer_of(state, id, who).await?;
+    let subject = who.subject.as_str();
 
     if changes.len() as u64 > MAX_PAGE {
         return Err(SyncError::BadRequest(format!(
@@ -276,12 +277,65 @@ pub async fn land(
     }
 
     let head = if changes.is_empty() { range.head } else { head };
+    if !changes.is_empty() {
+        state.host.appended(id, head);
+    }
     let snapshot_wanted = sync::wants_snapshot(
         head,
         super::newest_snapshot(&state.db, id).await?,
         state.config.snapshot_every,
-    );
+    ) || state.host.wants_snapshot(&state.db, id).await;
     Ok(Landed::Applied { head, applied, snapshot_wanted })
+}
+
+/// Append one change the host made itself, at the head, whatever the head is.
+///
+/// For edits made somewhere other than a copy of the plan: a web page that
+/// changed a task, an import that replaced the plan. Such a change was not
+/// made against a cursor, so there is nothing to be behind: it is computed
+/// against the host's own current plan and goes at the end of the log, and
+/// every copy replays it after whatever it already had. The host checks who
+/// may make it before calling this, which is why there is no role check here.
+///
+/// Gives back the seq the change was given. Live clients are sent it like any
+/// other change, and [`crate::host::Host::appended`] is called.
+pub async fn append_at_head(
+    state: &AppState,
+    id: Uuid,
+    author_subject: &str,
+    change: &Change,
+) -> Result<i64, SyncError> {
+    let txn = state.db.begin().await?;
+    let project = project_rows::Entity::find_by_id(id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?
+        .ok_or(SyncError::NotFound)?;
+    let seq = project.head_seq + 1;
+    let stored = change_rows::ActiveModel {
+        project_id: Set(id),
+        seq: Set(seq),
+        at: Set(Utc.from_utc_datetime(&change.at).fixed_offset()),
+        author_subject: Set(author_subject.to_string()),
+        author_name: Set(change.author.clone()),
+        script: Set(change.script.clone()),
+        summary: Set(change.summary.clone()),
+    }
+    .insert(&txn)
+    .await?;
+    let mut project: project_rows::ActiveModel = project.into();
+    project.head_seq = Set(seq);
+    project.updated_at = Set(Utc::now().fixed_offset());
+    project.update(&txn).await?;
+    txn.commit().await?;
+
+    state.hub.broadcast(
+        id,
+        &ServerMessage::Change { seq, change: stored.to_change() },
+        None,
+    );
+    state.host.appended(id, seq);
+    Ok(seq)
 }
 
 /// One page of the log after a cursor.

@@ -134,8 +134,15 @@ fn assemble() -> Vec<String> {
 
 /// The user's own additions.
 pub fn additions() -> Vec<String> {
-    additions_path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
+    additions_path().map(|path| additions_in(&path)).unwrap_or_default()
+}
+
+/// The additions kept in one file. Separate from [`additions`] so the tests
+/// can work on a file of their own: the user's real list is shared by every
+/// copy of the application and every test run on the machine, and two runs
+/// rewriting it at once lose each other's words.
+fn additions_in(path: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(path)
         .map(|text| text.lines().map(|line| line.trim().to_lowercase()).collect())
         .unwrap_or_default()
 }
@@ -143,7 +150,12 @@ pub fn additions() -> Vec<String> {
 /// Remember a word the user says is fine.
 pub fn remember(word: &str) {
     let Some(path) = additions_path() else { return };
-    let mut words = additions();
+    remember_in(&path, word);
+}
+
+/// [`remember`] against a given file.
+fn remember_in(path: &std::path::Path, word: &str) {
+    let mut words = additions_in(path);
     let word = word.trim().to_lowercase();
     if word.is_empty() || words.contains(&word) {
         return;
@@ -170,9 +182,14 @@ pub fn load() -> Dictionary {
         _ => assemble(),
     };
 
+    with_additions(words, &additions())
+}
+
+/// A dictionary of `words` that also knows every one of `added`.
+fn with_additions(words: Vec<String>, added: &[String]) -> Dictionary {
     let mut dictionary = Dictionary::from_words(words);
-    for word in additions() {
-        dictionary.add(&word);
+    for word in added {
+        dictionary.add(word);
     }
     dictionary
 }
@@ -476,23 +493,23 @@ mod addition_tests {
     fn a_remembered_word_is_written_to_the_list_and_read_back() {
         // Remembering it only in memory would lose it the moment the
         // application closed, which is the opposite of "add to dictionary".
-        let Some(path) = additions_path() else { return };
-        let before = std::fs::read_to_string(&path).unwrap_or_default();
+        // The test works on a list of its own. It used to borrow the user's
+        // real one and put it back afterwards, which failed whenever two
+        // test runs on the machine rewrote that file at the same moment.
+        let dir = std::env::temp_dir().join(format!("aop-additions-{}", std::process::id()));
+        let path = dir.join("dictionary-added.txt");
+        let _ = std::fs::remove_dir_all(&dir);
 
         let probe = "zzzprobeword";
-        remember(probe);
-        assert!(additions().contains(&probe.to_string()), "written to the list");
-        assert!(load().contains(probe), "and known to the checker");
+        remember_in(&path, probe);
+        let added = additions_in(&path);
+        assert!(added.contains(&probe.to_string()), "written to the list");
+        assert!(with_additions(Vec::new(), &added).contains(probe), "and known to the checker");
 
-        remember(probe);
-        let count = additions().iter().filter(|w| *w == probe).count();
+        remember_in(&path, "ZZZProbeWord");
+        let count = additions_in(&path).iter().filter(|w| *w == probe).count();
         assert_eq!(count, 1, "remembering twice does not duplicate it");
 
-        // Put the user's own list back exactly as it was.
-        if before.is_empty() {
-            let _ = std::fs::remove_file(&path);
-        } else {
-            let _ = std::fs::write(&path, before);
-        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

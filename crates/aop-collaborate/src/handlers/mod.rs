@@ -33,6 +33,55 @@ pub fn routes(cfg: &mut actix_web::web::ServiceConfig) {
         .service(live::live);
 }
 
+/// Mount the log, the snapshots and the live socket, and nothing about who
+/// owns a project or who is on it.
+///
+/// For an application that keeps projects and membership itself and answers
+/// for them through [`crate::host::Host`]: listing, creating and deleting
+/// plans, and the invitation routes, are its business there, so they are left
+/// out rather than answering for tables the host never fills.
+pub fn sync_routes(cfg: &mut actix_web::web::ServiceConfig) {
+    cfg.service(health::health)
+        .service(projects::get)
+        .service(projects::snapshot)
+        .service(projects::put_snapshot)
+        .service(changes::list)
+        .service(changes::push)
+        .service(live::live);
+}
+
+/// The caller's role on this project, as the host decides it.
+///
+/// A caller with no role is told the project does not exist, for the reason
+/// [`role_on`] gives.
+pub async fn role_of(
+    state: &crate::state::AppState,
+    project: Uuid,
+    who: &crate::auth::Authenticated,
+) -> Result<String, SyncError> {
+    state
+        .host
+        .role(&state.db, project, who)
+        .await?
+        .ok_or(SyncError::NotFound)
+}
+
+/// The same, refusing a reader who is trying to write.
+///
+/// Checked in front of every write rather than once at a socket's handshake,
+/// because a role can be taken away while a socket is held open.
+pub async fn writer_of(
+    state: &crate::state::AppState,
+    project: Uuid,
+    who: &crate::auth::Authenticated,
+) -> Result<String, SyncError> {
+    let held = role_of(state, project, who).await?;
+    if !role::may_write(&held) {
+        return Err(SyncError::Forbidden);
+    }
+    Ok(held)
+}
+
 /// This subject's role on this project, or nothing, without deciding what
 /// nothing means.
 ///

@@ -1,0 +1,4051 @@
+{
+  "generatedBy": "crates/aop-app/src/web_export.rs",
+  "tabs": [
+    {
+      "id": "task",
+      "label": "Task",
+      "contextual": false,
+      "groups": [
+        {
+          "group": "View",
+          "launcher": false,
+          "items": [
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "task-view",
+              "icon": "gantt",
+              "enabled": "true",
+              "options": [
+                {
+                  "icon": "gantt",
+                  "label": "Gantt Chart",
+                  "value": "GanttChart"
+                },
+                {
+                  "icon": "tracking-gantt",
+                  "label": "Tracking Gantt",
+                  "value": "TrackingGantt"
+                },
+                {
+                  "icon": "task-usage",
+                  "label": "Task Usage",
+                  "value": "TaskUsage"
+                },
+                {
+                  "icon": "network",
+                  "label": "Network Diagram",
+                  "value": "NetworkDiagram"
+                },
+                {
+                  "icon": "calendar",
+                  "label": "Calendar",
+                  "value": "CalendarView"
+                },
+                {
+                  "icon": "task-sheet",
+                  "label": "Task Sheet",
+                  "value": "TaskSheet"
+                },
+                {
+                  "separator": true
+                },
+                {
+                  "icon": "team-planner",
+                  "label": "Team Planner",
+                  "value": "TeamPlanner"
+                },
+                {
+                  "icon": "resource-sheet",
+                  "label": "Resource Sheet",
+                  "value": "ResourceSheet"
+                },
+                {
+                  "icon": "resource-usage",
+                  "label": "Resource Usage",
+                  "value": "ResourceUsage"
+                },
+                {
+                  "separator": true
+                },
+                {
+                  "icon": "burndown",
+                  "label": "Burndown",
+                  "value": "Burndown"
+                },
+                {
+                  "icon": "burnup",
+                  "label": "Burnup",
+                  "value": "Burnup"
+                },
+                {
+                  "icon": "velocity",
+                  "label": "Velocity",
+                  "value": "Velocity"
+                },
+                {
+                  "icon": "critical-path",
+                  "label": "Critical path",
+                  "value": "CriticalPath"
+                },
+                {
+                  "separator": true
+                },
+                {
+                  "icon": "gantt",
+                  "label": "Detail Gantt",
+                  "value": "DetailGantt"
+                },
+                {
+                  "icon": "level",
+                  "label": "Leveling Gantt",
+                  "value": "LevelingGantt"
+                },
+                {
+                  "icon": "baseline",
+                  "label": "Multiple Baselines Gantt",
+                  "value": "MultipleBaselinesGantt"
+                },
+                {
+                  "icon": "summary",
+                  "label": "Bar Rollup",
+                  "value": "BarRollup"
+                },
+                {
+                  "icon": "milestone",
+                  "label": "Milestone Rollup",
+                  "value": "MilestoneRollup"
+                },
+                {
+                  "icon": "network",
+                  "label": "Descriptive Network Diagram",
+                  "value": "DescriptiveNetwork"
+                },
+                {
+                  "icon": "links-between",
+                  "label": "Relationship Diagram",
+                  "value": "RelationshipDiagram"
+                },
+                {
+                  "icon": "information",
+                  "label": "Task Form",
+                  "value": "TaskForm"
+                },
+                {
+                  "icon": "details-pane",
+                  "label": "Task Entry",
+                  "value": "TaskEntry"
+                },
+                {
+                  "separator": true
+                },
+                {
+                  "icon": "other-views",
+                  "label": "More Views...",
+                  "value": "more-views"
+                }
+              ],
+              "handler": {
+                "call": "pick_view"
+              },
+              "definedViews": "tasks",
+              "label": "view.label()",
+              "labelExpr": "view.label()"
+            }
+          ]
+        },
+        {
+          "group": "Clipboard",
+          "launcher": true,
+          "items": [
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "task-paste",
+              "icon": "paste",
+              "enabled": "true",
+              "options": [
+                {
+                  "icon": "paste",
+                  "label": "Paste",
+                  "value": "paste"
+                },
+                {
+                  "icon": "paste",
+                  "label": "Paste Special...",
+                  "value": "special"
+                },
+                {
+                  "separator": true
+                },
+                {
+                  "icon": "copy",
+                  "label": "Copy Picture",
+                  "value": "picture"
+                }
+              ],
+              "handler": {
+                "call": "pick_paste"
+              },
+              "label": "Paste"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "task-cut",
+                  "icon": "cut",
+                  "enabled": "has_selection",
+                  "command": {
+                    "action": "Cut"
+                  },
+                  "label": "Cut"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "task-copy",
+                  "icon": "copy",
+                  "enabled": "has_selection",
+                  "command": {
+                    "action": "Copy"
+                  },
+                  "label": "Copy"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "task-painter",
+                  "icon": "format-painter",
+                  "enabled": "has_selection",
+                  "command": {
+                    "state": "brush_format"
+                  },
+                  "label": "Format Painter"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Font",
+          "launcher": true,
+          "items": [
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "row",
+                  "items": [
+                    {
+                      "type": "custom",
+                      "expr": "self.family.clone()"
+                    },
+                    {
+                      "type": "custom",
+                      "expr": "self.size_box(54.0, cx)"
+                    }
+                  ]
+                },
+                {
+                  "type": "row",
+                  "items": [
+                    {
+                      "type": "toggle",
+                      "id": "font-bold",
+                      "icon": "bold",
+                      "label": "Bold",
+                      "checked": "false",
+                      "command": {
+                        "state": "toggle_emphasis"
+                      }
+                    },
+                    {
+                      "type": "toggle",
+                      "id": "font-italic",
+                      "icon": "italic",
+                      "label": "Italic",
+                      "checked": "false",
+                      "command": {
+                        "state": "toggle_emphasis"
+                      }
+                    },
+                    {
+                      "type": "toggle",
+                      "id": "font-underline",
+                      "icon": "underline",
+                      "label": "Underline",
+                      "checked": "false",
+                      "command": {
+                        "state": "toggle_emphasis"
+                      }
+                    },
+                    {
+                      "type": "custom",
+                      "expr": "div().w(px(1.0)).h(px(15.0)).mx(px(4.0)).bg(c.line)"
+                    },
+                    {
+                      "type": "custom",
+                      "expr": "[self.colour_button(true, cx), self.colour_button(false, cx)]"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Schedule",
+          "launcher": false,
+          "items": [
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "row",
+                  "items": [
+                    {
+                      "type": "menu",
+                      "size": "small",
+                      "id": "task-mark",
+                      "icon": "mark-on-track",
+                      "enabled": "has_selection",
+                      "options": [
+                        {
+                          "icon": "mark-on-track",
+                          "label": "Mark on Track",
+                          "value": "track"
+                        },
+                        {
+                          "icon": "update-project",
+                          "label": "Update Tasks...",
+                          "value": "update"
+                        },
+                        {
+                          "separator": true
+                        },
+                        {
+                          "icon": "percent",
+                          "label": "Mark complete (100%)",
+                          "value": "100"
+                        },
+                        {
+                          "icon": "percent",
+                          "label": "Mark 75% complete",
+                          "value": "75"
+                        },
+                        {
+                          "icon": "percent",
+                          "label": "Mark 50% complete",
+                          "value": "50"
+                        },
+                        {
+                          "icon": "percent",
+                          "label": "Mark 25% complete",
+                          "value": "25"
+                        },
+                        {
+                          "icon": "clear",
+                          "label": "Mark not started (0%)",
+                          "value": "0"
+                        }
+                      ],
+                      "handler": {
+                        "call": "pick_mark_on_track"
+                      },
+                      "label": "Mark on Track"
+                    },
+                    {
+                      "type": "button",
+                      "size": "small",
+                      "id": "task-respect",
+                      "icon": "respect-links",
+                      "enabled": "pinned",
+                      "command": {
+                        "action": "RespectLinks"
+                      },
+                      "label": "Respect Links"
+                    }
+                  ]
+                },
+                {
+                  "type": "row",
+                  "items": [
+                    {
+                      "type": "button",
+                      "size": "small",
+                      "id": "task-link",
+                      "icon": "link",
+                      "enabled": "multi",
+                      "command": {
+                        "action": "Link"
+                      },
+                      "label": "Link"
+                    },
+                    {
+                      "type": "button",
+                      "size": "small",
+                      "id": "task-unlink",
+                      "icon": "unlink",
+                      "enabled": "has_selection",
+                      "command": {
+                        "action": "Unlink"
+                      },
+                      "label": "Unlink"
+                    },
+                    {
+                      "type": "button",
+                      "size": "small",
+                      "id": "task-inactivate",
+                      "icon": "inactivate",
+                      "enabled": "has_selection",
+                      "command": {
+                        "action": "ToggleActive"
+                      },
+                      "label": "Inactivate"
+                    },
+                    {
+                      "type": "button",
+                      "size": "small",
+                      "id": "task-split",
+                      "icon": "layout-split",
+                      "enabled": "true",
+                      "command": {
+                        "state": "arm_split"
+                      },
+                      "label": "Split Task"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Tasks",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "large",
+              "id": "task-manual",
+              "icon": "manual-schedule",
+              "enabled": "has_selection",
+              "command": {
+                "action": "ManuallySchedule"
+              },
+              "label": "Manually Schedule"
+            },
+            {
+              "type": "button",
+              "size": "large",
+              "id": "task-auto",
+              "icon": "auto-schedule",
+              "enabled": "has_selection",
+              "command": {
+                "action": "AutoSchedule"
+              },
+              "label": "Auto Schedule"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "task-inspect",
+                  "icon": "inspect",
+                  "enabled": "has_selection",
+                  "options": [
+                    {
+                      "icon": "information",
+                      "label": "Task Information...",
+                      "value": "info"
+                    },
+                    {
+                      "icon": "assign-resources",
+                      "label": "Assign Resources...",
+                      "value": "resources"
+                    },
+                    {
+                      "icon": "network",
+                      "label": "Show on the network diagram",
+                      "value": "network"
+                    }
+                  ],
+                  "handler": {
+                    "values": {
+                      "resources": {
+                        "action": "AssignResources"
+                      },
+                      "network": {
+                        "view": "NetworkDiagram"
+                      },
+                      "_": {
+                        "action": "TaskInformation"
+                      }
+                    },
+                    "actions": [
+                      "AssignResources",
+                      "TaskInformation"
+                    ]
+                  },
+                  "label": "Inspect"
+                },
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "task-move",
+                  "icon": "move",
+                  "enabled": "has_selection",
+                  "options": [
+                    {
+                      "icon": "move",
+                      "label": "Move up",
+                      "value": "up"
+                    },
+                    {
+                      "icon": "move",
+                      "label": "Move down",
+                      "value": "down"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "outline",
+                      "label": "Indent",
+                      "value": "indent"
+                    },
+                    {
+                      "icon": "outline",
+                      "label": "Outdent",
+                      "value": "outdent"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "move",
+                      "label": "Move Task Forward 1 Day",
+                      "value": "forward-1d"
+                    },
+                    {
+                      "icon": "move",
+                      "label": "Move Task Forward 1 Week",
+                      "value": "forward-1w"
+                    },
+                    {
+                      "icon": "move",
+                      "label": "Move Task Forward 4 Weeks",
+                      "value": "forward-4w"
+                    },
+                    {
+                      "icon": "move",
+                      "label": "Move Task Forward...",
+                      "value": "forward-custom"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "move",
+                      "label": "Move Task Back 1 Day",
+                      "value": "back-1d"
+                    },
+                    {
+                      "icon": "move",
+                      "label": "Move Task Back 1 Week",
+                      "value": "back-1w"
+                    },
+                    {
+                      "icon": "move",
+                      "label": "Move Task Back 4 Weeks",
+                      "value": "back-4w"
+                    },
+                    {
+                      "icon": "move",
+                      "label": "Move Task Back...",
+                      "value": "back-custom"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "status-date",
+                      "label": "Incomplete Parts to Status Date",
+                      "value": "incomplete"
+                    },
+                    {
+                      "icon": "level",
+                      "label": "When Resources Are Available",
+                      "value": "resources"
+                    }
+                  ],
+                  "handler": {
+                    "call": "pick_move"
+                  },
+                  "label": "Move"
+                },
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "task-mode",
+                  "icon": "mode",
+                  "enabled": "has_selection",
+                  "options": [
+                    {
+                      "icon": "auto-schedule",
+                      "label": "Auto Scheduled",
+                      "value": "auto"
+                    },
+                    {
+                      "icon": "manual-schedule",
+                      "label": "Manually Scheduled",
+                      "value": "manual"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "respect-links",
+                      "label": "As Soon As Possible",
+                      "value": "asap"
+                    }
+                  ],
+                  "handler": {
+                    "values": {
+                      "manual": {
+                        "state": "set_task_mode"
+                      },
+                      "asap": {
+                        "action": "RespectLinks"
+                      },
+                      "_": {
+                        "state": "set_task_mode"
+                      }
+                    },
+                    "actions": [
+                      "RespectLinks"
+                    ]
+                  },
+                  "label": "Mode"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Insert",
+          "launcher": false,
+          "items": [
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "task-insert",
+              "icon": "task-add",
+              "enabled": "true",
+              "options": [
+                {
+                  "icon": "task-add",
+                  "label": "Task",
+                  "value": "task"
+                },
+                {
+                  "icon": "summary",
+                  "label": "Summary task",
+                  "value": "summary"
+                },
+                {
+                  "icon": "milestone",
+                  "label": "Milestone",
+                  "value": "milestone"
+                },
+                {
+                  "icon": "calendar",
+                  "label": "Recurring Task...",
+                  "value": "recurring"
+                },
+                {
+                  "separator": true
+                },
+                {
+                  "icon": "links-between",
+                  "label": "Hyperlink... (Ctrl+K)",
+                  "value": "hyperlink"
+                }
+              ],
+              "handler": {
+                "values": {
+                  "summary": {
+                    "action": "InsertSummary"
+                  },
+                  "milestone": {
+                    "action": "InsertMilestone"
+                  },
+                  "recurring": {
+                    "state": "open_recurring_task"
+                  },
+                  "hyperlink": {
+                    "action": "InsertHyperlink"
+                  },
+                  "_": {
+                    "action": "InsertTask"
+                  }
+                },
+                "actions": [
+                  "InsertHyperlink",
+                  "InsertMilestone",
+                  "InsertSummary",
+                  "InsertTask"
+                ]
+              },
+              "label": "Task"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "task-summary",
+                  "icon": "summary",
+                  "enabled": "true",
+                  "command": {
+                    "action": "InsertSummary"
+                  },
+                  "label": "Summary"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "task-milestone",
+                  "icon": "milestone",
+                  "enabled": "true",
+                  "command": {
+                    "action": "InsertMilestone"
+                  },
+                  "label": "Milestone"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "task-deliverable",
+                  "icon": "deliverable",
+                  "enabled": "true",
+                  "command": {
+                    "action": "InsertMilestone"
+                  },
+                  "label": "Deliverable"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Properties",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "large",
+              "id": "task-information",
+              "icon": "information",
+              "enabled": "has_selection",
+              "command": {
+                "action": "TaskInformation"
+              },
+              "label": "Information"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "task-notes",
+                  "icon": "notes",
+                  "enabled": "has_selection",
+                  "command": {
+                    "action": "TaskInformation"
+                  },
+                  "label": "Notes"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "task-details",
+                  "icon": "details",
+                  "enabled": "true",
+                  "command": {
+                    "state": "toggle_details"
+                  },
+                  "label": "Details"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "task-timeline",
+                  "icon": "add-to-timeline",
+                  "enabled": "has_selection",
+                  "command": {
+                    "state": "add_to_timeline"
+                  },
+                  "label": "timeline_caption",
+                  "labelExpr": "timeline_caption"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Editing",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "large",
+              "id": "task-scroll",
+              "icon": "scroll-to-task",
+              "enabled": "has_selection",
+              "command": {
+                "action": "ScrollToTask"
+              },
+              "label": "Scroll to Task"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "task-find",
+                  "icon": "find",
+                  "enabled": "true",
+                  "options": [
+                    {
+                      "icon": "find",
+                      "label": "Find... (Ctrl+F)",
+                      "value": "find"
+                    },
+                    {
+                      "icon": "find",
+                      "label": "Replace... (Ctrl+H)",
+                      "value": "replace"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "scroll-to-task",
+                      "label": "Go to selected task",
+                      "value": "goto"
+                    },
+                    {
+                      "icon": "critical-tasks",
+                      "label": "Go to the critical path",
+                      "value": "critical"
+                    },
+                    {
+                      "icon": "scroll-to-task",
+                      "label": "Go To... (F5)",
+                      "value": "go-to"
+                    }
+                  ],
+                  "handler": {
+                    "values": {
+                      "Some(row)": {
+                        "state": "select"
+                      }
+                    },
+                    "actions": [
+                      "Find",
+                      "GoTo",
+                      "Replace",
+                      "ScrollToTask"
+                    ]
+                  },
+                  "label": "Find"
+                },
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "task-clear",
+                  "icon": "clear",
+                  "enabled": "has_selection",
+                  "options": [
+                    {
+                      "icon": "clear",
+                      "label": "Clear Formatting",
+                      "value": "formats"
+                    },
+                    {
+                      "icon": "clear",
+                      "label": "Clear All",
+                      "value": "all"
+                    },
+                    {
+                      "icon": "notes",
+                      "label": "Clear Notes",
+                      "value": "notes"
+                    },
+                    {
+                      "icon": "unlink",
+                      "label": "Clear Hyperlinks",
+                      "value": "hyperlinks"
+                    },
+                    {
+                      "icon": "clear",
+                      "label": "Clear Entire Row",
+                      "value": "row"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "unlink",
+                      "label": "Clear links",
+                      "value": "links"
+                    },
+                    {
+                      "icon": "percent",
+                      "label": "Clear progress",
+                      "value": "progress"
+                    },
+                    {
+                      "icon": "respect-links",
+                      "label": "Clear constraint",
+                      "value": "constraint"
+                    }
+                  ],
+                  "handler": {
+                    "call": "pick_clear"
+                  },
+                  "label": "Clear"
+                },
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "task-fill",
+                  "icon": "fill-down",
+                  "enabled": "has_selection",
+                  "options": [
+                    {
+                      "icon": "fill-down",
+                      "label": "Fill down",
+                      "value": "down"
+                    }
+                  ],
+                  "handler": {
+                    "call": "s.fill_down"
+                  },
+                  "label": "Fill"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "resource",
+      "label": "Resource",
+      "contextual": false,
+      "groups": [
+        {
+          "group": "View",
+          "launcher": false,
+          "items": [
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "res-view",
+              "icon": "team-planner",
+              "enabled": "true",
+              "options": [
+                {
+                  "icon": "team-planner",
+                  "label": "Team Planner",
+                  "value": "TeamPlanner"
+                },
+                {
+                  "icon": "resource-sheet",
+                  "label": "Resource Sheet",
+                  "value": "ResourceSheet"
+                },
+                {
+                  "icon": "resource-usage",
+                  "label": "Resource Usage",
+                  "value": "ResourceUsage"
+                },
+                {
+                  "icon": "report-costs",
+                  "label": "Resource Graph",
+                  "value": "ResourceGraph"
+                },
+                {
+                  "icon": "information",
+                  "label": "Resource Form",
+                  "value": "ResourceForm"
+                },
+                {
+                  "icon": "details-pane",
+                  "label": "Resource Allocation",
+                  "value": "ResourceAllocation"
+                },
+                {
+                  "separator": true
+                },
+                {
+                  "icon": "gantt",
+                  "label": "Gantt Chart",
+                  "value": "GanttChart"
+                },
+                {
+                  "separator": true
+                },
+                {
+                  "icon": "other-views",
+                  "label": "More Views...",
+                  "value": "more-views"
+                }
+              ],
+              "handler": {
+                "call": "pick_view"
+              },
+              "definedViews": "resources",
+              "label": "Team Planner"
+            }
+          ]
+        },
+        {
+          "group": "Assignments",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "large",
+              "id": "res-assign",
+              "icon": "assign-resources",
+              "enabled": "has_selection",
+              "command": {
+                "action": "AssignResources"
+              },
+              "label": "Assign Resources"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "res-pool",
+                  "icon": "resource-pool",
+                  "enabled": "true",
+                  "options": [
+                    {
+                      "icon": "resource-pool",
+                      "label": "Share Resources...",
+                      "value": "share"
+                    },
+                    {
+                      "icon": "sync",
+                      "label": "Update Resource Pool",
+                      "value": "update"
+                    },
+                    {
+                      "icon": "sync",
+                      "label": "Refresh Resource Pool",
+                      "value": "refresh"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "resource-sheet",
+                      "label": "Open the resource sheet",
+                      "value": "sheet"
+                    },
+                    {
+                      "icon": "resource-usage",
+                      "label": "Open resource usage",
+                      "value": "usage"
+                    }
+                  ],
+                  "handler": {
+                    "call": "pick_pool"
+                  },
+                  "label": "Resource Pool"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Insert",
+          "launcher": false,
+          "items": [
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "res-add",
+              "icon": "add-resource",
+              "enabled": "true",
+              "options": [
+                {
+                  "icon": "add-resource",
+                  "label": "Work resource",
+                  "value": "Work"
+                },
+                {
+                  "icon": "deliverable",
+                  "label": "Material resource",
+                  "value": "Material"
+                },
+                {
+                  "icon": "report-costs",
+                  "label": "Cost resource",
+                  "value": "Cost"
+                }
+              ],
+              "handler": {},
+              "label": "Add Resources"
+            }
+          ]
+        },
+        {
+          "group": "Properties",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "large",
+              "id": "res-information",
+              "icon": "information",
+              "enabled": "true",
+              "command": {
+                "call": "open_resource_information"
+              },
+              "label": "Information"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "res-notes",
+                  "icon": "notes",
+                  "enabled": "true",
+                  "command": {
+                    "call": "open_resource_information"
+                  },
+                  "label": "Notes"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "res-details",
+                  "icon": "details",
+                  "enabled": "true",
+                  "command": {
+                    "state": "toggle_details"
+                  },
+                  "label": "Details"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Level",
+          "launcher": false,
+          "items": [
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "res-level-options",
+                  "icon": "level-options",
+                  "enabled": "true",
+                  "command": {
+                    "dialog": "LevelingOptions"
+                  },
+                  "label": "Leveling Options"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "res-level-one",
+                  "icon": "level",
+                  "enabled": "true",
+                  "command": {
+                    "state": "project"
+                  },
+                  "label": "Level Resource"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "res-level-all",
+                  "icon": "level",
+                  "enabled": "true",
+                  "command": {
+                    "state": "level"
+                  },
+                  "label": "Level All"
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "res-clear-leveling",
+                  "icon": "clear",
+                  "enabled": "true",
+                  "command": {
+                    "dialog": "ClearLeveling"
+                  },
+                  "label": "Clear Leveling"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "res-next-over",
+                  "icon": "next-over",
+                  "enabled": "overallocated",
+                  "command": {
+                    "view": "ResourceSheet"
+                  },
+                  "label": "Next Overallocation"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "res-level-selection",
+                  "icon": "selected-tasks",
+                  "enabled": "has_selection",
+                  "command": {
+                    "state": "selection"
+                  },
+                  "label": "Level Selection"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report",
+      "label": "Report",
+      "contextual": false,
+      "groups": [
+        {
+          "group": "View Reports",
+          "launcher": false,
+          "items": [
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "rep-dashboards",
+              "icon": "dashboard",
+              "enabled": "true",
+              "options": [
+                {
+                  "icon": "burndown",
+                  "label": "Burndown",
+                  "value": "Burndown"
+                },
+                {
+                  "type": "custom",
+                  "expr": "reports(\"Dashboards\")"
+                }
+              ],
+              "handler": {
+                "call": "open"
+              },
+              "label": "Dashboards"
+            },
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "rep-resources",
+              "icon": "resource-sheet",
+              "enabled": "true",
+              "options": {
+                "type": "custom",
+                "expr": "reports(\"Resources\")"
+              },
+              "handler": {
+                "call": "open"
+              },
+              "label": "Resources"
+            },
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "rep-costs",
+              "icon": "cost-resource",
+              "enabled": "true",
+              "options": {
+                "type": "custom",
+                "expr": "reports(\"Costs\")"
+              },
+              "handler": {
+                "call": "open"
+              },
+              "label": "Costs"
+            },
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "rep-progress",
+              "icon": "report-progress",
+              "enabled": "true",
+              "options": {
+                "type": "custom",
+                "expr": "reports(\"In Progress\")"
+              },
+              "handler": {
+                "call": "open"
+              },
+              "label": "In Progress"
+            },
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "rep-custom",
+              "icon": "report-custom",
+              "enabled": "true",
+              "options": {
+                "type": "custom",
+                "expr": "crate::reporting::custom_menu(k.host.read(cx))"
+              },
+              "handler": {
+                "call": "pick_custom"
+              },
+              "label": "Custom"
+            },
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "rep-other",
+              "icon": "report-custom",
+              "enabled": "true",
+              "options": [
+                {
+                  "icon": "burnup",
+                  "label": "Burnup",
+                  "value": "Burnup"
+                },
+                {
+                  "icon": "velocity",
+                  "label": "Velocity",
+                  "value": "Velocity"
+                },
+                {
+                  "icon": "critical-path",
+                  "label": "Critical path",
+                  "value": "CriticalPath"
+                },
+                {
+                  "separator": true
+                },
+                {
+                  "icon": "network",
+                  "label": "Network Diagram",
+                  "value": "NetworkDiagram"
+                },
+                {
+                  "icon": "calendar",
+                  "label": "Calendar",
+                  "value": "CalendarView"
+                },
+                {
+                  "icon": "project-info",
+                  "label": "Project statistics",
+                  "value": "info"
+                }
+              ],
+              "handler": {
+                "values": {
+                  "info": {
+                    "state": "backstage"
+                  },
+                  "other": {
+                    "call": "pick_view"
+                  }
+                }
+              },
+              "label": "Other"
+            }
+          ]
+        },
+        {
+          "group": "Schedule Risk",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "large",
+              "id": "rep-risk",
+              "icon": "report-progress",
+              "enabled": "true",
+              "command": {
+                "dialog": "ScheduleRisk"
+              },
+              "label": "Schedule Risk"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "rep-pert-entry",
+                  "icon": "tables",
+                  "enabled": "true",
+                  "command": {
+                    "dialog": "PertEntry"
+                  },
+                  "label": "PERT Entry Sheet"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "rep-pert-weights",
+                  "icon": "custom-fields",
+                  "enabled": "true",
+                  "command": {
+                    "dialog": "PertWeights"
+                  },
+                  "label": "PERT Weights"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "rep-pert-calc",
+                  "icon": "calculate",
+                  "enabled": "true",
+                  "command": {
+                    "state": "calculate_pert"
+                  },
+                  "label": "Calculate PERT"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Project",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "large",
+              "id": "rep-compare",
+              "icon": "compare",
+              "enabled": "true",
+              "command": {
+                "dialog": "CompareProjects"
+              },
+              "label": "Compare Projects"
+            },
+            {
+              "type": "button",
+              "size": "large",
+              "id": "rep-new",
+              "icon": "report-custom",
+              "enabled": "true",
+              "command": {
+                "dialog": "NewReport"
+              },
+              "label": "New Report"
+            }
+          ]
+        },
+        {
+          "group": "Export",
+          "launcher": false,
+          "items": [
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "rep-export",
+                  "icon": "export",
+                  "enabled": "true",
+                  "command": {
+                    "action": "Export"
+                  },
+                  "label": "Export"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "rep-print",
+                  "icon": "print",
+                  "enabled": "true",
+                  "command": {
+                    "action": "Print"
+                  },
+                  "label": "Print"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "rep-page-setup",
+                  "icon": "page-portrait",
+                  "enabled": "true",
+                  "command": {
+                    "dialog": "PageSetup"
+                  },
+                  "label": "Page Setup"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "project",
+      "label": "Project",
+      "contextual": false,
+      "groups": [
+        {
+          "group": "Insert",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "large",
+              "id": "proj-subproject",
+              "icon": "subproject",
+              "enabled": "true",
+              "command": {
+                "dialog": "InsertSubproject"
+              },
+              "label": "Subproject"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "proj-organizer",
+                  "icon": "arrange-all",
+                  "enabled": "true",
+                  "command": {
+                    "dialog": "Organizer"
+                  },
+                  "label": "Organizer"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Properties",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "small",
+              "id": "proj-external",
+              "icon": "link",
+              "enabled": "true",
+              "command": {
+                "dialog": "ExternalDependencies"
+              },
+              "label": "External Dependencies"
+            },
+            {
+              "type": "button",
+              "size": "large",
+              "id": "proj-information",
+              "icon": "project-info",
+              "enabled": "true",
+              "command": {
+                "action": "ProjectInformation"
+              },
+              "label": "Project Information"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "proj-custom-fields",
+                  "icon": "custom-fields",
+                  "enabled": "true",
+                  "command": {
+                    "dialog": "CustomFields"
+                  },
+                  "label": "Custom Fields"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "proj-links-between",
+                  "icon": "links-between",
+                  "enabled": "true",
+                  "command": {
+                    "dialog": "LinksBetweenProjects"
+                  },
+                  "label": "Links Between Projects"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "proj-change-log",
+                  "icon": "history",
+                  "enabled": "true",
+                  "command": {
+                    "dialog": "History"
+                  },
+                  "label": "Change Log"
+                },
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "proj-wbs",
+                  "icon": "wbs",
+                  "enabled": "true",
+                  "options": [
+                    {
+                      "icon": "wbs",
+                      "label": "Define Code...",
+                      "value": "define"
+                    },
+                    {
+                      "icon": "outline-number",
+                      "label": "Renumber selected tasks",
+                      "value": "renumber-selected"
+                    },
+                    {
+                      "icon": "outline-number",
+                      "label": "Renumber entire project",
+                      "value": "renumber-all"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "outline-number",
+                      "label": "Show outline numbers",
+                      "value": "show"
+                    },
+                    {
+                      "icon": "clear",
+                      "label": "Hide outline numbers",
+                      "value": "hide"
+                    }
+                  ],
+                  "handler": {},
+                  "label": "WBS"
+                }
+              ]
+            },
+            {
+              "type": "button",
+              "size": "large",
+              "id": "proj-working-time",
+              "icon": "working-time",
+              "enabled": "true",
+              "command": {
+                "dialog": "ChangeWorkingTime"
+              },
+              "label": "Change Working Time"
+            }
+          ]
+        },
+        {
+          "group": "Schedule",
+          "launcher": false,
+          "items": [
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "proj-calculate",
+                  "icon": "calculate",
+                  "enabled": "true",
+                  "command": {
+                    "state": "calculate_project"
+                  },
+                  "label": "Calculate Project"
+                },
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "proj-baseline",
+                  "icon": "baseline",
+                  "enabled": "true",
+                  "options": [
+                    {
+                      "icon": "baseline",
+                      "label": "Set Baseline...",
+                      "value": "set"
+                    },
+                    {
+                      "icon": "clear",
+                      "label": "Clear Baseline...",
+                      "value": "clear"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "slack",
+                      "label": "Show baseline on the chart",
+                      "value": "show"
+                    }
+                  ],
+                  "handler": {
+                    "values": {
+                      "clear": {
+                        "dialog": "ClearBaseline"
+                      },
+                      "show": {
+                        "state": "show_baseline"
+                      },
+                      "_": {
+                        "dialog": "SetBaseline"
+                      }
+                    }
+                  },
+                  "label": "Set Baseline"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "proj-clear-baseline",
+                  "icon": "clear",
+                  "enabled": "has_baseline",
+                  "command": {
+                    "dialog": "ClearBaseline"
+                  },
+                  "label": "Clear Baseline"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "proj-move",
+                  "icon": "move-project",
+                  "enabled": "true",
+                  "command": {
+                    "dialog": "MoveProject"
+                  },
+                  "label": "Move Project"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Status",
+          "launcher": false,
+          "items": [
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "proj-status-date",
+                  "icon": "status-date",
+                  "enabled": "true",
+                  "command": {
+                    "dialog": "StatusDate"
+                  },
+                  "label": "Status Date"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "proj-update",
+                  "icon": "update-project",
+                  "enabled": "true",
+                  "command": {
+                    "dialog": "UpdateProject"
+                  },
+                  "label": "Update Project"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Proofing",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "large",
+              "id": "proj-spelling",
+              "icon": "spelling",
+              "enabled": "true",
+              "command": {
+                "state": "spelling_open"
+              },
+              "label": "Spelling"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "view",
+      "label": "View",
+      "contextual": false,
+      "groups": [
+        {
+          "group": "Task Views",
+          "launcher": false,
+          "items": [
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "view-gantt",
+              "icon": "gantt",
+              "enabled": "true",
+              "options": [
+                {
+                  "icon": "gantt",
+                  "label": "Gantt Chart",
+                  "value": "GanttChart"
+                },
+                {
+                  "icon": "tracking-gantt",
+                  "label": "Tracking Gantt",
+                  "value": "TrackingGantt"
+                },
+                {
+                  "separator": true
+                },
+                {
+                  "icon": "gantt",
+                  "label": "Detail Gantt",
+                  "value": "DetailGantt"
+                },
+                {
+                  "icon": "level",
+                  "label": "Leveling Gantt",
+                  "value": "LevelingGantt"
+                },
+                {
+                  "icon": "baseline",
+                  "label": "Multiple Baselines Gantt",
+                  "value": "MultipleBaselinesGantt"
+                },
+                {
+                  "icon": "summary",
+                  "label": "Bar Rollup",
+                  "value": "BarRollup"
+                },
+                {
+                  "icon": "milestone",
+                  "label": "Milestone Rollup",
+                  "value": "MilestoneRollup"
+                }
+              ],
+              "handler": {
+                "call": "pick_view"
+              },
+              "label": "Gantt Chart"
+            },
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "view-task-usage",
+              "icon": "task-usage",
+              "enabled": "true",
+              "options": [
+                {
+                  "icon": "task-usage",
+                  "label": "Task Usage",
+                  "value": "TaskUsage"
+                },
+                {
+                  "icon": "task-sheet",
+                  "label": "Task Sheet",
+                  "value": "TaskSheet"
+                }
+              ],
+              "handler": {
+                "call": "pick_view"
+              },
+              "label": "Task Usage"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "view-network",
+                  "icon": "network",
+                  "enabled": "true",
+                  "command": {
+                    "view": "NetworkDiagram"
+                  },
+                  "label": "Network Diagram"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "view-calendar",
+                  "icon": "calendar",
+                  "enabled": "true",
+                  "command": {
+                    "view": "CalendarView"
+                  },
+                  "label": "Calendar"
+                },
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "view-other-tasks",
+                  "icon": "other-views",
+                  "enabled": "true",
+                  "options": [
+                    {
+                      "icon": "gantt",
+                      "label": "Gantt Chart",
+                      "value": "GanttChart"
+                    },
+                    {
+                      "icon": "tracking-gantt",
+                      "label": "Tracking Gantt",
+                      "value": "TrackingGantt"
+                    },
+                    {
+                      "icon": "task-usage",
+                      "label": "Task Usage",
+                      "value": "TaskUsage"
+                    },
+                    {
+                      "icon": "network",
+                      "label": "Network Diagram",
+                      "value": "NetworkDiagram"
+                    },
+                    {
+                      "icon": "calendar",
+                      "label": "Calendar",
+                      "value": "CalendarView"
+                    },
+                    {
+                      "icon": "task-sheet",
+                      "label": "Task Sheet",
+                      "value": "TaskSheet"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "team-planner",
+                      "label": "Team Planner",
+                      "value": "TeamPlanner"
+                    },
+                    {
+                      "icon": "resource-sheet",
+                      "label": "Resource Sheet",
+                      "value": "ResourceSheet"
+                    },
+                    {
+                      "icon": "resource-usage",
+                      "label": "Resource Usage",
+                      "value": "ResourceUsage"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "burndown",
+                      "label": "Burndown",
+                      "value": "Burndown"
+                    },
+                    {
+                      "icon": "burnup",
+                      "label": "Burnup",
+                      "value": "Burnup"
+                    },
+                    {
+                      "icon": "velocity",
+                      "label": "Velocity",
+                      "value": "Velocity"
+                    },
+                    {
+                      "icon": "critical-path",
+                      "label": "Critical path",
+                      "value": "CriticalPath"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "gantt",
+                      "label": "Detail Gantt",
+                      "value": "DetailGantt"
+                    },
+                    {
+                      "icon": "level",
+                      "label": "Leveling Gantt",
+                      "value": "LevelingGantt"
+                    },
+                    {
+                      "icon": "baseline",
+                      "label": "Multiple Baselines Gantt",
+                      "value": "MultipleBaselinesGantt"
+                    },
+                    {
+                      "icon": "summary",
+                      "label": "Bar Rollup",
+                      "value": "BarRollup"
+                    },
+                    {
+                      "icon": "milestone",
+                      "label": "Milestone Rollup",
+                      "value": "MilestoneRollup"
+                    },
+                    {
+                      "icon": "network",
+                      "label": "Descriptive Network Diagram",
+                      "value": "DescriptiveNetwork"
+                    },
+                    {
+                      "icon": "links-between",
+                      "label": "Relationship Diagram",
+                      "value": "RelationshipDiagram"
+                    },
+                    {
+                      "icon": "information",
+                      "label": "Task Form",
+                      "value": "TaskForm"
+                    },
+                    {
+                      "icon": "details-pane",
+                      "label": "Task Entry",
+                      "value": "TaskEntry"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "other-views",
+                      "label": "More Views...",
+                      "value": "more-views"
+                    }
+                  ],
+                  "handler": {
+                    "call": "pick_view"
+                  },
+                  "definedViews": "tasks",
+                  "label": "Other Views"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Resource Views",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "large",
+              "id": "view-team-planner",
+              "icon": "team-planner",
+              "enabled": "true",
+              "command": {
+                "view": "TeamPlanner"
+              },
+              "label": "Team Planner"
+            },
+            {
+              "type": "button",
+              "size": "large",
+              "id": "view-resource-usage",
+              "icon": "resource-usage",
+              "enabled": "true",
+              "command": {
+                "view": "ResourceUsage"
+              },
+              "label": "Resource Usage"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "view-resource-sheet",
+                  "icon": "resource-sheet",
+                  "enabled": "true",
+                  "command": {
+                    "view": "ResourceSheet"
+                  },
+                  "label": "Resource Sheet"
+                },
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "view-other-resources",
+                  "icon": "other-views",
+                  "enabled": "true",
+                  "options": [
+                    {
+                      "icon": "team-planner",
+                      "label": "Team Planner",
+                      "value": "TeamPlanner"
+                    },
+                    {
+                      "icon": "resource-sheet",
+                      "label": "Resource Sheet",
+                      "value": "ResourceSheet"
+                    },
+                    {
+                      "icon": "resource-usage",
+                      "label": "Resource Usage",
+                      "value": "ResourceUsage"
+                    },
+                    {
+                      "icon": "report-costs",
+                      "label": "Resource Graph",
+                      "value": "ResourceGraph"
+                    },
+                    {
+                      "icon": "information",
+                      "label": "Resource Form",
+                      "value": "ResourceForm"
+                    },
+                    {
+                      "icon": "details-pane",
+                      "label": "Resource Allocation",
+                      "value": "ResourceAllocation"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "gantt",
+                      "label": "Gantt Chart",
+                      "value": "GanttChart"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "other-views",
+                      "label": "More Views...",
+                      "value": "more-views"
+                    }
+                  ],
+                  "handler": {
+                    "call": "pick_view"
+                  },
+                  "definedViews": "resources",
+                  "label": "Other Views"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Data",
+          "launcher": false,
+          "items": [
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "view-sort",
+                  "icon": "sort",
+                  "enabled": "true",
+                  "options": [
+                    {
+                      "icon": "sort",
+                      "label": "by Start Date",
+                      "value": "start"
+                    },
+                    {
+                      "icon": "sort",
+                      "label": "by Finish Date",
+                      "value": "finish"
+                    },
+                    {
+                      "icon": "sort",
+                      "label": "by Priority",
+                      "value": "priority"
+                    },
+                    {
+                      "icon": "sort",
+                      "label": "by Cost",
+                      "value": "cost"
+                    },
+                    {
+                      "icon": "sort",
+                      "label": "by ID",
+                      "value": "id"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "sort",
+                      "label": "Sort By...",
+                      "value": "by"
+                    }
+                  ],
+                  "handler": {
+                    "call": "pick_sort"
+                  },
+                  "label": "Sort"
+                },
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "view-outline",
+                  "icon": "outline",
+                  "enabled": "true",
+                  "options": {
+                    "type": "custom",
+                    "expr": "crate::dialogs::sorting::outline_menu()"
+                  },
+                  "handler": {
+                    "call": "pick_outline"
+                  },
+                  "label": "Outline"
+                },
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "view-tables",
+                  "icon": "tables",
+                  "enabled": "true",
+                  "options": {
+                    "type": "custom",
+                    "expr": "crate::dialogs::tables::tables_menu()"
+                  },
+                  "handler": {
+                    "call": "pick_table"
+                  },
+                  "label": "Tables"
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "view-highlight",
+                  "icon": "highlight",
+                  "enabled": "true",
+                  "options": [
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "filter",
+                      "label": "New Filter...",
+                      "value": "new"
+                    },
+                    {
+                      "icon": "filter",
+                      "label": "if highlight { \"More Highlight Filters...\" } else { \"More Filters...\" }",
+                      "value": "more"
+                    }
+                  ],
+                  "handler": {
+                    "values": {
+                      "slack": {
+                        "state": "show_slack"
+                      },
+                      "critical-path": {
+                        "action": "ToggleCriticalPath"
+                      },
+                      "other": {
+                        "call": "pick_filter"
+                      }
+                    },
+                    "actions": [
+                      "ToggleCriticalPath"
+                    ]
+                  },
+                  "label": "Highlight"
+                },
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "view-filter",
+                  "icon": "filter",
+                  "enabled": "true",
+                  "options": [
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "filter",
+                      "label": "New Filter...",
+                      "value": "new"
+                    },
+                    {
+                      "icon": "filter",
+                      "label": "if highlight { \"More Highlight Filters...\" } else { \"More Filters...\" }",
+                      "value": "more"
+                    }
+                  ],
+                  "handler": {
+                    "call": "pick_filter"
+                  },
+                  "label": "Filter: {filter_caption}",
+                  "labelExpr": "format!(\"Filter: {filter_caption}\")"
+                },
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "view-group",
+                  "icon": "group-by",
+                  "enabled": "true",
+                  "options": {
+                    "type": "custom",
+                    "expr": "group_options(&custom_groups)"
+                  },
+                  "handler": {
+                    "call": "pick_group"
+                  },
+                  "label": "Group: {group_label}",
+                  "labelExpr": "format!(\"Group: {group_label}\")"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Zoom",
+          "launcher": false,
+          "items": [
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "row",
+                  "items": [
+                    {
+                      "type": "custom",
+                      "expr": "glyph_slot(\"timescale\", 16.0, &c, cx)"
+                    },
+                    {
+                      "type": "custom",
+                      "expr": "Select::new( \"view-zoom\", zoom.label(), Zoom::ORDER.iter().map(|z| Choice::plain(z.label())).collect(), ) .width(98.0) .on_change(move |picked, _, cx| { let choice = match picked { \"Weeks\" => Zoom::Weeks, \"Months\" => Zoom::Months, \"Quarters\" => Zoom::Quarters, _ => Zoom::Days, }; state.edit(cx, |s| s.zoom = choice); })"
+                    }
+                  ]
+                },
+                {
+                  "type": "row",
+                  "items": [
+                    {
+                      "type": "button",
+                      "size": "small",
+                      "id": "view-zoom-in",
+                      "icon": "zoom-in",
+                      "enabled": "true",
+                      "command": {
+                        "action": "ZoomIn"
+                      },
+                      "label": "Zoom In"
+                    },
+                    {
+                      "type": "button",
+                      "size": "small",
+                      "id": "view-zoom-out",
+                      "icon": "zoom-out",
+                      "enabled": "true",
+                      "command": {
+                        "action": "ZoomOut"
+                      },
+                      "label": "Zoom Out"
+                    }
+                  ]
+                },
+                {
+                  "type": "row",
+                  "items": [
+                    {
+                      "type": "button",
+                      "size": "small",
+                      "id": "view-entire",
+                      "icon": "entire-project",
+                      "enabled": "true",
+                      "command": {
+                        "state": "zoom_to_fit"
+                      },
+                      "label": "Entire Project"
+                    },
+                    {
+                      "type": "button",
+                      "size": "small",
+                      "id": "view-selected",
+                      "icon": "selected-tasks",
+                      "enabled": "has_selection",
+                      "command": {
+                        "action": "ScrollToTask"
+                      },
+                      "label": "Selected Tasks"
+                    },
+                    {
+                      "type": "button",
+                      "size": "small",
+                      "id": "view-timescale",
+                      "icon": "timescale",
+                      "enabled": "true",
+                      "command": {
+                        "dialog": "Timescale"
+                      },
+                      "label": "Timescale"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Split View",
+          "launcher": false,
+          "items": [
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "check",
+                  "id": "view-timeline",
+                  "checked": "show_timeline",
+                  "command": {
+                    "action": "ToggleTimeline"
+                  },
+                  "label": "Timeline"
+                },
+                {
+                  "type": "check",
+                  "id": "view-details",
+                  "checked": "details_shown",
+                  "command": {
+                    "view": "ResourceSheet"
+                  },
+                  "label": "Details"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Collaborate",
+          "launcher": false,
+          "items": [
+            {
+              "type": "custom",
+              "expr": "if let Some(why) = cannot_sync { items.push( div() .max_w(px(176.0)) .flex() .items_center() .px(px(6.0)) .text_size(px(text::TINY)) .line_height(relative(1.4)) .text_color(c.ink_faint) .child(div().min_w_0().child(why)) .into_any_element(), ); } items"
+            }
+          ]
+        },
+        {
+          "group": "Window",
+          "launcher": false,
+          "items": [
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "view-collapse",
+                  "icon": "hide",
+                  "enabled": "true",
+                  "command": {
+                    "state": "ribbon_collapsed"
+                  },
+                  "label": "Collapse Ribbon"
+                },
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "view-window",
+                  "icon": "switch-windows",
+                  "enabled": "true",
+                  "options": [
+                    {
+                      "icon": "new-window",
+                      "label": "New Window",
+                      "value": "new"
+                    },
+                    {
+                      "icon": "switch-windows",
+                      "label": "Switch Windows",
+                      "value": "switch"
+                    },
+                    {
+                      "icon": "arrange-all",
+                      "label": "Arrange All",
+                      "value": "arrange"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "hide",
+                      "label": "Hide",
+                      "value": "hide"
+                    },
+                    {
+                      "icon": "new-window",
+                      "label": "Unhide",
+                      "value": "unhide"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "layout-left",
+                      "label": "Table only",
+                      "value": "table"
+                    },
+                    {
+                      "icon": "layout-right",
+                      "label": "Chart only",
+                      "value": "chart"
+                    }
+                  ],
+                  "handler": {
+                    "call": "pick_window"
+                  },
+                  "label": "Window"
+                },
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "view-macros",
+                  "icon": "macros",
+                  "enabled": "true",
+                  "options": [
+                    {
+                      "type": "custom",
+                      "expr": "if s.is_recording() { MenuOption::new(\"clear\", \"Stop Recording\", \"stop\") } else { MenuOption::new(\"macros\", \"Record New Macro\", \"record\") }"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "settings",
+                      "label": "Macro Security...",
+                      "value": "security"
+                    }
+                  ],
+                  "handler": {
+                    "values": {
+                      "record": {
+                        "state": "start_recording"
+                      },
+                      "stop": {
+                        "state": "stop_recording"
+                      },
+                      "security": {
+                        "dialog": "MacroSecurity"
+                      },
+                      "other": {
+                        "state": "run_macro"
+                      }
+                    }
+                  },
+                  "label": "Macros"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "help",
+      "label": "Help",
+      "contextual": false,
+      "groups": [
+        {
+          "group": "Help",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "large",
+              "id": "help-help",
+              "icon": "help",
+              "enabled": "true",
+              "command": {
+                "state": "backstage"
+              },
+              "label": "Help"
+            },
+            {
+              "type": "button",
+              "size": "large",
+              "id": "help-about",
+              "icon": "training",
+              "enabled": "true",
+              "command": {
+                "state": "backstage"
+              },
+              "label": "About"
+            },
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "help-more",
+              "icon": "whats-new",
+              "enabled": "true",
+              "options": [
+                {
+                  "icon": "settings",
+                  "label": "Keyboard Shortcuts",
+                  "value": "keys"
+                },
+                {
+                  "icon": "whats-new",
+                  "label": "What's New",
+                  "value": "new"
+                },
+                {
+                  "icon": "feedback",
+                  "label": "Feedback",
+                  "value": "feedback"
+                }
+              ],
+              "handler": {
+                "call": "pick_help"
+              },
+              "label": "More"
+            }
+          ]
+        },
+        {
+          "group": "Collaborate",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "large",
+              "id": "help-check",
+              "icon": "inspect",
+              "enabled": "!checking",
+              "command": {
+                "call": "health"
+              },
+              "label": "Check Collaborate"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "format",
+      "label": "Format",
+      "contextual": true,
+      "groups": [
+        {
+          "group": "Format",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "large",
+              "id": "format-text-styles",
+              "icon": "text-styles",
+              "enabled": "true",
+              "command": {
+                "dialog": "TextStyles"
+              },
+              "label": "Text Styles"
+            },
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "format-gridlines",
+              "icon": "gridlines",
+              "enabled": "true",
+              "options": [
+                {
+                  "icon": "gridlines",
+                  "label": "Row lines",
+                  "value": "rows"
+                },
+                {
+                  "icon": "gridlines",
+                  "label": "Column lines",
+                  "value": "columns"
+                },
+                {
+                  "icon": "status-date",
+                  "label": "Status date line",
+                  "value": "status"
+                },
+                {
+                  "separator": true
+                },
+                {
+                  "icon": "gridlines",
+                  "label": "Gridlines...",
+                  "value": "dialog"
+                },
+                {
+                  "icon": "status-date",
+                  "label": "Progress Lines...",
+                  "value": "progress"
+                }
+              ],
+              "handler": {
+                "call": "pick_gridlines"
+              },
+              "label": "Gridlines"
+            },
+            {
+              "type": "button",
+              "size": "large",
+              "id": "format-layout",
+              "icon": "layout",
+              "enabled": "true",
+              "command": {
+                "dialog": "Layout"
+              },
+              "label": "Layout"
+            }
+          ]
+        },
+        {
+          "group": "Columns",
+          "launcher": false,
+          "items": [
+            {
+              "type": "button",
+              "size": "large",
+              "id": "format-insert-column",
+              "icon": "insert-column",
+              "enabled": "true",
+              "command": {
+                "dialog": "InsertColumn"
+              },
+              "label": "Insert Column"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "menu",
+                  "size": "small",
+                  "id": "format-column-settings",
+                  "icon": "column-settings",
+                  "enabled": "true",
+                  "options": [
+                    {
+                      "icon": "insert-column",
+                      "label": "Insert a column...",
+                      "value": "insert"
+                    },
+                    {
+                      "icon": "column-settings",
+                      "label": "Reset to the Entry table",
+                      "value": "reset"
+                    },
+                    {
+                      "separator": true
+                    },
+                    {
+                      "icon": "outline-number",
+                      "label": "Show outline numbers",
+                      "value": "outline"
+                    },
+                    {
+                      "icon": "wbs",
+                      "label": "Hide outline numbers",
+                      "value": "plain"
+                    }
+                  ],
+                  "handler": {
+                    "values": {
+                      "insert": {
+                        "dialog": "InsertColumn"
+                      },
+                      "reset": {
+                        "state": "reset_columns"
+                      },
+                      "outline": {
+                        "state": "show_outline_number"
+                      },
+                      "_": {
+                        "state": "show_outline_number"
+                      }
+                    }
+                  },
+                  "label": "Column Settings"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "format-custom-fields",
+                  "icon": "custom-fields",
+                  "enabled": "true",
+                  "command": {
+                    "dialog": "CustomFields"
+                  },
+                  "label": "Custom Fields"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Bar Styles",
+          "launcher": true,
+          "items": [
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "format-bars",
+              "icon": "gantt",
+              "enabled": "true",
+              "options": [
+                {
+                  "icon": "critical-tasks",
+                  "label": "Critical Tasks",
+                  "value": "critical"
+                },
+                {
+                  "icon": "slack",
+                  "label": "Slack",
+                  "value": "slack"
+                },
+                {
+                  "icon": "warning",
+                  "label": "Late Tasks",
+                  "value": "late"
+                },
+                {
+                  "icon": "move",
+                  "label": "Slippage",
+                  "value": "slippage"
+                },
+                {
+                  "icon": "baseline",
+                  "label": "Baseline",
+                  "value": "baseline"
+                },
+                {
+                  "separator": true
+                },
+                {
+                  "type": "custom",
+                  "expr": "(0..aop_core::BASELINE_COUNT).map(|n| { let name = if n == 0 { \"Baseline\".to_string() } else { format!(\"Baseline{n}\") }; MenuOption::new(\"baseline\", &format!(\"Show {name}\"), &format!(\"base:{n}\")) .checked(s.show_baseline && usize::from(f.show.baseline) == n) })"
+                },
+                {
+                  "type": "custom",
+                  "expr": "[ MenuOption::separator(), MenuOption::new(\"critical-path\", \"Task Path: Predecessors\", \"path:predecessors\").checked(path.predecessors), MenuOption::new(\"critical-path\", \"Task Path: Driving Predecessors\", \"path:driving\") .checked(path.driving_predecessors), MenuOption::new(\"critical-path\", \"Task Path: Successors\", \"path:successors\").checked(path.successors), MenuOption::new(\"critical-path\", \"Task Path: Driven Successors\", \"path:driven\") .checked(path.driven_successors), MenuOption::new(\"clear\", \"Remove Task Path Highlighting\", \"path:none\"), MenuOption::separator(), MenuOption::new(\"link\", \"Links: elbow\", \"links:elbow\").checked(link == LinkStyle::Elbow), MenuOption::new(\"link\", \"Links: straight\", \"links:straight\").checked(link == LinkStyle::Straight), MenuOption::new(\"unlink\", \"Links: hidden\", \"links:hidden\").checked(link == LinkStyle::Hidden), MenuOption::new(\"layout\", \"Taller bars\", \"height:up\"), MenuOption::new(\"layout\", \"Shorter bars\", \"height:down\"), MenuOption::new(\"summary\", \"Always roll up Gantt bars\", \"rollup\").checked(f.layout.always_roll_up), MenuOption::new(\"details\", \"Show bar splits\", \"splits\").checked(!f.layout.hide_splits), MenuOption::separator(), MenuOption::new(\"gantt\", \"Bar Styles...\", \"dialog\"), ]"
+                }
+              ],
+              "handler": {
+                "call": "pick_bar_format"
+              },
+              "label": "Format"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "check",
+                  "id": "format-critical",
+                  "checked": "critical",
+                  "command": {
+                    "action": "ToggleCriticalPath"
+                  },
+                  "label": "Critical Tasks"
+                },
+                {
+                  "type": "check",
+                  "id": "format-slack",
+                  "checked": "slack",
+                  "command": {
+                    "state": "show_slack"
+                  },
+                  "label": "Slack"
+                },
+                {
+                  "type": "check",
+                  "id": "format-baseline",
+                  "checked": "baseline",
+                  "command": {
+                    "state": "show_baseline"
+                  },
+                  "label": "Baseline"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Gantt Chart Style",
+          "launcher": true,
+          "items": [
+            {
+              "type": "custom",
+              "expr": "div().flex().items_center().gap(px(5.0)).py(px(2.0)).children(gallery)"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "custom",
+                  "expr": "bar_colours"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Show/Hide",
+          "launcher": false,
+          "items": [
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "check",
+                  "id": "format-outline-number",
+                  "checked": "outline_number",
+                  "command": {
+                    "action": "ToggleOutlineNumber"
+                  },
+                  "label": "Outline Number"
+                },
+                {
+                  "type": "check",
+                  "id": "format-project-summary",
+                  "checked": "summary",
+                  "command": {
+                    "state": "project"
+                  },
+                  "label": "Project Summary Task"
+                },
+                {
+                  "type": "check",
+                  "id": "format-summary-tasks",
+                  "checked": "summaries",
+                  "command": {
+                    "state": "toggle_summary_tasks"
+                  },
+                  "label": "Summary Tasks"
+                },
+                {
+                  "type": "check",
+                  "id": "format-timeline",
+                  "checked": "timeline",
+                  "command": {
+                    "action": "ToggleTimeline"
+                  },
+                  "label": "Timeline"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "group": "Drawings",
+          "launcher": false,
+          "items": [
+            {
+              "type": "menu",
+              "size": "large",
+              "id": "format-drawing",
+              "icon": "drawing",
+              "enabled": "true",
+              "options": [
+                {
+                  "icon": "shape-line",
+                  "label": "Line",
+                  "value": "ShapeKind::Line.key()"
+                },
+                {
+                  "icon": "shape-arrow",
+                  "label": "Arrow",
+                  "value": "ShapeKind::Arrow.key()"
+                },
+                {
+                  "icon": "shape-rectangle",
+                  "label": "Rectangle",
+                  "value": "ShapeKind::Rectangle.key()"
+                },
+                {
+                  "icon": "shape-oval",
+                  "label": "Oval",
+                  "value": "ShapeKind::Oval.key()"
+                },
+                {
+                  "icon": "shape-text",
+                  "label": "Text Box",
+                  "value": "ShapeKind::TextBox.key()"
+                }
+              ],
+              "handler": {
+                "call": "s.arm_draw_tool"
+              },
+              "label": "Drawing",
+              "labelExpr": "tool.map_or(\"Drawing\", |kind| kind.label())"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "check",
+                  "id": "format-show-drawings",
+                  "checked": "drawings",
+                  "command": {
+                    "state": "show_drawings"
+                  },
+                  "label": "Show Drawings"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "qat": {
+    "commands": [
+      {
+        "id": "New",
+        "label": "New",
+        "icon": "new"
+      },
+      {
+        "id": "Open",
+        "label": "Open",
+        "icon": "open"
+      },
+      {
+        "id": "Save",
+        "label": "Save",
+        "icon": "save"
+      },
+      {
+        "id": "Print",
+        "label": "Print",
+        "icon": "print"
+      },
+      {
+        "id": "Export",
+        "label": "Export",
+        "icon": "export"
+      },
+      {
+        "id": "Undo",
+        "label": "Undo",
+        "icon": "undo"
+      },
+      {
+        "id": "Redo",
+        "label": "Redo",
+        "icon": "redo"
+      },
+      {
+        "id": "Link",
+        "label": "Link the Selected Tasks",
+        "icon": "link"
+      },
+      {
+        "id": "Unlink",
+        "label": "Unlink Tasks",
+        "icon": "unlink"
+      },
+      {
+        "id": "TaskInformation",
+        "label": "Task Information",
+        "icon": "information"
+      },
+      {
+        "id": "AssignResources",
+        "label": "Assign Resources",
+        "icon": "assign-resources"
+      },
+      {
+        "id": "ProjectInformation",
+        "label": "Project Information",
+        "icon": "project-info"
+      },
+      {
+        "id": "SetBaseline",
+        "label": "Set Baseline",
+        "icon": "baseline"
+      },
+      {
+        "id": "ScrollToTask",
+        "label": "Scroll to Task",
+        "icon": "scroll-to-task"
+      },
+      {
+        "id": "ZoomIn",
+        "label": "Zoom In",
+        "icon": "zoom-in"
+      },
+      {
+        "id": "ZoomOut",
+        "label": "Zoom Out",
+        "icon": "zoom-out"
+      },
+      {
+        "id": "Cloud",
+        "label": "History and Sync",
+        "icon": "cloud"
+      },
+      {
+        "id": "Collaborate",
+        "label": "Collaborate: Start Live Editing and Copy the Link",
+        "icon": "share"
+      }
+    ],
+    "default": [
+      "Save",
+      "Undo",
+      "Redo",
+      "Link",
+      "Unlink",
+      "TaskInformation",
+      "AssignResources"
+    ]
+  },
+  "backstage": [
+    {
+      "id": "Home",
+      "label": "Home",
+      "icon": "home"
+    },
+    {
+      "id": "Info",
+      "label": "Info",
+      "icon": "info-circle"
+    },
+    {
+      "id": "New",
+      "label": "New",
+      "icon": "file-new"
+    },
+    {
+      "id": "Open",
+      "label": "Open",
+      "icon": "folder-open"
+    },
+    {
+      "id": "DuneSpan",
+      "label": "Open from DuneSpan",
+      "icon": "cloud"
+    },
+    {
+      "id": "Save",
+      "label": "Save",
+      "icon": "save-mono"
+    },
+    {
+      "id": "SaveAs",
+      "label": "Save As",
+      "icon": "save-as"
+    },
+    {
+      "id": "Print",
+      "label": "Print",
+      "icon": "printer"
+    },
+    {
+      "id": "Export",
+      "label": "Export",
+      "icon": "file-output"
+    },
+    {
+      "id": "Import",
+      "label": "Import",
+      "icon": "file-input"
+    },
+    {
+      "id": "About",
+      "label": "About",
+      "icon": "badge-info"
+    },
+    {
+      "id": "Options",
+      "label": "Options",
+      "icon": "settings"
+    }
+  ],
+  "options": [
+    "General",
+    "Display",
+    "Schedule",
+    "Calculation",
+    "Proofing",
+    "Save",
+    "Advanced",
+    "Alterion Collaborate",
+    "Keyboard",
+    "Customize Ribbon",
+    "Quick Access Toolbar"
+  ],
+  "keymap": [
+    {
+      "action": "New",
+      "key": "new",
+      "label": "New project",
+      "group": "File",
+      "binding": "Ctrl+N"
+    },
+    {
+      "action": "Open",
+      "key": "open",
+      "label": "Open",
+      "group": "File",
+      "binding": "Ctrl+O"
+    },
+    {
+      "action": "Save",
+      "key": "save",
+      "label": "Save",
+      "group": "File",
+      "binding": "Ctrl+S"
+    },
+    {
+      "action": "SaveAs",
+      "key": "save_as",
+      "label": "Save As",
+      "group": "File",
+      "binding": null
+    },
+    {
+      "action": "Print",
+      "key": "print",
+      "label": "Print",
+      "group": "File",
+      "binding": null
+    },
+    {
+      "action": "Export",
+      "key": "export",
+      "label": "Export",
+      "group": "File",
+      "binding": null
+    },
+    {
+      "action": "CloseProject",
+      "key": "close_project",
+      "label": "Close project",
+      "group": "File",
+      "binding": null
+    },
+    {
+      "action": "Undo",
+      "key": "undo",
+      "label": "Undo",
+      "group": "Edit",
+      "binding": "Ctrl+Z"
+    },
+    {
+      "action": "Redo",
+      "key": "redo",
+      "label": "Redo",
+      "group": "Edit",
+      "binding": "Ctrl+Y"
+    },
+    {
+      "action": "Cut",
+      "key": "cut",
+      "label": "Cut",
+      "group": "Edit",
+      "binding": "Ctrl+X"
+    },
+    {
+      "action": "Copy",
+      "key": "copy",
+      "label": "Copy",
+      "group": "Edit",
+      "binding": "Ctrl+C"
+    },
+    {
+      "action": "Paste",
+      "key": "paste",
+      "label": "Paste",
+      "group": "Edit",
+      "binding": "Ctrl+V"
+    },
+    {
+      "action": "Delete",
+      "key": "delete",
+      "label": "Delete task",
+      "group": "Edit",
+      "binding": "Delete"
+    },
+    {
+      "action": "EditCell",
+      "key": "edit_cell",
+      "label": "Edit the selected cell",
+      "group": "Edit",
+      "binding": "F2"
+    },
+    {
+      "action": "Find",
+      "key": "find",
+      "label": "Find",
+      "group": "Edit",
+      "binding": "Ctrl+F"
+    },
+    {
+      "action": "Replace",
+      "key": "replace",
+      "label": "Replace",
+      "group": "Edit",
+      "binding": "Ctrl+H"
+    },
+    {
+      "action": "PasteSpecial",
+      "key": "paste_special",
+      "label": "Paste Special",
+      "group": "Edit",
+      "binding": "Ctrl+Alt+V"
+    },
+    {
+      "action": "InsertHyperlink",
+      "key": "insert_hyperlink",
+      "label": "Insert hyperlink",
+      "group": "Edit",
+      "binding": "Ctrl+K"
+    },
+    {
+      "action": "GoTo",
+      "key": "go_to",
+      "label": "Go To",
+      "group": "Edit",
+      "binding": "F5"
+    },
+    {
+      "action": "InsertTask",
+      "key": "insert_task",
+      "label": "Insert task",
+      "group": "Task",
+      "binding": "Insert"
+    },
+    {
+      "action": "InsertMilestone",
+      "key": "insert_milestone",
+      "label": "Insert milestone",
+      "group": "Task",
+      "binding": null
+    },
+    {
+      "action": "InsertSummary",
+      "key": "insert_summary",
+      "label": "Insert summary task",
+      "group": "Task",
+      "binding": null
+    },
+    {
+      "action": "Indent",
+      "key": "indent",
+      "label": "Indent",
+      "group": "Task",
+      "binding": "Alt+Shift+Right"
+    },
+    {
+      "action": "Outdent",
+      "key": "outdent",
+      "label": "Outdent",
+      "group": "Task",
+      "binding": "Alt+Shift+Left"
+    },
+    {
+      "action": "MoveUp",
+      "key": "move_up",
+      "label": "Move up",
+      "group": "Task",
+      "binding": "Alt+Shift+Up"
+    },
+    {
+      "action": "MoveDown",
+      "key": "move_down",
+      "label": "Move down",
+      "group": "Task",
+      "binding": "Alt+Shift+Down"
+    },
+    {
+      "action": "Link",
+      "key": "link",
+      "label": "Link tasks",
+      "group": "Task",
+      "binding": null
+    },
+    {
+      "action": "Unlink",
+      "key": "unlink",
+      "label": "Unlink tasks",
+      "group": "Task",
+      "binding": null
+    },
+    {
+      "action": "TaskInformation",
+      "key": "task_information",
+      "label": "Task Information",
+      "group": "Task",
+      "binding": null
+    },
+    {
+      "action": "ToggleActive",
+      "key": "toggle_active",
+      "label": "Activate or deactivate",
+      "group": "Task",
+      "binding": null
+    },
+    {
+      "action": "ManuallySchedule",
+      "key": "manually_schedule",
+      "label": "Manually schedule",
+      "group": "Task",
+      "binding": null
+    },
+    {
+      "action": "AutoSchedule",
+      "key": "auto_schedule",
+      "label": "Auto schedule",
+      "group": "Task",
+      "binding": null
+    },
+    {
+      "action": "RespectLinks",
+      "key": "respect_links",
+      "label": "Respect links",
+      "group": "Task",
+      "binding": null
+    },
+    {
+      "action": "UpdateTasks",
+      "key": "update_tasks",
+      "label": "Update Tasks",
+      "group": "Task",
+      "binding": null
+    },
+    {
+      "action": "ProjectInformation",
+      "key": "project_information",
+      "label": "Project Information",
+      "group": "Project",
+      "binding": null
+    },
+    {
+      "action": "AssignResources",
+      "key": "assign_resources",
+      "label": "Assign Resources",
+      "group": "Project",
+      "binding": null
+    },
+    {
+      "action": "SetBaseline",
+      "key": "set_baseline",
+      "label": "Set baseline",
+      "group": "Project",
+      "binding": null
+    },
+    {
+      "action": "ScrollToTask",
+      "key": "scroll_to_task",
+      "label": "Scroll to task",
+      "group": "Project",
+      "binding": null
+    },
+    {
+      "action": "ZoomIn",
+      "key": "zoom_in",
+      "label": "Zoom in",
+      "group": "View",
+      "binding": null
+    },
+    {
+      "action": "ZoomOut",
+      "key": "zoom_out",
+      "label": "Zoom out",
+      "group": "View",
+      "binding": null
+    },
+    {
+      "action": "ToggleTimeline",
+      "key": "toggle_timeline",
+      "label": "Show or hide the timeline",
+      "group": "View",
+      "binding": null
+    },
+    {
+      "action": "ToggleCriticalPath",
+      "key": "toggle_critical_path",
+      "label": "Show or hide the critical path",
+      "group": "View",
+      "binding": null
+    },
+    {
+      "action": "ToggleOutlineNumber",
+      "key": "toggle_outline_number",
+      "label": "Show or hide outline numbers",
+      "group": "View",
+      "binding": null
+    },
+    {
+      "action": "ExpandAll",
+      "key": "expand_all",
+      "label": "Expand all",
+      "group": "View",
+      "binding": "Alt+Shift+Asterisk"
+    },
+    {
+      "action": "CollapseAll",
+      "key": "collapse_all",
+      "label": "Collapse all",
+      "group": "View",
+      "binding": null
+    },
+    {
+      "action": "ShowSubtasks",
+      "key": "show_subtasks",
+      "label": "Show subtasks",
+      "group": "View",
+      "binding": "Alt+Shift+Plus"
+    },
+    {
+      "action": "HideSubtasks",
+      "key": "hide_subtasks",
+      "label": "Hide subtasks",
+      "group": "View",
+      "binding": "Alt+Shift+Minus"
+    },
+    {
+      "action": "MaximiseTable",
+      "key": "maximise_table",
+      "label": "Maximise the table",
+      "group": "View",
+      "binding": null
+    },
+    {
+      "action": "MaximiseChart",
+      "key": "maximise_chart",
+      "label": "Maximise the chart",
+      "group": "View",
+      "binding": null
+    },
+    {
+      "action": "SelectUp",
+      "key": "select_up",
+      "label": "Select the row above",
+      "group": "Navigation",
+      "binding": "Up"
+    },
+    {
+      "action": "SelectDown",
+      "key": "select_down",
+      "label": "Select the row below",
+      "group": "Navigation",
+      "binding": "Down"
+    }
+  ],
+  "icons": {
+    "add-resource": {
+      "svg": "<path d='M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2' /><circle cx='9' cy='7' r='4' /><line x1='19' x2='19' y1='8' y2='14' /><line x1='22' x2='16' y1='11' y2='11' />"
+    },
+    "add-to-timeline": {
+      "svg": "<path d='M16 18h6' /><path d='M16 2v3' /><path d='M19 15v6' /><path d='M21 11.5V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h8.3' /><path d='M3 9h18' /><path d='M8 2v3' />",
+      "tint": "var(--contextual)"
+    },
+    "apps": {
+      "svg": "<rect width='7' height='7' x='3' y='3' rx='1' /><rect width='7' height='7' x='14' y='3' rx='1' /><rect width='7' height='7' x='14' y='14' rx='1' /><rect width='7' height='7' x='3' y='14' rx='1' />"
+    },
+    "arrange-all": {
+      "svg": "<rect width='7' height='7' x='3' y='3' rx='1' /><rect width='7' height='7' x='14' y='3' rx='1' /><rect width='7' height='7' x='14' y='14' rx='1' /><rect width='7' height='7' x='3' y='14' rx='1' />"
+    },
+    "assign-resources": {
+      "svg": "<path d='m19 16-3 3' /><path d='M2 21a8 8 0 0 1 12.664-6.5' /><path d='M22 19h-6l3 3' /><circle cx='10' cy='8' r='5' />"
+    },
+    "auto-schedule": {
+      "svg": "<path d='m15.228 16.852-.923-.383' /><path d='m15.228 19.148-.923.383' /><path d='M16 2v3' /><path d='m16.47 14.305.382.923' /><path d='m16.852 20.772-.383.924' /><path d='m19.148 15.228.383-.923' /><path d='m19.53 21.696-.382-.924' /><path d='m20.773 16.852.924-.383' /><path d='m20.773 19.148.924.383' /><path d='M21 10.5V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h5.5' /><path d='M3 9h18' /><path d='M8 2v3' /><circle cx='18' cy='18' r='3' />",
+      "tint": "var(--contextual)"
+    },
+    "back": {
+      "svg": "<path d='m12 19-7-7 7-7' /><path d='M19 12H5' />"
+    },
+    "badge-info": {
+      "svg": "<path d='M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z'/><path d='M12 16v-4'/><path d='M12 8h.01'/>"
+    },
+    "baseline": {
+      "svg": "<circle cx='5' cy='6' r='3' /><path d='M12 6h5a2 2 0 0 1 2 2v7' /><path d='m15 9-3-3 3-3' /><circle cx='19' cy='18' r='3' /><path d='M12 18H7a2 2 0 0 1-2-2V9' /><path d='m9 15 3 3-3 3' />"
+    },
+    "bold": {
+      "svg": "<path d='M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8' />"
+    },
+    "burndown": {
+      "svg": "<path d='M16 17h6v-6' /><path d='m22 17-8.5-8.5-5 5L2 7' />"
+    },
+    "burnup": {
+      "svg": "<path d='M16 7h6v6' /><path d='m22 7-8.5 8.5-5-5L2 17' />"
+    },
+    "calculate": {
+      "svg": "<rect width='16' height='20' x='4' y='2' rx='2' /><line x1='8' x2='16' y1='6' y2='6' /><line x1='16' x2='16' y1='14' y2='18' /><path d='M16 10h.01' /><path d='M12 10h.01' /><path d='M8 10h.01' /><path d='M12 14h.01' /><path d='M8 14h.01' /><path d='M12 18h.01' /><path d='M8 18h.01' />"
+    },
+    "calendar": {
+      "svg": "<path d='M8 2v3' /><path d='M16 2v3' /><rect x='3' y='3' width='18' height='18' rx='2' /><path d='M3 9h18' />",
+      "tint": "var(--contextual)"
+    },
+    "caret-down": {
+      "svg": "<path d='m6 9 6 6 6-6' />"
+    },
+    "check": {
+      "svg": "<path d='M20 6 9 17l-5-5' />"
+    },
+    "chevron-down": {
+      "svg": "<path d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z' /><path d='M14 2v4a2 2 0 0 0 2 2h4' /><path d='M9 13h6' /><path d='M9 17h4' />"
+    },
+    "chevron-left": {
+      "svg": "<path d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z' /><path d='M14 2v4a2 2 0 0 0 2 2h4' /><path d='M9 13h6' /><path d='M9 17h4' />"
+    },
+    "chevron-right": {
+      "svg": "<path d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z' /><path d='M14 2v4a2 2 0 0 0 2 2h4' /><path d='M9 13h6' /><path d='M9 17h4' />"
+    },
+    "chevron-up": {
+      "svg": "<path d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z' /><path d='M14 2v4a2 2 0 0 0 2 2h4' /><path d='M9 13h6' /><path d='M9 17h4' />"
+    },
+    "clear": {
+      "svg": "<path d='M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21' /><path d='m5.082 11.09 8.828 8.828' />",
+      "tint": "var(--danger)"
+    },
+    "close-doc": {
+      "svg": "<path d='M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z' /><path d='M14 2v5a1 1 0 0 0 1 1h5' /><path d='m14.5 12.5-5 5' /><path d='m9.5 12.5 5 5' />",
+      "tint": "var(--danger)"
+    },
+    "cloud": {
+      "svg": "<path d='M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z' />"
+    },
+    "col-indicators": {
+      "svg": "<circle cx='12' cy='12' r='10' /><path d='M12 16v-4' /><path d='M12 8h.01' />"
+    },
+    "col-mode": {
+      "svg": "<path d='M12 6v6l4 2' /><circle cx='12' cy='12' r='10' />"
+    },
+    "column-settings": {
+      "svg": "<path d='M10.6 21H5a2 2 0 01-2-2V5a2 2 0 012-2h14a2 2 0 012 2v5.6' /><path d='m14.305 19.53.923-.382' /><path d='M15 3v7.6' /><path d='m15.229 16.852-.924-.383' /><path d='m16.852 15.228-.383-.923' /><path d='m16.852 20.772-.383.924' /><path d='m19.148 15.228.383-.923' /><path d='m19.53 21.696-.382-.924' /><path d='m20.773 16.852.922-.383' /><path d='m20.773 19.148.922.383' /><path d='M9 3v18' /><circle cx='18' cy='18' r='3' />"
+    },
+    "compare": {
+      "svg": "<circle cx='18' cy='18' r='3' /><circle cx='6' cy='6' r='3' /><path d='M13 6h3a2 2 0 0 1 2 2v7' /><path d='M11 18H8a2 2 0 0 1-2-2V9' />"
+    },
+    "copy": {
+      "svg": "<rect width='14' height='14' x='8' y='8' rx='2' ry='2' /><path d='M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2' />"
+    },
+    "cost-resource": {
+      "svg": "<rect width='20' height='12' x='2' y='6' rx='2' /><circle cx='12' cy='12' r='2' /><path d='M6 12h.01M18 12h.01' />"
+    },
+    "critical-path": {
+      "svg": "<circle cx='6' cy='19' r='3' /><path d='M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15' /><circle cx='18' cy='5' r='3' />"
+    },
+    "critical-tasks": {
+      "svg": "<path d='m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3' /><path d='M12 9v4' /><path d='M12 17h.01' />",
+      "tint": "var(--danger)"
+    },
+    "custom-fields": {
+      "svg": "<path d='M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7' /><path d='M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z' />"
+    },
+    "cut": {
+      "svg": "<circle cx='6' cy='6' r='3' /><path d='M8.12 8.12 12 12' /><path d='M20 4 8.12 15.88' /><circle cx='6' cy='18' r='3' /><path d='M14.8 14.8 20 20' />",
+      "tint": "var(--danger)"
+    },
+    "dashboard": {
+      "svg": "<rect width='7' height='9' x='3' y='3' rx='1' /><rect width='7' height='5' x='14' y='3' rx='1' /><rect width='7' height='9' x='14' y='12' rx='1' /><rect width='7' height='5' x='3' y='16' rx='1' />"
+    },
+    "deliverable": {
+      "svg": "<path d='M12 22V12' /><path d='m16 17 2 2 4-4' /><path d='M21 11.127V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.729l7 4a2 2 0 0 0 2 .001l1.32-.753' /><path d='M3.29 7 12 12l8.71-5' /><path d='m7.5 4.27 8.997 5.148' />",
+      "tint": "var(--bar-progress)"
+    },
+    "details": {
+      "svg": "<rect width='18' height='18' x='3' y='3' rx='2' /><path d='M3 15h18' />"
+    },
+    "details-pane": {
+      "svg": "<rect width='18' height='18' x='3' y='3' rx='2' /><path d='M3 15h18' /><path d='m9 10 3-3 3 3' />"
+    },
+    "drawing": {
+      "svg": "<path d='M15.707 21.293a1 1 0 0 1-1.414 0l-1.586-1.586a1 1 0 0 1 0-1.414l5.586-5.586a1 1 0 0 1 1.414 0l1.586 1.586a1 1 0 0 1 0 1.414z' /><path d='m18 13-1.375-6.874a1 1 0 0 0-.746-.776L3.235 2.028a1 1 0 0 0-1.207 1.207L5.35 15.879a1 1 0 0 0 .776.746L13 18' /><path d='m2.3 2.3 7.286 7.286' /><circle cx='11' cy='11' r='2' />"
+    },
+    "entire-project": {
+      "svg": "<path d='M8 3H5a2 2 0 0 0-2 2v3' /><path d='M21 8V5a2 2 0 0 0-2-2h-3' /><path d='M3 16v3a2 2 0 0 0 2 2h3' /><path d='M16 21h3a2 2 0 0 0 2-2v-3' />"
+    },
+    "export": {
+      "svg": "<path d='M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z' /><path d='M14 2v5a1 1 0 0 0 1 1h5' /><path d='M12 12v6' /><path d='m15 15-3-3-3 3' />"
+    },
+    "feedback": {
+      "svg": "<path d='M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z' />"
+    },
+    "file-code": {
+      "svg": "<path d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z'/><path d='M14 2v4a2 2 0 0 0 2 2h4'/><path d='M10 12.5 8 15l2 2.5'/><path d='m14 12.5 2 2.5-2 2.5'/>"
+    },
+    "file-csv": {
+      "svg": "<rect width='18' height='18' x='3' y='3' rx='2' ry='2'/><line x1='3' x2='21' y1='9' y2='9'/><line x1='3' x2='21' y1='15' y2='15'/><line x1='9' x2='9' y1='9' y2='21'/><line x1='15' x2='15' y1='9' y2='21'/>"
+    },
+    "file-input": {
+      "svg": "<path d='M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4'/><path d='M14 2v4a2 2 0 0 0 2 2h4'/><path d='M2 15h10'/><path d='m9 18 3-3-3-3'/>"
+    },
+    "file-new": {
+      "svg": "<path d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z'/><path d='M14 2v4a2 2 0 0 0 2 2h4'/><path d='M9 15h6'/><path d='M12 18v-6'/>"
+    },
+    "file-output": {
+      "svg": "<path d='M14 2v4a2 2 0 0 0 2 2h4'/><path d='M4 7V4a2 2 0 0 1 2-2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3'/><path d='M2 15h10'/><path d='m9 18 3-3-3-3'/>"
+    },
+    "file-pdf": {
+      "svg": "<path d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z'/><path d='M14 2v4a2 2 0 0 0 2 2h4'/><path d='M10 9H8'/><path d='M16 13H8'/><path d='M16 17H8'/>"
+    },
+    "file-spreadsheet": {
+      "svg": "<path d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z'/><path d='M14 2v4a2 2 0 0 0 2 2h4'/><path d='M8 13h2'/><path d='M14 13h2'/><path d='M8 17h2'/><path d='M14 17h2'/>"
+    },
+    "fill-color": {
+      "svg": "<path d='M11 7 6 2' /><path d='M18.992 12H2.041' /><path d='M21.145 18.38A3.34 3.34 0 0 1 20 16.5a3.3 3.3 0 0 1-1.145 1.88c-.575.46-.855 1.02-.855 1.595A2 2 0 0 0 20 22a2 2 0 0 0 2-2.025c0-.58-.285-1.13-.855-1.595' /><path d='m8.5 4.5 2.148-2.148a1.205 1.205 0 0 1 1.704 0l7.296 7.296a1.205 1.205 0 0 1 0 1.704l-7.592 7.592a3.615 3.615 0 0 1-5.112 0l-3.888-3.888a3.615 3.615 0 0 1 0-5.112L5.67 7.33' />"
+    },
+    "fill-down": {
+      "svg": "<path d='M12 17V3' /><path d='m6 11 6 6 6-6' /><path d='M19 21H5' />"
+    },
+    "filter": {
+      "svg": "<path d='M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z' />"
+    },
+    "find": {
+      "svg": "<path d='m21 21-4.34-4.34' /><circle cx='11' cy='11' r='8' />"
+    },
+    "folder-open": {
+      "svg": "<path d='m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2'/>"
+    },
+    "font-color": {
+      "svg": "<path d='M4 20h16' /><path d='m6 16 6-12 6 12' /><path d='M8 12h8' />"
+    },
+    "format-painter": {
+      "svg": "<path d='m14.622 17.897-10.68-2.913' /><path d='M18.376 2.622a1 1 0 1 1 3.002 3.002L17.36 9.643a.5.5 0 0 0 0 .707l.944.944a2.41 2.41 0 0 1 0 3.408l-.944.944a.5.5 0 0 1-.707 0L8.354 7.348a.5.5 0 0 1 0-.707l.944-.944a2.41 2.41 0 0 1 3.408 0l.944.944a.5.5 0 0 0 .707 0z' /><path d='M9 8c-1.804 2.71-3.97 3.46-6.583 3.948a.507.507 0 0 0-.302.819l7.32 8.883a1 1 0 0 0 1.185.204C12.735 20.405 16 16.792 16 15' />"
+    },
+    "gantt": {
+      "svg": "<path d='M10 6h8' /><path d='M12 16h6' /><path d='M3 3v16a2 2 0 0 0 2 2h16' /><path d='M8 11h7' />"
+    },
+    "globe": {
+      "svg": "<circle cx='12' cy='12' r='10'/><path d='M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20'/><path d='M2 12h20'/>"
+    },
+    "gridlines": {
+      "svg": "<rect width='18' height='18' x='3' y='3' rx='2' /><path d='M3 9h18' /><path d='M3 15h18' /><path d='M9 3v18' /><path d='M15 3v18' />"
+    },
+    "group-by": {
+      "svg": "<path d='M3 7V5c0-1.1.9-2 2-2h2' /><path d='M17 3h2c1.1 0 2 .9 2 2v2' /><path d='M21 17v2c0 1.1-.9 2-2 2h-2' /><path d='M7 21H5c-1.1 0-2-.9-2-2v-2' /><rect width='7' height='5' x='7' y='7' rx='1' /><rect width='7' height='5' x='10' y='12' rx='1' />"
+    },
+    "help": {
+      "svg": "<circle cx='12' cy='12' r='10' /><path d='M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3' /><path d='M12 17h.01' />"
+    },
+    "hide": {
+      "svg": "<path d='M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49' /><path d='M14.084 14.158a3 3 0 0 1-4.242-4.242' /><path d='M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143' /><path d='m2 2 20 20' />"
+    },
+    "highlight": {
+      "svg": "<path d='m9 11-6 6v3h9l3-3' /><path d='m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4' />"
+    },
+    "history": {
+      "svg": "<path d='M3.5 12a8.5 8.5 0 1 0 2.6-6.1'/><path d='M3 4.5V9h4.5'/><path d='M12 7.5V12l3 1.8'/>"
+    },
+    "home": {
+      "svg": "<path d='M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8'/><path d='M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/>"
+    },
+    "inactivate": {
+      "svg": "<circle cx='12' cy='12' r='10' /><path d='M4.929 4.929 19.07 19.071' />",
+      "tint": "var(--danger)"
+    },
+    "info-circle": {
+      "svg": "<circle cx='12' cy='12' r='10'/><path d='M12 16v-4'/><path d='M12 8h.01'/>"
+    },
+    "information": {
+      "svg": "<circle cx='12' cy='12' r='10' /><path d='M12 16v-4' /><path d='M12 8h.01' />"
+    },
+    "insert-column": {
+      "svg": "<rect width='13' height='7' x='8' y='3' rx='1' /><path d='m2 9 3 3-3 3' /><rect width='13' height='7' x='8' y='14' rx='1' />"
+    },
+    "inspect": {
+      "svg": "<path d='m8 11 2 2 4-4' /><circle cx='11' cy='11' r='8' /><path d='m21 21-4.3-4.3' />"
+    },
+    "italic": {
+      "svg": "<line x1='19' x2='10' y1='4' y2='4' /><line x1='14' x2='5' y1='20' y2='20' /><line x1='15' x2='9' y1='4' y2='20' />"
+    },
+    "layout": {
+      "svg": "<rect width='18' height='7' x='3' y='3' rx='1' /><rect width='9' height='7' x='3' y='14' rx='1' /><rect width='5' height='7' x='16' y='14' rx='1' />"
+    },
+    "layout-left": {
+      "svg": "<rect width='18' height='18' x='3' y='3' rx='2' /><path d='M9 3v18' />"
+    },
+    "layout-right": {
+      "svg": "<rect width='18' height='18' x='3' y='3' rx='2' /><path d='M15 3v18' />"
+    },
+    "layout-split": {
+      "svg": "<rect width='18' height='18' x='3' y='3' rx='2' /><path d='M12 3v18' />"
+    },
+    "level": {
+      "svg": "<rect width='14' height='6' x='5' y='16' rx='2' /><rect width='10' height='6' x='7' y='2' rx='2' /><path d='M2 12h20' />"
+    },
+    "level-options": {
+      "svg": "<path d='M14 17H5' /><path d='M19 7h-9' /><circle cx='17' cy='17' r='3' /><circle cx='7' cy='7' r='3' />"
+    },
+    "link": {
+      "svg": "<path d='M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71' /><path d='M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71' />"
+    },
+    "links-between": {
+      "svg": "<path d='M9 17H7A5 5 0 0 1 7 7h2' /><path d='M15 7h2a5 5 0 1 1 0 10h-2' /><line x1='8' x2='16' y1='12' y2='12' />"
+    },
+    "macros": {
+      "svg": "<path d='M12 19h8' /><path d='m4 17 6-6-6-6' />"
+    },
+    "manual-schedule": {
+      "svg": "<path d='M12 17v5' /><path d='M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z' />",
+      "tint": "var(--contextual)"
+    },
+    "mark-on-track": {
+      "svg": "<circle cx='12' cy='12' r='10' /><path d='m9 12 2 2 4-4' />",
+      "tint": "var(--bar-progress)"
+    },
+    "milestone": {
+      "svg": "<path d='M2.7 10.3a2.41 2.41 0 0 0 0 3.41l7.59 7.59a2.41 2.41 0 0 0 3.41 0l7.59-7.59a2.41 2.41 0 0 0 0-3.41l-7.59-7.59a2.41 2.41 0 0 0-3.41 0Z' />"
+    },
+    "mode": {
+      "svg": "<circle cx='12' cy='12' r='10' /><path d='M12 6v6l4 2' />"
+    },
+    "mode-auto": {
+      "svg": "<path d='M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z' />"
+    },
+    "mode-manual": {
+      "svg": "<path d='M12 17v5' /><path d='M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z' />"
+    },
+    "move": {
+      "svg": "<path d='M12 2v20' /><path d='m15 19-3 3-3-3' /><path d='m19 9 3 3-3 3' /><path d='M2 12h20' /><path d='m5 9-3 3 3 3' /><path d='m9 5 3-3 3 3' />"
+    },
+    "move-project": {
+      "svg": "<path d='m16 3 4 4-4 4' /><path d='M20 7H4' /><path d='m8 21-4-4 4-4' /><path d='M4 17h16' />"
+    },
+    "network": {
+      "svg": "<rect width='8' height='8' x='3' y='3' rx='2' /><path d='M7 11v4a2 2 0 0 0 2 2h4' /><rect width='8' height='8' x='13' y='13' rx='2' />"
+    },
+    "new": {
+      "svg": "<path d='M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z' /><path d='M14 2v5a1 1 0 0 0 1 1h5' /><path d='M9 15h6' /><path d='M12 18v-6' />"
+    },
+    "new-window": {
+      "svg": "<rect x='2' y='4' width='20' height='16' rx='2' /><path d='M10 4v4' /><path d='M2 8h20' /><path d='M6 4v4' />"
+    },
+    "next-over": {
+      "svg": "<path d='m6 17 5-5-5-5' /><path d='m13 17 5-5-5-5' />"
+    },
+    "notes": {
+      "svg": "<path d='M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4' /><path d='M2 6h4' /><path d='M2 10h4' /><path d='M2 14h4' /><path d='M2 18h4' /><path d='M21.378 5.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z' />"
+    },
+    "open": {
+      "svg": "<path d='m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2' />"
+    },
+    "other-views": {
+      "svg": "<rect width='7' height='7' x='3' y='3' rx='1' /><rect width='7' height='7' x='14' y='3' rx='1' /><rect width='7' height='7' x='14' y='14' rx='1' /><rect width='7' height='7' x='3' y='14' rx='1' />"
+    },
+    "outline": {
+      "svg": "<path d='M8 5h13' /><path d='M13 12h8' /><path d='M13 19h8' /><path d='M3 10a2 2 0 0 0 2 2h3' /><path d='M3 5v12a2 2 0 0 0 2 2h3' />"
+    },
+    "outline-number": {
+      "svg": "<path d='M11 5h10' /><path d='M11 12h10' /><path d='M11 19h10' /><path d='M4 4h1v5' /><path d='M4 9h2' /><path d='M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02' />"
+    },
+    "page-portrait": {
+      "svg": "<rect width='12' height='20' x='6' y='2' rx='2' />"
+    },
+    "page-single": {
+      "svg": "<path d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z'/><path d='M14 2v4a2 2 0 0 0 2 2h4'/>"
+    },
+    "paste": {
+      "svg": "<path d='M11 14h10' /><path d='M16 4h2a2 2 0 0 1 2 2v1.344' /><path d='m17 18 4-4-4-4' /><path d='M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113' /><rect x='8' y='2' width='8' height='4' rx='1' />"
+    },
+    "percent": {
+      "svg": "<line x1='19' x2='5' y1='5' y2='19' /><circle cx='6.5' cy='6.5' r='2.5' /><circle cx='17.5' cy='17.5' r='2.5' />"
+    },
+    "print": {
+      "svg": "<path d='M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2' /><path d='M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6' /><rect x='6' y='14' width='12' height='8' rx='1' />"
+    },
+    "printer": {
+      "svg": "<path d='M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2'/><path d='M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6'/><rect x='6' y='14' width='12' height='8' rx='1'/>"
+    },
+    "project-info": {
+      "svg": "<circle cx='12' cy='12' r='10' /><path d='M12 16v-4' /><path d='M12 8h.01' />"
+    },
+    "redo": {
+      "svg": "<path d='m15 14 5-5-5-5' /><path d='M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13' />"
+    },
+    "report-costs": {
+      "svg": "<path d='M12 17V7' /><path d='M16 8h-6a2 2 0 0 0 0 4h4a2 2 0 0 1 0 4H8' /><path d='M4 3a1 1 0 0 1 1-1 1.3 1.3 0 0 1 .7.2l.933.6a1.3 1.3 0 0 0 1.4 0l.934-.6a1.3 1.3 0 0 1 1.4 0l.933.6a1.3 1.3 0 0 0 1.4 0l.933-.6a1.3 1.3 0 0 1 1.4 0l.934.6a1.3 1.3 0 0 0 1.4 0l.933-.6A1.3 1.3 0 0 1 19 2a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1 1.3 1.3 0 0 1-.7-.2l-.933-.6a1.3 1.3 0 0 0-1.4 0l-.934.6a1.3 1.3 0 0 1-1.4 0l-.933-.6a1.3 1.3 0 0 0-1.4 0l-.933.6a1.3 1.3 0 0 1-1.4 0l-.934-.6a1.3 1.3 0 0 0-1.4 0l-.933.6a1.3 1.3 0 0 1-.7.2 1 1 0 0 1-1-1z' />"
+    },
+    "report-custom": {
+      "svg": "<path d='M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z' /><path d='M14 2v5a1 1 0 0 0 1 1h5' /><path d='M8 18v-1' /><path d='M12 18v-6' /><path d='M16 18v-3' />"
+    },
+    "report-progress": {
+      "svg": "<path d='M3 3v16a2 2 0 0 0 2 2h16' /><path d='m19 9-5 5-4-4-3 3' />"
+    },
+    "resource-pool": {
+      "svg": "<rect width='18' height='18' x='3' y='3' rx='2' /><circle cx='12' cy='10' r='3' /><path d='M7 21v-2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v2' />"
+    },
+    "resource-sheet": {
+      "svg": "<path d='M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18' />"
+    },
+    "resource-usage": {
+      "svg": "<path d='M3 3v16a2 2 0 0 0 2 2h16' /><path d='M18 17V9' /><path d='M13 17V5' /><path d='M8 17v-3' />"
+    },
+    "respect-links": {
+      "svg": "<path d='M9 17H7A5 5 0 0 1 7 7h2' /><path d='M15 7h2a5 5 0 1 1 0 10h-2' /><line x1='8' x2='16' y1='12' y2='12' />",
+      "tint": "var(--bar-progress)"
+    },
+    "save": {
+      "svg": "<path d='M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z' /><path d='M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7' /><path d='M7 3v4a1 1 0 0 0 1 1h7' />"
+    },
+    "save-as": {
+      "svg": "<path d='M10 2v3a1 1 0 0 0 1 1h5'/><path d='M18 18v-6a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6'/><path d='M18 22H4a2 2 0 0 1-2-2V6'/><path d='M8 18a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10l4 4v12a2 2 0 0 1-2 2Z'/>"
+    },
+    "save-mono": {
+      "svg": "<path d='M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z'/><path d='M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7'/><path d='M7 3v4a1 1 0 0 0 1 1h7'/>"
+    },
+    "scroll-to-task": {
+      "svg": "<line x1='2' x2='5' y1='12' y2='12' /><line x1='19' x2='22' y1='12' y2='12' /><line x1='12' x2='12' y1='2' y2='5' /><line x1='12' x2='12' y1='19' y2='22' /><circle cx='12' cy='12' r='7' /><circle cx='12' cy='12' r='3' />"
+    },
+    "selected-tasks": {
+      "svg": "<rect width='18' height='18' x='3' y='3' rx='2' /><path d='m9 12 2 2 4-4' />"
+    },
+    "settings": {
+      "svg": "<path d='M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915' /><circle cx='12' cy='12' r='3' />"
+    },
+    "shape-arrow": {
+      "svg": "<path d='M13 5H19V11' /><path d='M19 5 5 19' />"
+    },
+    "shape-line": {
+      "svg": "<path d='M22 2 2 22' />"
+    },
+    "shape-oval": {
+      "svg": "<circle cx='12' cy='12' r='10' />"
+    },
+    "shape-rectangle": {
+      "svg": "<rect width='20' height='12' x='2' y='6' rx='2' />"
+    },
+    "shape-text": {
+      "svg": "<path d='M12 4v16' /><path d='M4 7V4h16v3' /><path d='M9 20h6' />"
+    },
+    "share": {
+      "svg": "<circle cx='18' cy='5' r='3' /><circle cx='6' cy='12' r='3' /><circle cx='18' cy='19' r='3' /><path d='M8.59 13.51l6.83 3.98' /><path d='M15.41 6.51l-6.82 3.98' />"
+    },
+    "slack": {
+      "svg": "<path d='m18 8 4 4-4 4' /><path d='M2 12h20' /><path d='m6 8-4 4 4 4' />"
+    },
+    "sort": {
+      "svg": "<path d='m21 16-4 4-4-4' /><path d='M17 20V4' /><path d='m3 8 4-4 4 4' /><path d='M7 4v16' />"
+    },
+    "spelling": {
+      "svg": "<path d='m6 16 6-12 6 12' /><path d='M8 12h8' /><path d='m16 20 2 2 4-4' />"
+    },
+    "status-date": {
+      "svg": "<path d='M8 2v3' /><path d='M16 2v3' /><rect x='3' y='3' width='18' height='18' rx='2' /><path d='M3 9h18' /><path d='m9 15 2 2 4-4' />",
+      "tint": "var(--contextual)"
+    },
+    "subproject": {
+      "svg": "<path d='M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z' /><path d='M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z' /><path d='M3 5a2 2 0 0 0 2 2h3' /><path d='M3 3v13a2 2 0 0 0 2 2h3' />"
+    },
+    "summary": {
+      "svg": "<path d='M16 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-3' /><path d='M8 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3' />"
+    },
+    "switch-windows": {
+      "svg": "<path d='M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z' /><path d='M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12' /><path d='M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17' />"
+    },
+    "sync": {
+      "svg": "<path d='M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8' /><path d='M21 3v5h-5' /><path d='M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16' /><path d='M8 16H3v5' />"
+    },
+    "tables": {
+      "svg": "<path d='M12 3v18' /><rect width='18' height='18' x='3' y='3' rx='2' /><path d='M3 9h18' /><path d='M3 15h18' />"
+    },
+    "task-add": {
+      "svg": "<path d='M16 5H3' /><path d='M11 12H3' /><path d='M16 19H3' /><path d='M18 9v6' /><path d='M21 12h-6' />"
+    },
+    "task-sheet": {
+      "svg": "<path d='M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18' />"
+    },
+    "task-usage": {
+      "svg": "<path d='M15 3v18' /><rect width='18' height='18' x='3' y='3' rx='2' /><path d='M21 9H3' /><path d='M21 15H3' />"
+    },
+    "team-planner": {
+      "svg": "<path d='M18 21a8 8 0 0 0-16 0' /><circle cx='10' cy='8' r='5' /><path d='M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3' />"
+    },
+    "text-styles": {
+      "svg": "<path d='M12 4v16' /><path d='M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2' /><path d='M9 20h6' />"
+    },
+    "timescale": {
+      "svg": "<path d='M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z' /><path d='m14.5 12.5 2-2' /><path d='m11.5 9.5 2-2' /><path d='m8.5 6.5 2-2' /><path d='m17.5 15.5 2-2' />",
+      "tint": "var(--contextual)"
+    },
+    "tracking-gantt": {
+      "svg": "<path d='M10 6h8' /><path d='M12 16h6' /><path d='M3 3v16a2 2 0 0 0 2 2h16' /><path d='M8 11h7' />"
+    },
+    "training": {
+      "svg": "<path d='M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z' /><path d='M22 10v6' /><path d='M6 12.5V16a6 3 0 0 0 12 0v-3.5' />"
+    },
+    "underline": {
+      "svg": "<path d='M6 4v6a6 6 0 0 0 12 0V4' /><line x1='4' x2='20' y1='20' y2='20' />"
+    },
+    "undo": {
+      "svg": "<path d='M9 14 4 9l5-5' /><path d='M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11' />"
+    },
+    "unlink": {
+      "svg": "<path d='m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71' /><path d='m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71' /><line x1='8' x2='8' y1='2' y2='5' /><line x1='2' x2='5' y1='8' y2='8' /><line x1='16' x2='16' y1='19' y2='22' /><line x1='19' x2='22' y1='16' y2='16' />",
+      "tint": "var(--danger)"
+    },
+    "update-project": {
+      "svg": "<path d='M11 10v4h4' /><path d='m11 14 1.535-1.605a5 5 0 018 1.5' /><path d='M16 2v3' /><path d='m21 18-1.535 1.605a5 5 0 01-8-1.5' /><path d='M21 22v-4h-4' /><path d='M21 8.517V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h3.517' /><path d='M3 9h4' /><path d='M8 2v3' />",
+      "tint": "var(--contextual)"
+    },
+    "velocity": {
+      "svg": "<path d='m12 14 4-4' /><path d='M3.34 19a10 10 0 1 1 17.32 0' />"
+    },
+    "warning": {
+      "svg": "<path d='m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3' /><path d='M12 9v4' /><path d='M12 17h.01' />",
+      "tint": "var(--danger)"
+    },
+    "wbs": {
+      "svg": "<rect x='16' y='16' width='6' height='6' rx='1' /><rect x='2' y='16' width='6' height='6' rx='1' /><rect x='9' y='2' width='6' height='6' rx='1' /><path d='M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3' /><path d='M12 12V8' />"
+    },
+    "whats-new": {
+      "svg": "<path d='M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z' /><path d='M20 2v4' /><path d='M22 4h-4' /><circle cx='4' cy='20' r='2' />"
+    },
+    "working-time": {
+      "svg": "<circle cx='12' cy='12' r='10' /><path d='M12 6v6l4 2' />",
+      "tint": "var(--contextual)"
+    },
+    "x": {
+      "svg": "<path d='M18 6 6 18'/><path d='m6 6 12 12'/>"
+    },
+    "zoom-in": {
+      "svg": "<circle cx='11' cy='11' r='8' /><line x1='21' x2='16.65' y1='21' y2='16.65' /><line x1='11' x2='11' y1='8' y2='14' /><line x1='8' x2='14' y1='11' y2='11' />"
+    },
+    "zoom-out": {
+      "svg": "<circle cx='11' cy='11' r='8' /><line x1='21' x2='16.65' y1='21' y2='16.65' /><line x1='8' x2='14' y1='11' y2='11' />"
+    }
+  }
+}

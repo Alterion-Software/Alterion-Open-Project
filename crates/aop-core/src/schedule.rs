@@ -14,9 +14,10 @@ use chrono::{Duration, NaiveDate, NaiveDateTime};
 use crate::calendar::WorkCalendar;
 use crate::effective::{effective_calendar, EffectiveCalendars};
 use crate::model::{
-    ConstraintType, Link, LinkType, Project, ResourceId, ResourceKind, ScheduleFrom, TaskId,
+    ConstraintType, Link, LinkType, Project, ResourceId, ResourceKind, ScheduleFrom, Task, TaskId,
     TaskMode,
 };
+use crate::parity::LagFormat;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScheduleError {
@@ -82,45 +83,184 @@ pub struct ScheduleReport {
     pub overallocations: Vec<Overallocation>,
 }
 
+/// The time a task's own span is measured in.
+///
+/// Working time on its calendar for nearly every task. An elapsed duration,
+/// Project's `3ed`, runs on the wall clock instead: nights and weekends count,
+/// and the task neither waits for a working morning to begin nor stops at
+/// five. Links still measure working lags on the calendar, so only the task's
+/// own placement goes through here.
+#[derive(Clone, Copy)]
+enum Clock<'a> {
+    Working(&'a WorkCalendar),
+    Elapsed,
+}
+
+impl<'a> Clock<'a> {
+    fn of(calendar: &'a WorkCalendar, task: &Task) -> Self {
+        if task.elapsed_duration {
+            Clock::Elapsed
+        } else {
+            Clock::Working(calendar)
+        }
+    }
+
+    /// The first moment work can begin at or after `at`.
+    fn begin(self, at: NaiveDateTime) -> NaiveDateTime {
+        match self {
+            Clock::Working(calendar) => calendar.next_working_instant(at),
+            Clock::Elapsed => at,
+        }
+    }
+
+    /// The last moment work can end at or before `at`.
+    fn end(self, at: NaiveDateTime) -> NaiveDateTime {
+        match self {
+            Clock::Working(calendar) => calendar.prev_working_instant(at),
+            Clock::Elapsed => at,
+        }
+    }
+
+    fn add(self, at: NaiveDateTime, minutes: i64) -> NaiveDateTime {
+        match self {
+            Clock::Working(calendar) => calendar.add_minutes(at, minutes),
+            Clock::Elapsed => at + Duration::minutes(minutes.max(0)),
+        }
+    }
+
+    fn sub(self, at: NaiveDateTime, minutes: i64) -> NaiveDateTime {
+        match self {
+            Clock::Working(calendar) => calendar.sub_minutes(at, minutes),
+            Clock::Elapsed => at - Duration::minutes(minutes.max(0)),
+        }
+    }
+
+    fn between(self, a: NaiveDateTime, b: NaiveDateTime) -> i64 {
+        match self {
+            Clock::Working(calendar) => calendar.work_minutes_between(a, b),
+            Clock::Elapsed => (b - a).num_minutes(),
+        }
+    }
+
+    fn marker(self, at: NaiveDateTime) -> NaiveDateTime {
+        match self {
+            Clock::Working(calendar) => calendar.snap_marker(at),
+            Clock::Elapsed => at,
+        }
+    }
+}
+
+/// A link's lag, resolved to minutes of one kind of time.
+#[derive(Clone, Copy)]
+enum Lag {
+    /// Working minutes on the successor's calendar.
+    Working(i64),
+    /// Wall-clock minutes: Project's `2ed` lag, the concrete curing over a
+    /// weekend whether or not anybody is at work.
+    Elapsed(i64),
+}
+
+impl Lag {
+    /// Resolve `link`'s lag. `predecessor` gives the predecessor's duration
+    /// and whether it is elapsed, and is only asked for by a percentage lag:
+    /// Project reads `FS+50%` as half the predecessor's duration, measured in
+    /// the same kind of time that duration is.
+    fn of(link: &Link, predecessor: impl FnOnce() -> (i64, bool)) -> Lag {
+        match link.lag_format {
+            LagFormat::Working => Lag::Working(link.lag_minutes),
+            LagFormat::Elapsed => Lag::Elapsed(link.lag_minutes),
+            LagFormat::PercentOfPredecessor => {
+                let (duration, elapsed) = predecessor();
+                let minutes = (duration as f64 * link.lag_minutes as f64 / 100.0).round() as i64;
+                if elapsed {
+                    Lag::Elapsed(minutes)
+                } else {
+                    Lag::Working(minutes)
+                }
+            }
+        }
+    }
+
+    /// Move `at` by the lag, or back by it when `forwards` is false.
+    fn apply(self, calendar: &WorkCalendar, at: NaiveDateTime, forwards: bool) -> NaiveDateTime {
+        let sign = if forwards { 1 } else { -1 };
+        match self {
+            Lag::Working(minutes) => apply_lag(calendar, at, sign * minutes),
+            Lag::Elapsed(minutes) => at + Duration::minutes(sign * minutes),
+        }
+    }
+}
+
+/// A predecessor's duration and whether it is elapsed, for a percentage lag.
+///
+/// A leaf answers with its own scheduled duration. A summary has none of its
+/// own, so it answers with the working time its rolled-up span covers, which
+/// is the duration Project shows on the summary row.
+fn predecessor_duration(project: &Project, leaves: &[usize], id: TaskId) -> (i64, bool) {
+    if let [only] = leaves
+        && project.tasks[*only].id == id
+    {
+        let task = &project.tasks[*only];
+        return (task.scheduled.duration_minutes, task.elapsed_duration);
+    }
+    let start = leaves.iter().map(|&i| project.tasks[i].scheduled.start).min();
+    let finish = leaves.iter().map(|&i| project.tasks[i].scheduled.finish).max();
+    match (start, finish) {
+        (Some(start), Some(finish)) => (project.calendar.work_minutes_between(start, finish), false),
+        _ => (0, false),
+    }
+}
+
 /// Where a link places its successor, given the predecessor's dates.
+///
+/// `span` is the successor's length from start to finish on its own clock,
+/// which is its duration unless it is split.
 fn driven_start(
     calendar: &WorkCalendar,
+    clock: Clock,
     link: &Link,
+    lag: Lag,
     pred_start: NaiveDateTime,
     pred_finish: NaiveDateTime,
-    duration: i64,
+    span: i64,
 ) -> NaiveDateTime {
     let anchor = match link.kind {
         LinkType::FS | LinkType::FF => pred_finish,
         LinkType::SS | LinkType::SF => pred_start,
     };
-    let lagged = apply_lag(calendar, anchor, link.lag_minutes);
+    let lagged = lag.apply(calendar, anchor, true);
     match link.kind {
         // Start-driven links place the start directly.
-        LinkType::FS | LinkType::SS => calendar.next_working_instant(lagged),
-        // Finish-driven links place the finish, so back off by the duration.
-        LinkType::FF | LinkType::SF => calendar.sub_minutes(lagged, duration),
+        LinkType::FS | LinkType::SS => clock.begin(lagged),
+        // Finish-driven links place the finish, so back off by the span.
+        LinkType::FF | LinkType::SF => clock.sub(lagged, span),
     }
 }
 
 /// Where a link places its predecessor's late finish, given the successor's.
 fn driven_late_finish(
     calendar: &WorkCalendar,
+    clock: Clock,
     link: &Link,
+    lag: Lag,
     succ_late_start: NaiveDateTime,
     succ_late_finish: NaiveDateTime,
-    duration: i64,
+    span: i64,
 ) -> NaiveDateTime {
+    // The successor end the link reads: its start for FS and SS, its finish
+    // for FF and SF. Pairing SS with the finish instead walks the
+    // predecessor back from the wrong end and hands an SS chain slack it has
+    // not got.
     let anchor = match link.kind {
-        LinkType::FS | LinkType::SF => succ_late_start,
-        LinkType::SS | LinkType::FF => succ_late_finish,
+        LinkType::FS | LinkType::SS => succ_late_start,
+        LinkType::FF | LinkType::SF => succ_late_finish,
     };
-    let lagged = apply_lag(calendar, anchor, -link.lag_minutes);
+    let lagged = lag.apply(calendar, anchor, false);
     match link.kind {
         // The predecessor's finish is what the link constrains.
-        LinkType::FS | LinkType::FF => calendar.prev_working_instant(lagged),
-        // The link constrains the predecessor's start, so add the duration back.
-        LinkType::SS | LinkType::SF => calendar.add_minutes(lagged, duration),
+        LinkType::FS | LinkType::FF => clock.end(lagged),
+        // The link constrains the predecessor's start, so add the span back.
+        LinkType::SS | LinkType::SF => clock.add(lagged, span),
     }
 }
 
@@ -130,6 +270,270 @@ fn apply_lag(calendar: &WorkCalendar, at: NaiveDateTime, lag_minutes: i64) -> Na
         std::cmp::Ordering::Less => calendar.sub_minutes(at, -lag_minutes),
         std::cmp::Ordering::Equal => at,
     }
+}
+
+/// How long a task that has not started runs from start to finish on its own
+/// clock: its duration, plus the idle gaps between the pieces if it is split.
+fn planned_span(task: &Task) -> i64 {
+    let gaps: i64 = task
+        .segments
+        .iter()
+        .skip(1)
+        .map(|segment| segment.gap_before_minutes.max(0))
+        .sum();
+    task.duration_minutes + gaps
+}
+
+/// Where a task's work falls once its start is known.
+struct Placement {
+    /// The working stretches, in order. One for an unsplit task.
+    pieces: Vec<(NaiveDateTime, NaiveDateTime)>,
+    /// What the Duration column shows: actual plus remaining for a task under
+    /// way, the typed duration otherwise. Never includes the gaps.
+    duration: i64,
+    /// Start to finish on the task's clock, gaps included. The backward pass
+    /// walks this far back from a late finish.
+    span: i64,
+}
+
+/// Lay a task out from `start`.
+///
+/// Actuals win over everything, as they do in Project: a task with an actual
+/// finish is exactly where it happened, and one with only an actual start
+/// keeps the part done where it was done. Its remaining work follows straight
+/// on unless something says it resumed later: the Resume date, or with
+/// `Project::move_remaining_to_status_date` on, the status date (`floor`).
+/// A split task that has not started is laid out piece by piece.
+fn place(task: &Task, clock: Clock, start: NaiveDateTime, moves: &StatusMoves) -> Placement {
+    let duration = task.duration_minutes.max(0);
+
+    if let Some(finish) = task.actual_finish {
+        let start = start.min(finish);
+        let span = clock.between(start, finish);
+        return Placement {
+            pieces: vec![(start, finish)],
+            duration: task.actual_duration_minutes.unwrap_or(span),
+            span,
+        };
+    }
+
+    if task.actual_start.is_some() {
+        // Project's own derivation: actual duration is the share percent
+        // complete says has gone, remaining is the rest, and either can be
+        // typed over to re-estimate.
+        let actual = task
+            .actual_duration_minutes
+            .unwrap_or(duration * i64::from(task.percent_complete.min(100)) / 100)
+            .max(0);
+        let remaining = task
+            .remaining_duration_minutes
+            .unwrap_or(duration - actual)
+            .max(0);
+        let mut start = start;
+        let mut done = match task.stop {
+            Some(stop) if stop >= start => stop,
+            _ if actual > 0 => clock.add(start, actual),
+            _ => start,
+        };
+
+        // "Move end of completed parts after status date back to status
+        // date": work reported as done cannot have happened after the date it
+        // was reported on, so the completed part is slid back to end there.
+        // The remaining part goes with it, or stays where it was and leaves
+        // the task split.
+        if let Some(status) = moves.status
+            && moves.completed_back
+            && actual > 0
+            && done > status
+        {
+            let left_off = done;
+            done = clock.end(status);
+            start = clock.sub(done, actual);
+            if remaining > 0 && !moves.remaining_back && clock.begin(left_off) > clock.begin(done) {
+                let picks_up = clock.begin(left_off);
+                let pieces = vec![(start, done), (picks_up, clock.add(picks_up, remaining))];
+                return Placement {
+                    span: clock.between(start, pieces[1].1),
+                    pieces,
+                    duration: actual + remaining,
+                };
+            }
+        }
+
+        let own_resume = task.resume.map_or(done, |resume| resume.max(done));
+        let floor = moves.floor();
+        let resume = floor.map_or(own_resume, |floor| floor.max(own_resume));
+        let pieces = if remaining == 0 {
+            vec![(start, done)]
+        } else if actual > 0 && clock.begin(resume) > clock.begin(done) {
+            let picks_up = clock.begin(resume);
+            if moves.completed_forward && resume > own_resume {
+                // "And move end of completed parts forward to status date":
+                // the completed part follows the remaining part up to the
+                // status date, so the task moves whole rather than splitting.
+                start = clock.sub(picks_up, actual);
+                vec![(start, clock.add(picks_up, remaining))]
+            } else {
+                vec![(start, done), (picks_up, clock.add(picks_up, remaining))]
+            }
+        } else {
+            vec![(start, clock.add(done, remaining))]
+        };
+        let finish = pieces.last().map_or(start, |piece| piece.1);
+        return Placement {
+            pieces,
+            duration: actual + remaining,
+            span: clock.between(start, finish),
+        };
+    }
+
+    if duration == 0 {
+        // A milestone is an instant, not a span. Snapping it the way a task
+        // start is snapped would push a marker sitting at the end of a working
+        // day into the following morning, landing it on the wrong date.
+        let at = clock.marker(start);
+        return Placement { pieces: vec![(at, at)], duration, span: 0 };
+    }
+
+    if task.segments.len() > 1 {
+        // Project keeps a split as "work this much, stop this long, work
+        // again", so the pieces move with the task. The last piece takes
+        // whatever of the duration the earlier ones left, so a duration
+        // edited after the split still adds up.
+        let mut pieces = Vec::with_capacity(task.segments.len());
+        let mut cursor = start;
+        let mut left = duration;
+        let last = task.segments.len() - 1;
+        for (n, segment) in task.segments.iter().enumerate() {
+            if left <= 0 {
+                break;
+            }
+            if n > 0 {
+                cursor = clock.add(cursor, segment.gap_before_minutes.max(0));
+            }
+            let begins = clock.begin(cursor);
+            let length = if n == last { left } else { segment.duration_minutes.clamp(0, left) };
+            cursor = clock.add(begins, length);
+            pieces.push((begins, cursor));
+            left -= length;
+        }
+        let first = pieces.first().map_or(start, |piece| piece.0);
+        return Placement {
+            span: clock.between(first, cursor),
+            pieces,
+            duration,
+        };
+    }
+
+    let start = clock.begin(start);
+    Placement {
+        pieces: vec![(start, clock.add(start, duration))],
+        duration,
+        span: duration,
+    }
+}
+
+/// The calendar one assignment is worked to: its resource's, unless the task
+/// names a calendar of its own and ignores resource calendars, as
+/// `effective::parts_for` decides for the task as a whole.
+fn assignment_calendar(project: &Project, index: usize, resource: ResourceId) -> WorkCalendar {
+    let task = &project.tasks[index];
+    if !task.calendar.trim().is_empty() && task.ignore_resource_calendars {
+        return project.calendar_or_project(&task.calendar).flattened();
+    }
+    crate::effective::resource_calendar(project, resource).flattened()
+}
+
+/// Where the latest delayed assignment of a task finishes, if it has any.
+///
+/// Project's assignment Delay: the assignment starts that much working time
+/// after its task starts, on its own resource's calendar, and does its share
+/// of the task's duration from there, so the task finishes when its last
+/// assignment does. Its work does not change, which is why the task's
+/// Duration here stays the working duration it was given. A finished task is
+/// history and is left where it happened, and with no delays nothing is
+/// asked, so every plan without one schedules as it did.
+fn delayed_finish(project: &Project, index: usize, start: NaiveDateTime, duration: i64) -> Option<NaiveDateTime> {
+    let task = &project.tasks[index];
+    if task.actual_finish.is_some() || duration <= 0 {
+        return None;
+    }
+    task.assignments
+        .iter()
+        .filter(|a| a.delay_minutes > 0)
+        .filter(|a| project.resource(a.resource).is_some_and(|r| r.kind == ResourceKind::Work))
+        .map(|a| {
+            let calendar = assignment_calendar(project, index, a.resource);
+            let begins = calendar.add_minutes(start, a.delay_minutes);
+            calendar.add_minutes(begins, duration)
+        })
+        .max()
+}
+
+/// Project's four "around the status date" calculation options, read once
+/// per reschedule. They only ever move a task that is under way.
+struct StatusMoves {
+    status: Option<NaiveDateTime>,
+    /// Move start of remaining parts before the status date forward to it.
+    remaining_forward: bool,
+    /// And move end of completed parts forward to the status date.
+    completed_forward: bool,
+    /// Move end of completed parts after the status date back to it.
+    completed_back: bool,
+    /// And move start of remaining parts back to the status date.
+    remaining_back: bool,
+}
+
+impl StatusMoves {
+    fn of(project: &Project) -> Self {
+        let options = &project.options;
+        // Moving remaining work forward on its own is what splits a task, so
+        // with "Split in-progress tasks" off it does not happen; and moving
+        // completed work back has to take the remaining work with it.
+        let split = options.split_in_progress;
+        let forward = split && project.move_remaining_to_status_date;
+        Self {
+            status: project.status_date,
+            remaining_forward: forward,
+            completed_forward: forward && options.and_move_completed_forward,
+            completed_back: options.move_completed_back,
+            remaining_back: options.and_move_remaining_back || !split,
+        }
+    }
+
+    /// Where a remaining part may not start before.
+    fn floor(&self) -> Option<NaiveDateTime> {
+        self.status.filter(|_| self.remaining_forward)
+    }
+}
+
+/// The working stretches of a scheduled task, for drawing a split bar.
+///
+/// One piece for an unsplit task. A split task gives one per segment, and a
+/// task under way that resumed after a pause gives the part done and the
+/// part remaining. Summary rows give their rolled-up span.
+pub fn task_pieces(project: &Project, index: usize) -> Vec<(NaiveDateTime, NaiveDateTime)> {
+    let Some(task) = project.tasks.get(index) else {
+        return Vec::new();
+    };
+    if project.is_summary(index) {
+        return vec![(task.scheduled.start, task.scheduled.finish)];
+    }
+    let calendar = effective_calendar(project, index);
+    let clock = Clock::of(calendar.as_ref(), task);
+    // A task whose completed part was moved has its scheduled start where
+    // the move put it, so the pieces are laid out again from the actual start
+    // to arrive at the same place.
+    let start = task.actual_start.unwrap_or(task.scheduled.start);
+    let mut pieces = place(task, clock, start, &StatusMoves::of(project)).pieces;
+    // A delayed assignment carries the task past where its own pieces end,
+    // and the bar runs on to the finish the scheduler gave it.
+    if let Some(last) = pieces.last_mut()
+        && task.scheduled.finish > last.1
+    {
+        last.1 = task.scheduled.finish;
+    }
+    pieces
 }
 
 struct Graph {
@@ -342,13 +746,18 @@ fn trace_cycle(
         .collect()
 }
 
+/// `spans` receives each leaf's start-to-finish length on its own clock, for
+/// the backward pass to walk back by.
 fn forward_pass(
     project: &mut Project,
     graph: &Graph,
     pinned: &HashMap<usize, NaiveDateTime>,
     calendars: &EffectiveCalendars,
+    spans: &mut [i64],
 ) {
     let start_date = project.start_date;
+    let moves = StatusMoves::of(project);
+    let honor = project.options.honor_constraints;
 
     for &index in &graph.order {
         // Every walk below is done in the time this particular task can
@@ -356,8 +765,9 @@ fn forward_pass(
         // by everyone assigned to it. A link's lag is measured on the
         // successor's calendar because the lag is time the successor waits.
         let calendar = calendars.for_row(index);
-        let project_start = calendar.next_working_instant(start_date);
-        let duration = project.tasks[index].duration_minutes;
+        let clock = Clock::of(calendar, &project.tasks[index]);
+        let project_start = clock.begin(start_date);
+        let span = planned_span(&project.tasks[index]);
         let mut start = project_start;
 
         // Manually scheduled tasks sit where the user put them.
@@ -387,7 +797,8 @@ fn forward_pass(
             if project.tasks[index].mode == TaskMode::Manual {
                 continue;
             }
-            let candidate = driven_start(calendar, link, pred_start, pred_finish, duration);
+            let lag = Lag::of(link, || predecessor_duration(project, pred_leaves, link.predecessor));
+            let candidate = driven_start(calendar, clock, link, lag, pred_start, pred_finish, span);
             if candidate > start {
                 start = candidate;
             }
@@ -404,15 +815,22 @@ fn forward_pass(
         }
 
         // Date constraints can only push a task later during the forward pass.
+        // A Must constraint pins the task to its date over its links unless
+        // the plan says links win ("Tasks will always honor their constraint
+        // dates" off). Then a link that drives the task past the date keeps
+        // it there, and the backward pass, which still reads the date, shows
+        // the conflict as negative slack, as Project does.
         let task = &project.tasks[index];
         if let Some(date) = task.constraint_date {
             match task.constraint {
                 ConstraintType::StartNoEarlierThan => start = start.max(date),
-                ConstraintType::MustStartOn => start = date,
+                ConstraintType::MustStartOn if honor => start = date,
+                ConstraintType::MustStartOn => start = start.max(date),
                 ConstraintType::FinishNoEarlierThan => {
-                    start = start.max(calendar.sub_minutes(date, duration));
+                    start = start.max(clock.sub(date, span));
                 }
-                ConstraintType::MustFinishOn => start = calendar.sub_minutes(date, duration),
+                ConstraintType::MustFinishOn if honor => start = clock.sub(date, span),
+                ConstraintType::MustFinishOn => start = start.max(clock.sub(date, span)),
                 _ => {}
             }
         }
@@ -421,21 +839,25 @@ fn forward_pass(
             start = pin;
         }
 
-        // A milestone is an instant, not a span. Snapping it the way a task
-        // start is snapped would push a marker sitting at the end of a working
-        // day into the following morning, landing it on the wrong date.
-        let (start, finish) = if duration == 0 {
-            let at = calendar.snap_marker(start);
-            (at, at)
-        } else {
-            let start = calendar.next_working_instant(start);
-            (start, calendar.add_minutes(start, duration))
-        };
+        // What happened is not up for rescheduling. Project pins a task with
+        // an actual start to it whatever its links and constraints say, and
+        // one with only an actual finish to the start that finish implies.
+        if let Some(actual) = task.actual_start {
+            start = actual;
+        } else if let Some(finish) = task.actual_finish {
+            start = clock.sub(finish, task.duration_minutes);
+        }
+
+        let placement = place(&project.tasks[index], clock, start, &moves);
+        let start = placement.pieces.first().map_or(start, |piece| piece.0);
+        let finish = placement.pieces.last().map_or(start, |piece| piece.1);
+        let finish = delayed_finish(project, index, start, placement.duration).map_or(finish, |late| late.max(finish));
+        spans[index] = placement.span.max(clock.between(start, finish));
         let no_working_time = calendars.has_no_working_time(index);
         let slot = &mut project.tasks[index].scheduled;
         slot.start = start;
         slot.finish = finish;
-        slot.duration_minutes = duration;
+        slot.duration_minutes = placement.duration;
         slot.no_working_time = no_working_time;
     }
 }
@@ -445,11 +867,22 @@ fn backward_pass(
     graph: &Graph,
     project_finish: NaiveDateTime,
     calendars: &EffectiveCalendars,
+    spans: &[i64],
 ) {
+    let multiple = project.options.multiple_critical_paths;
     for &index in graph.order.iter().rev() {
         let calendar = calendars.for_row(index);
-        let duration = project.tasks[index].duration_minutes;
-        let mut late_finish = project_finish;
+        let clock = Clock::of(calendar, &project.tasks[index]);
+        let span = spans[index];
+        // "Calculate multiple critical paths": a task nothing follows finishes
+        // late on its own early finish rather than the plan's, so every
+        // chain that ends in one has a critical path of its own. A link out
+        // of the task still overrides this below.
+        let mut late_finish = if multiple {
+            project.tasks[index].scheduled.finish
+        } else {
+            project_finish
+        };
         let mut constrained = false;
 
         for link in graph.outgoing.get(&index).into_iter().flatten() {
@@ -469,12 +902,18 @@ fn backward_pass(
                 .max()
                 .unwrap_or(succ_late_start);
 
+            let lag = Lag::of(link, || {
+                let leaves = graph.leaves_of.get(&link.predecessor).map_or(&[][..], Vec::as_slice);
+                predecessor_duration(project, leaves, link.predecessor)
+            });
             let candidate = driven_late_finish(
                 calendar,
+                clock,
                 link,
+                lag,
                 succ_late_start,
                 succ_late_finish,
-                duration,
+                span,
             );
             if !constrained || candidate < late_finish {
                 late_finish = candidate;
@@ -488,11 +927,11 @@ fn backward_pass(
         if let Some(date) = task.constraint_date {
             match task.constraint {
                 ConstraintType::StartNoLaterThan => {
-                    late_finish = late_finish.min(calendar.add_minutes(date, duration));
+                    late_finish = late_finish.min(clock.add(date, span));
                 }
                 ConstraintType::FinishNoLaterThan => late_finish = late_finish.min(date),
                 ConstraintType::MustStartOn => {
-                    late_finish = calendar.add_minutes(date, duration);
+                    late_finish = clock.add(date, span);
                 }
                 ConstraintType::MustFinishOn => late_finish = date,
                 _ => {}
@@ -502,12 +941,12 @@ fn backward_pass(
             late_finish = late_finish.min(deadline);
         }
 
-        let (late_finish, late_start) = if duration == 0 {
-            let at = calendar.snap_marker(late_finish);
+        let (late_finish, late_start) = if span == 0 {
+            let at = clock.marker(late_finish);
             (at, at)
         } else {
-            let late_finish = calendar.prev_working_instant(late_finish);
-            (late_finish, calendar.sub_minutes(late_finish, duration))
+            let late_finish = clock.end(late_finish);
+            (late_finish, clock.sub(late_finish, span))
         };
         let slot = &mut project.tasks[index].scheduled;
         slot.late_finish = late_finish;
@@ -540,12 +979,16 @@ fn critical_slack_threshold(project: &Project) -> i64 {
 /// other task slack it has not got. Bridging the logic around it was only half
 /// the job: its own dates are still worked out, and they were still being
 /// counted here.
+///
+/// Summary rows are left out too. Between runs a summary still holds the
+/// span it rolled up last time, so a plan whose durations have just shrunk
+/// would otherwise take its finish from a stale summary, stretch the backward
+/// pass and lose its critical path until it was scheduled a second time.
+/// A summary's finish is its leaves' latest anyway, so nothing is lost.
 fn scheduled_finish(project: &Project) -> NaiveDateTime {
-    project
-        .tasks
-        .iter()
-        .filter(|task| task.active)
-        .map(|task| task.scheduled.finish)
+    (0..project.tasks.len())
+        .filter(|&index| project.tasks[index].active && !project.is_summary(index))
+        .map(|index| project.tasks[index].scheduled.finish)
         .max()
         .unwrap_or(project.start_date)
 }
@@ -554,6 +997,7 @@ fn compute_slack(project: &mut Project, graph: &Graph, calendars: &EffectiveCale
     let project_finish = scheduled_finish(project);
 
     let threshold = critical_slack_threshold(project);
+    let near_band = project.near_critical_slack_minutes.max(0);
 
     for &index in &graph.order {
         // Slack is time this task could give away, so it is counted in the time
@@ -588,49 +1032,82 @@ fn compute_slack(project: &mut Project, graph: &Graph, calendars: &EffectiveCale
             .min(total)
             .max(0);
 
-        let active = project.tasks[index].active;
+        // A finished task is history, and Project stops calling it critical
+        // the moment it has an actual finish: nothing about it can slip.
+        let counts = project.tasks[index].active && project.tasks[index].actual_finish.is_none();
+        let critical = total <= threshold && counts;
         let slot = &mut project.tasks[index].scheduled;
         slot.total_slack_minutes = total;
         slot.free_slack_minutes = free;
-        slot.critical = total <= threshold && active;
+        slot.critical = critical;
+        slot.near_critical = counts && !critical && total <= threshold + near_band;
     }
 }
 
-fn compute_cost_and_work(project: &mut Project) {
-    let rates: HashMap<ResourceId, (ResourceKind, f64, f64)> = project
-        .resources
-        .iter()
-        .map(|r| (r.id, (r.kind, r.standard_rate, r.cost_per_use)))
-        .collect();
+/// Work and cost for every leaf.
+///
+/// Work is each work assignment's work over the duration the scheduler
+/// settled on, contour included. Cost is priced two ways that agree whenever
+/// they both apply. A task whose people all charge one flat rate is priced
+/// directly, hours times rate plus per use, which is what every plan was
+/// priced by before rate tables existed and gives the same figure to the
+/// last bit. A task that touches a dated rate table or overtime is priced by
+/// `cost::phase_task`, the same day-by-day costing the cost sheet and the
+/// usage views read, so a rate rise in March reaches `scheduled.cost` exactly
+/// as Project's Cost column shows it. Only those tasks pay for the walk.
+fn compute_cost_and_work(project: &mut Project, calendars: &EffectiveCalendars) {
+    let rates: HashMap<ResourceId, &crate::model::Resource> =
+        project.resources.iter().map(|r| (r.id, r)).collect();
 
+    let mut figures = Vec::new();
     for index in 0..project.tasks.len() {
         if project.is_summary(index) {
             continue;
         }
         let task = &project.tasks[index];
-        let duration = task.duration_minutes;
+        // The duration the scheduler settled on, which for a task under way
+        // is actual plus remaining rather than what was first typed.
+        let duration = task.scheduled.duration_minutes;
         let mut work = 0i64;
         let mut cost = task.fixed_cost;
+        let mut phased = false;
 
         for assignment in &task.assignments {
-            let Some(&(kind, standard_rate, cost_per_use)) = rates.get(&assignment.resource) else {
+            let Some(resource) = rates.get(&assignment.resource) else {
                 continue;
             };
-            match kind {
+            phased |= !resource.rate_tables[assignment.rate_table.index()].is_empty()
+                || assignment.overtime_work_minutes != 0;
+            match resource.kind {
                 ResourceKind::Work => {
-                    let minutes = (duration as f64 * assignment.units).round() as i64;
+                    let minutes = assignment.work_over(duration);
                     work += minutes;
-                    cost += (minutes as f64 / 60.0) * standard_rate + cost_per_use;
+                    cost += (minutes as f64 / 60.0) * resource.standard_rate
+                        + resource.cost_per_use;
                 }
                 ResourceKind::Material => {
-                    cost += assignment.units * standard_rate + cost_per_use;
+                    cost += assignment.units * resource.standard_rate + resource.cost_per_use;
                 }
                 ResourceKind::Cost => {
-                    cost += assignment.units * standard_rate;
+                    cost += assignment.units * resource.standard_rate;
                 }
             }
         }
 
+        if phased {
+            cost = crate::cost::phase_task(
+                project,
+                calendars.for_row(index),
+                index,
+                task.scheduled.start,
+                task.scheduled.finish,
+            )
+            .cost();
+        }
+        figures.push((index, work, cost));
+    }
+
+    for (index, work, cost) in figures {
         let slot = &mut project.tasks[index].scheduled;
         slot.work_minutes = work;
         slot.cost = cost;
@@ -690,6 +1167,8 @@ fn roll_up_summaries(project: &mut Project) {
         let work: i64 = leaves.iter().map(|&i| project.tasks[i].scheduled.work_minutes).sum();
         let cost: f64 = leaves.iter().map(|&i| project.tasks[i].scheduled.cost).sum();
         let critical = leaves.iter().any(|&i| project.tasks[i].scheduled.critical);
+        let near_critical =
+            !critical && leaves.iter().any(|&i| project.tasks[i].scheduled.near_critical);
 
         // Completion rolls up weighted by each child's duration.
         let mut planned = 0i64;
@@ -721,6 +1200,7 @@ fn roll_up_summaries(project: &mut Project) {
         task.scheduled.work_minutes = work;
         task.scheduled.cost = cost;
         task.scheduled.critical = critical;
+        task.scheduled.near_critical = near_critical;
         task.scheduled.total_slack_minutes = total_slack;
         task.scheduled.free_slack_minutes = 0;
     }
@@ -798,7 +1278,7 @@ fn find_overallocations(project: &Project, calendars: &EffectiveCalendars) -> Ve
             peak_units: peak,
         });
     }
-    result.sort_by(|a, b| a.first_date.cmp(&b.first_date));
+    result.sort_by_key(|a| a.first_date);
     result
 }
 
@@ -959,7 +1439,7 @@ pub fn critical_reason(project: &Project, index: usize) -> Option<String> {
     // Negative slack means something is already unachievable, and the deadline
     // or constraint responsible is the useful thing to name.
     if slack < 0 {
-        let late_by = crate::duration::format_duration(-slack);
+        let late_by = crate::duration::format_duration_with(-slack, false, project.duration_units());
         if let Some(deadline) = task.deadline {
             return Some(format!(
                 "Behind by {late_by}. It cannot meet its deadline of {}.",
@@ -1033,7 +1513,8 @@ pub fn schedule(project: &mut Project) -> Result<ScheduleReport, ScheduleError> 
     // the passes would buy nothing and the passes run up to twice each.
     let calendars = EffectiveCalendars::build(project);
 
-    forward_pass(project, &graph, &no_pins, &calendars);
+    let mut spans = vec![0i64; project.tasks.len()];
+    forward_pass(project, &graph, &no_pins, &calendars, &mut spans);
 
     let mut project_finish = scheduled_finish(project);
     // Scheduling backwards from a required finish date targets that date even
@@ -1041,7 +1522,7 @@ pub fn schedule(project: &mut Project) -> Result<ScheduleReport, ScheduleError> 
     if project.schedule_from == ScheduleFrom::ProjectFinishDate {
         project_finish = project_finish.max(project.finish_date);
     }
-    backward_pass(project, &graph, project_finish, &calendars);
+    backward_pass(project, &graph, project_finish, &calendars, &spans);
 
     // As Late As Possible tasks, and every task when the whole plan runs
     // backwards, are re-pinned onto their late dates and the passes repeated so
@@ -1055,19 +1536,15 @@ pub fn schedule(project: &mut Project) -> Result<ScheduleReport, ScheduleError> 
         }
     }
     if !pinned.is_empty() {
-        forward_pass(project, &graph, &pinned, &calendars);
-        let refreshed = project
-            .tasks
-            .iter()
-            .map(|t| t.scheduled.finish)
-            .max()
-            .unwrap_or(project.start_date)
-            .max(project_finish);
-        backward_pass(project, &graph, refreshed, &calendars);
+        forward_pass(project, &graph, &pinned, &calendars, &mut spans);
+        // Read through `scheduled_finish` for the same reason as the first
+        // pass: stale summary rows and switched off tasks must not set it.
+        let refreshed = scheduled_finish(project).max(project_finish);
+        backward_pass(project, &graph, refreshed, &calendars, &spans);
     }
 
     compute_slack(project, &graph, &calendars);
-    compute_cost_and_work(project);
+    compute_cost_and_work(project, &calendars);
     roll_up_summaries(project);
 
     // Switched off rows are left out of both ends: they are not part of the
@@ -1137,6 +1614,7 @@ mod tests {
             from: NaiveDate::from_ymd_opt(from.0, from.1, from.2).unwrap(),
             to: NaiveDate::from_ymd_opt(to.0, to.1, to.2).unwrap(),
             shifts: crate::DayShifts::nonworking(),
+            recurrence: None,
         }
     }
 
@@ -1149,6 +1627,7 @@ mod tests {
             project.tasks[0].assignments.push(crate::model::Assignment {
                 resource: id,
                 units: 1.0,
+                ..Default::default()
             });
         }
         project
@@ -1351,6 +1830,7 @@ mod tests {
             successor: second,
             kind: LinkType::FS,
             lag_minutes: 0,
+            ..Default::default()
         });
 
         let id = project.allocate_resource_id();
@@ -1361,6 +1841,7 @@ mod tests {
         project.tasks[1].assignments.push(crate::model::Assignment {
             resource: id,
             units: 1.0,
+            ..Default::default()
         });
 
         crate::schedule(&mut project).expect("schedules");
@@ -1383,6 +1864,7 @@ mod tests {
         project.tasks[0].assignments.push(crate::model::Assignment {
             resource: id,
             units: 100.0,
+            ..Default::default()
         });
 
         crate::schedule(&mut project).expect("schedules");
@@ -1415,6 +1897,7 @@ mod tests {
             successor: ids[1],
             kind: LinkType::FS,
             lag_minutes: 0,
+            ..Default::default()
         });
         // A deadline a day past the finish gives the chain exactly one day.
         schedule(&mut project).expect("schedules");
@@ -1477,6 +1960,7 @@ mod tests {
                 successor: pair[1],
                 kind: LinkType::FS,
                 lag_minutes: 0,
+                ..Default::default()
             });
         }
         project.tasks[1].active = false;
@@ -1521,6 +2005,7 @@ mod tests {
                 successor: pair[1],
                 kind: LinkType::FS,
                 lag_minutes: 0,
+                ..Default::default()
             });
         }
 
@@ -1562,6 +2047,7 @@ mod tests {
                 successor: pair[1],
                 kind: LinkType::FS,
                 lag_minutes: 0,
+                ..Default::default()
             });
         }
         // Two in a row, so one pass of bridging is not enough.
@@ -1601,6 +2087,7 @@ mod tests {
                 successor: pair[1],
                 kind: LinkType::FS,
                 lag_minutes: 0,
+                ..Default::default()
             });
         }
         schedule(&mut project).expect("a straight chain schedules");
@@ -1646,6 +2133,7 @@ mod tests {
             successor: to,
             kind: LinkType::FS,
             lag_minutes: 0,
+            ..Default::default()
         };
         for pair in ids.windows(2) {
             project.links.push(link(pair[0], pair[1]));
@@ -1738,6 +2226,7 @@ mod tests {
             successor: b,
             kind: LinkType::FS,
             lag_minutes: MINUTES_PER_DAY * 2,
+            ..Default::default()
         });
 
         schedule(&mut project).unwrap();
@@ -1755,6 +2244,7 @@ mod tests {
             successor: b,
             kind: LinkType::FS,
             lag_minutes: -MINUTES_PER_DAY * 2,
+            ..Default::default()
         });
 
         schedule(&mut project).unwrap();
@@ -1772,6 +2262,7 @@ mod tests {
             successor: b,
             kind: LinkType::SS,
             lag_minutes: 0,
+            ..Default::default()
         });
 
         schedule(&mut project).unwrap();
@@ -1791,6 +2282,7 @@ mod tests {
             successor: b,
             kind: LinkType::FF,
             lag_minutes: 0,
+            ..Default::default()
         });
 
         schedule(&mut project).unwrap();
@@ -2094,6 +2586,7 @@ mod tests {
         project.tasks[0].assignments.push(crate::model::Assignment {
             resource,
             units: 0.5,
+            ..Default::default()
         });
 
         let report = schedule(&mut project).unwrap();
@@ -2114,6 +2607,7 @@ mod tests {
             task.assignments.push(crate::model::Assignment {
                 resource,
                 units: 1.0,
+                ..Default::default()
             });
         }
 
@@ -2261,7 +2755,7 @@ const MAX_CHAINS: usize = 64;
 /// the same calendar snapping the forward pass applies, and see whether that
 /// is where the successor really starts. Earlier means the successor could
 /// have started then regardless and the link is merely satisfied.
-fn is_driving(project: &Project, link: &Link, pred: usize, succ: usize) -> bool {
+pub fn is_driving(project: &Project, link: &Link, pred: usize, succ: usize) -> bool {
     let (Some(from), Some(to)) = (project.tasks.get(pred), project.tasks.get(succ)) else {
         return false;
     };
@@ -2270,26 +2764,43 @@ fn is_driving(project: &Project, link: &Link, pred: usize, succ: usize) -> bool 
     if to.mode == TaskMode::Manual {
         return false;
     }
+    // Nor is a task pinned to its actuals: what happened placed it.
+    if to.actual_start.is_some() || to.actual_finish.is_some() {
+        return false;
+    }
     // The successor's own calendar, for the same reason the forward pass uses
     // it: the date a link hands over is only driving if it is where the
     // successor, in the time it can be worked, really starts.
     let calendar = effective_calendar(project, succ);
     let calendar = calendar.as_ref();
+    let clock = Clock::of(calendar, to);
     let duration = to.duration_minutes;
+    let lag = Lag::of(link, || {
+        if from.id == link.predecessor {
+            (from.scheduled.duration_minutes, from.elapsed_duration)
+        } else {
+            // Hung on a summary: the summary's rolled-up duration, as the
+            // forward pass read it.
+            let summary = project.index_of(link.predecessor);
+            (summary.map_or(0, |i| project.tasks[i].scheduled.duration_minutes), false)
+        }
+    });
     let handed = driven_start(
         calendar,
+        clock,
         link,
+        lag,
         from.scheduled.start,
         from.scheduled.finish,
-        duration,
+        planned_span(to),
     );
     // A milestone is snapped as a marker and a task as a start, exactly as in
     // the forward pass. Comparing the raw instant instead would miss every
     // handover that lands in an evening or a weekend.
     let placed = if duration == 0 {
-        calendar.snap_marker(handed)
+        clock.marker(handed)
     } else {
-        calendar.next_working_instant(handed)
+        clock.begin(handed)
     };
     placed == to.scheduled.start
 }
@@ -2536,6 +3047,7 @@ mod critical_path_tests {
                     successor: id,
                     kind: LinkType::FS,
                     lag_minutes: 0,
+                    ..Default::default()
                 });
             }
             previous = Some(id);
@@ -2567,6 +3079,7 @@ mod critical_path_tests {
             successor,
             kind,
             lag_minutes,
+            ..Default::default()
         });
     }
 
@@ -2609,6 +3122,7 @@ mod critical_path_tests {
             successor: ids[1],
             kind: LinkType::FS,
             lag_minutes: 0,
+            ..Default::default()
         });
         crate::schedule(&mut project).unwrap();
 
@@ -3006,6 +3520,7 @@ mod update_tests {
                     successor: id,
                     kind: crate::model::LinkType::FS,
                     lag_minutes: 0,
+                    ..Default::default()
                 });
             }
             previous = Some(id);
@@ -3132,3 +3647,655 @@ mod update_tests {
     }
 }
 
+
+#[cfg(test)]
+mod parity_tests {
+    //! Reference cases worked by hand in Microsoft Project on its Standard
+    //! calendar (Monday to Friday, 08:00 to 12:00 and 13:00 to 17:00).
+
+    use super::*;
+    use crate::model::Task;
+    use crate::parity::TaskSegment;
+    use crate::MINUTES_PER_DAY;
+    use chrono::NaiveDate;
+
+    fn at(d: u32, h: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 1, d).unwrap().and_hms_opt(h, 0, 0).unwrap()
+    }
+
+    /// Tasks of the given lengths in days, starting Monday 5 January, joined
+    /// finish to start in a chain when `chained`.
+    fn plan(start: NaiveDateTime, days: &[i64], chained: bool) -> Project {
+        let mut project = Project::blank(start);
+        let mut previous = None;
+        for (n, &length) in days.iter().enumerate() {
+            let id = project.allocate_task_id();
+            project.tasks.push(Task::new(id, format!("T{}", n + 1), length * MINUTES_PER_DAY));
+            if chained && let Some(from) = previous {
+                project.links.push(Link::finish_to_start(from, id));
+            }
+            previous = Some(id);
+        }
+        project
+    }
+
+    #[test]
+    fn a_started_task_holds_its_actual_start_against_its_links() {
+        let mut project = plan(at(5, 8), &[2, 2], true);
+        // Started Friday though its predecessor finishes Tuesday, and started
+        // whatever the link says: Project pins it to what happened.
+        project.tasks[1].actual_start = Some(at(9, 8));
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(9, 8));
+        assert_eq!(project.tasks[1].scheduled.finish, at(12, 17));
+
+        project.tasks[1].actual_start = Some(at(5, 8));
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(5, 8), "even before its predecessor");
+        assert_eq!(project.tasks[1].scheduled.finish, at(6, 17));
+    }
+
+    #[test]
+    fn remaining_work_follows_on_unless_told_to_wait_for_the_status_date() {
+        let mut project = plan(at(5, 8), &[2], false);
+        project.tasks[0].actual_start = Some(at(5, 8));
+        project.tasks[0].percent_complete = 50;
+        project.status_date = Some(at(7, 17));
+        schedule(&mut project).unwrap();
+        // Project's default: one day done Monday, the other straight after.
+        assert_eq!(project.tasks[0].scheduled.finish, at(6, 17));
+        assert_eq!(task_pieces(&project, 0).len(), 1);
+
+        // "Move start of remaining parts before status date forward": the
+        // remainder resumes Thursday morning and the bar splits.
+        project.move_remaining_to_status_date = true;
+        schedule(&mut project).unwrap();
+        assert_eq!(task_pieces(&project, 0), vec![(at(5, 8), at(5, 17)), (at(8, 8), at(8, 17))]);
+        assert_eq!(project.tasks[0].scheduled.duration_minutes, 2 * MINUTES_PER_DAY);
+
+        // Remaining duration typed over re-estimates the rest.
+        project.move_remaining_to_status_date = false;
+        project.tasks[0].remaining_duration_minutes = Some(3 * MINUTES_PER_DAY);
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[0].scheduled.finish, at(8, 17));
+        assert_eq!(project.tasks[0].scheduled.duration_minutes, 4 * MINUTES_PER_DAY);
+    }
+
+    #[test]
+    fn a_finished_task_is_pinned_to_its_actual_dates() {
+        let mut project = plan(at(5, 8), &[2, 1], true);
+        project.tasks[0].actual_start = Some(at(5, 8));
+        project.tasks[0].actual_finish = Some(at(7, 17));
+        project.tasks[0].percent_complete = 100;
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[0].scheduled.finish, at(7, 17));
+        assert_eq!(project.tasks[0].scheduled.duration_minutes, 3 * MINUTES_PER_DAY);
+        assert!(!project.tasks[0].scheduled.critical, "history cannot slip");
+        assert_eq!(project.tasks[1].scheduled.start, at(8, 8));
+    }
+
+    #[test]
+    fn a_percentage_lag_is_a_share_of_the_predecessor() {
+        // A runs Monday to Thursday. FS+50% waits two of its four days.
+        let mut project = plan(at(5, 8), &[4, 2], true);
+        project.links[0].lag_format = LagFormat::PercentOfPredecessor;
+        project.links[0].lag_minutes = 50;
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(13, 8));
+
+        project.links[0].kind = LinkType::SS;
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(7, 8), "SS+50%: Wednesday");
+        assert!(project.tasks[0].scheduled.critical && project.tasks[1].scheduled.critical);
+    }
+
+    #[test]
+    fn an_elapsed_lag_runs_through_the_weekend() {
+        // A is Friday 9 January. FS+2ed ends Sunday 17:00, so B starts Monday;
+        // FS+2d would have waited until Wednesday.
+        let mut project = plan(at(9, 8), &[1, 1], true);
+        project.links[0].lag_minutes = 2 * 24 * 60;
+        project.links[0].lag_format = LagFormat::Elapsed;
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(12, 8));
+        assert!(project.tasks[0].scheduled.critical, "the backward pass reads the lag the same way");
+
+        project.links[0].lag_minutes = 2 * MINUTES_PER_DAY;
+        project.links[0].lag_format = LagFormat::Working;
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(14, 8));
+    }
+
+    #[test]
+    fn an_elapsed_duration_runs_on_the_wall_clock() {
+        // 3ed from Friday 08:00 ends Monday 08:00.
+        let mut project = plan(at(9, 8), &[0], false);
+        project.tasks[0].duration_minutes = 3 * 24 * 60;
+        project.tasks[0].elapsed_duration = true;
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[0].scheduled.start, at(9, 8));
+        assert_eq!(project.tasks[0].scheduled.finish, at(12, 8));
+    }
+
+    #[test]
+    fn a_split_task_stops_and_resumes_and_moves_as_one() {
+        // Four days of work, split after two with a one-day gap: Monday and
+        // Tuesday, idle Wednesday, Thursday and Friday.
+        let mut project = plan(at(5, 8), &[4, 1], true);
+        project.tasks[0].segments = vec![
+            TaskSegment { gap_before_minutes: 0, duration_minutes: 2 * MINUTES_PER_DAY },
+            TaskSegment { gap_before_minutes: MINUTES_PER_DAY, duration_minutes: 2 * MINUTES_PER_DAY },
+        ];
+        schedule(&mut project).unwrap();
+        assert_eq!(task_pieces(&project, 0), vec![(at(5, 8), at(6, 17)), (at(8, 8), at(9, 17))]);
+        assert_eq!(project.tasks[0].scheduled.duration_minutes, 4 * MINUTES_PER_DAY);
+        assert_eq!(project.tasks[1].scheduled.start, at(12, 8));
+        assert!(project.tasks[0].scheduled.critical, "the gap is not slack");
+
+        // A start constraint moves both pieces together.
+        project.tasks[0].constraint = ConstraintType::StartNoEarlierThan;
+        project.tasks[0].constraint_date = Some(at(6, 8));
+        schedule(&mut project).unwrap();
+        assert_eq!(task_pieces(&project, 0), vec![(at(6, 8), at(7, 17)), (at(9, 8), at(12, 17))]);
+    }
+
+    #[test]
+    fn a_rate_rise_mid_task_reaches_the_scheduled_cost() {
+        // MSP reference: 4 days from Monday at 100%, $10/h on rate table A
+        // until Wednesday and $20/h from then. Monday and Tuesday cost $160,
+        // Wednesday and Thursday $320.
+        use crate::model::{Assignment, Resource};
+        use crate::parity::RateEntry;
+        let mut project = plan(at(5, 8), &[4], false);
+        let mut ann = Resource::new(1, "Ann").with_rate(10.0);
+        let row = |from, rate| RateEntry {
+            effective_from: from,
+            standard_rate: rate,
+            overtime_rate: 0.0,
+            cost_per_use: 0.0,
+        };
+        project.resources.push(ann.clone());
+        project.tasks[0].assignments.push(Assignment::new(1, 1.0));
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[0].scheduled.cost, 320.0, "a flat rate is priced as ever");
+
+        ann.rate_tables[0] = vec![row(None, 10.0), row(Some(at(7, 0)), 20.0)];
+        project.resources[0] = ann;
+        schedule(&mut project).unwrap();
+        assert!((project.tasks[0].scheduled.cost - 480.0).abs() < 1e-6);
+        assert_eq!(project.tasks[0].scheduled.work_minutes, 4 * MINUTES_PER_DAY);
+    }
+
+    #[test]
+    fn rescheduling_after_a_change_matches_a_fresh_schedule() {
+        // A phase of two chained tasks beside a three-day task. Shrinking the
+        // phase must leave the plan exactly as scheduling it from cold does,
+        // not stretched by the summary's finish from the run before.
+        let build = |first: i64| {
+            let mut project = plan(at(5, 8), &[0, first, 2, 3], false);
+            project.tasks[1].outline_level = 1;
+            project.tasks[2].outline_level = 1;
+            let (a, b) = (project.tasks[1].id, project.tasks[2].id);
+            project.links.push(Link::finish_to_start(a, b));
+            project
+        };
+        let mut rescheduled = build(8);
+        schedule(&mut rescheduled).unwrap();
+        rescheduled.tasks[1].duration_minutes = MINUTES_PER_DAY;
+        schedule(&mut rescheduled).unwrap();
+
+        let mut fresh = build(1);
+        schedule(&mut fresh).unwrap();
+        let view = |project: &Project| -> Vec<_> {
+            project.tasks.iter().map(|t| t.scheduled).collect()
+        };
+        assert_eq!(view(&rescheduled), view(&fresh));
+        assert!(fresh.tasks[3].scheduled.critical, "the three-day task now drives the finish");
+        assert_eq!(rescheduled.finish_date, fresh.finish_date);
+
+        // And a run with nothing changed changes nothing.
+        let before = view(&rescheduled);
+        schedule(&mut rescheduled).unwrap();
+        assert_eq!(view(&rescheduled), before);
+    }
+
+    #[test]
+    fn near_critical_is_a_band_above_the_critical_threshold() {
+        // Three unlinked tasks of 10, 7 and 2 days: slack 0, 3 and 8 days
+        // against the default five-day band.
+        let mut project = plan(at(5, 8), &[10, 7, 2], false);
+        schedule(&mut project).unwrap();
+        let flags: Vec<_> = project
+            .tasks
+            .iter()
+            .map(|t| (t.scheduled.critical, t.scheduled.near_critical))
+            .collect();
+        assert_eq!(flags, [(true, false), (false, true), (false, false)]);
+
+        project.near_critical_slack_minutes = 10 * MINUTES_PER_DAY;
+        schedule(&mut project).unwrap();
+        assert!(project.tasks[2].scheduled.near_critical);
+    }
+}
+
+// ---- project options outside the passes -----------------------------------
+
+/// Reschedule the way the plan's Calculation options say: the passes, then
+/// with "Level resources automatically" on, a leveling run whenever the
+/// result leaves somebody overallocated, as Project's Automatic leveling does
+/// after each change. Manual calculation is the caller's to honour, since it
+/// is about when this is called rather than what it does.
+pub fn calculate(
+    project: &mut Project,
+    leveling: &crate::leveling::LevelingOptions,
+) -> Result<ScheduleReport, ScheduleError> {
+    let report = schedule(project)?;
+    if !project.options.automatic_leveling || report.overallocations.is_empty() {
+        return Ok(report);
+    }
+    crate::leveling::level(project, leveling);
+    schedule(project)
+}
+
+/// Give a task just created what the plan's options say a new task starts
+/// with: task type, effort driven, fixed cost accrual and earned value
+/// method. Every default is what `Task::new` already does, so a plan that
+/// never set them creates the same tasks as before.
+///
+/// Takes the options rather than the plan so it can be called on a task the
+/// plan already holds.
+pub fn apply_new_task_defaults(options: &crate::parity::ProjectOptions, task: &mut Task) {
+    task.task_type = options.default_task_type;
+    task.effort_driven = options.new_tasks_effort_driven;
+    task.fixed_cost_accrual = options.default_fixed_cost_accrual;
+    task.earned_value_method = options.default_earned_value_method;
+}
+
+/// Give a resource just created the plan's default standard and overtime
+/// rates, Project's Advanced options for new resources.
+pub fn apply_new_resource_defaults(options: &crate::parity::ProjectOptions, resource: &mut crate::model::Resource) {
+    resource.standard_rate = options.default_standard_rate;
+    resource.overtime_rate = options.default_overtime_rate;
+}
+
+/// The plain finish-to-start link from `predecessor` to `successor`, if
+/// there is one. Autolink only ever works on these: Project leaves any other
+/// kind of link alone.
+fn plain_link(project: &Project, predecessor: TaskId, successor: TaskId) -> Option<usize> {
+    project
+        .links
+        .iter()
+        .position(|l| l.predecessor == predecessor && l.successor == successor && l.kind == LinkType::FS)
+}
+
+/// The rows either side of `row` that autolink reads: the nearest neighbours
+/// at the same outline level, provided neither is a summary.
+fn chain_neighbours(project: &Project, row: usize) -> Option<(usize, usize)> {
+    let level = project.tasks.get(row)?.outline_level;
+    let above = row.checked_sub(1)?;
+    let below = row + 1;
+    let fits = |i: usize| {
+        project.tasks.get(i).is_some_and(|t| t.outline_level == level) && !project.is_summary(i)
+    };
+    (fits(above) && fits(below)).then_some((above, below))
+}
+
+/// Project's "Autolink inserted or moved tasks", for a row just put at
+/// `row`: when the rows above and below were joined by a finish-to-start
+/// link, the new row is linked in between them, and the link it splits
+/// carries on from the new row to the one below, lag included.
+///
+/// Does nothing with the option off, or when the new row is a summary or
+/// already linked, and reports whether it linked anything.
+pub fn autolink_into_chain(project: &mut Project, row: usize) -> bool {
+    if !project.options.autolink || project.is_summary(row) {
+        return false;
+    }
+    let Some((above, below)) = chain_neighbours(project, row) else {
+        return false;
+    };
+    let (new, before, after) = (project.tasks[row].id, project.tasks[above].id, project.tasks[below].id);
+    if project.links.iter().any(|l| l.predecessor == new || l.successor == new) {
+        return false;
+    }
+    let Some(split) = plain_link(project, before, after) else {
+        return false;
+    };
+    project.links[split].predecessor = new;
+    project.links.push(Link::finish_to_start(before, new));
+    true
+}
+
+/// The other half of autolink, for a row about to be deleted or moved out
+/// of a chain: when it is the middle of a finish-to-start run, linked from
+/// the row above and on to the row below and to nothing else, its two links
+/// become one from the row above to the row below, so the chain closes up
+/// behind it. The outgoing link's lag is kept.
+pub fn autolink_out_of_chain(project: &mut Project, row: usize) -> bool {
+    if !project.options.autolink || project.is_summary(row) {
+        return false;
+    }
+    let Some((above, below)) = chain_neighbours(project, row) else {
+        return false;
+    };
+    let (gone, before, after) = (project.tasks[row].id, project.tasks[above].id, project.tasks[below].id);
+    let touching = project
+        .links
+        .iter()
+        .filter(|l| l.predecessor == gone || l.successor == gone)
+        .count();
+    let (Some(inward), Some(onward)) = (plain_link(project, before, gone), plain_link(project, gone, after)) else {
+        return false;
+    };
+    if touching != 2 {
+        return false;
+    }
+    let mut joined = project.links[onward];
+    joined.predecessor = before;
+    project.links.remove(inward.max(onward));
+    project.links.remove(inward.min(onward));
+    if !project.link_exists(before, after) {
+        project.links.push(joined);
+    }
+    true
+}
+
+#[cfg(test)]
+mod option_tests {
+    //! Project's Schedule and Calculation options, against cases worked by
+    //! hand on the Standard calendar from Monday 5 January 2026.
+    use super::*;
+    use crate::calendar::{CalendarException, DayShifts};
+    use crate::model::{Assignment, Resource, Task};
+    use crate::parity::{ExceptionRecurrence, RecurrenceEnd, RecurrencePattern};
+    use crate::MINUTES_PER_DAY;
+    use chrono::NaiveDate;
+
+    fn at(d: u32, h: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 1, d).unwrap().and_hms_opt(h, 0, 0).unwrap()
+    }
+
+    fn plan(days: &[i64], chained: bool) -> Project {
+        let mut project = Project::blank(at(5, 8));
+        let mut previous = None;
+        for (n, &length) in days.iter().enumerate() {
+            let id = project.allocate_task_id();
+            project.tasks.push(Task::new(id, format!("T{}", n + 1), length * MINUTES_PER_DAY));
+            if chained && let Some(from) = previous {
+                project.links.push(Link::finish_to_start(from, id));
+            }
+            previous = Some(id);
+        }
+        project
+    }
+
+    #[test]
+    fn a_must_start_on_gives_way_to_its_link_when_constraints_are_not_honored() {
+        let mut project = plan(&[2, 2], true);
+        project.tasks[1].constraint = ConstraintType::MustStartOn;
+        project.tasks[1].constraint_date = Some(at(6, 8));
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(6, 8), "honored: the date wins");
+
+        project.options.honor_constraints = false;
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(7, 8), "the link wins");
+        assert!(
+            project.tasks[1].scheduled.total_slack_minutes < 0,
+            "the missed date shows as negative slack"
+        );
+
+        // A date later than the link still holds the task to it.
+        project.tasks[1].constraint_date = Some(at(9, 8));
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(9, 8));
+    }
+
+    #[test]
+    fn each_chain_has_its_own_critical_path_when_asked() {
+        let mut project = plan(&[2, 4], false);
+        schedule(&mut project).unwrap();
+        assert!(!project.tasks[0].scheduled.critical, "two days of slack to the plan's finish");
+        assert!(project.tasks[1].scheduled.critical);
+
+        project.options.multiple_critical_paths = true;
+        schedule(&mut project).unwrap();
+        assert!(project.tasks[0].scheduled.critical, "the end of its own chain");
+        assert_eq!(project.tasks[0].scheduled.total_slack_minutes, 0);
+        assert!(project.tasks[1].scheduled.critical);
+    }
+
+    fn half_done() -> Project {
+        let mut project = plan(&[2], false);
+        project.tasks[0].actual_start = Some(at(5, 8));
+        project.tasks[0].percent_complete = 50;
+        project.status_date = Some(at(7, 17));
+        project.move_remaining_to_status_date = true;
+        project
+    }
+
+    #[test]
+    fn an_in_progress_task_is_not_split_when_splitting_is_off() {
+        let mut project = half_done();
+        schedule(&mut project).unwrap();
+        assert_eq!(task_pieces(&project, 0).len(), 2, "split by default");
+
+        project.options.split_in_progress = false;
+        schedule(&mut project).unwrap();
+        assert_eq!(task_pieces(&project, 0), vec![(at(5, 8), at(6, 17))]);
+    }
+
+    #[test]
+    fn completed_work_can_follow_remaining_work_forward_to_the_status_date() {
+        let mut project = half_done();
+        project.options.and_move_completed_forward = true;
+        schedule(&mut project).unwrap();
+        // The day done moves to Wednesday, the day left runs on Thursday.
+        assert_eq!(task_pieces(&project, 0), vec![(at(7, 8), at(8, 17))]);
+        assert_eq!(project.tasks[0].scheduled.start, at(7, 8));
+        assert_eq!(project.tasks[0].scheduled.duration_minutes, 2 * MINUTES_PER_DAY);
+    }
+
+    fn reported_ahead() -> Project {
+        // Four days from Monday, three of them reported done, but the status
+        // date is only Tuesday evening.
+        let mut project = plan(&[4], false);
+        project.tasks[0].actual_start = Some(at(5, 8));
+        project.tasks[0].percent_complete = 75;
+        project.status_date = Some(at(6, 17));
+        project.options.move_completed_back = true;
+        project
+    }
+
+    #[test]
+    fn completed_work_after_the_status_date_moves_back_to_it() {
+        let mut project = reported_ahead();
+        schedule(&mut project).unwrap();
+        // The three days done now end on Tuesday, so they began on Friday
+        // 2 January; the day left stays where it was, on Thursday.
+        assert_eq!(
+            task_pieces(&project, 0),
+            vec![(at(2, 8), at(6, 17)), (at(8, 8), at(8, 17))]
+        );
+
+        project.options.and_move_remaining_back = true;
+        schedule(&mut project).unwrap();
+        assert_eq!(task_pieces(&project, 0), vec![(at(2, 8), at(7, 17))]);
+        assert_eq!(project.tasks[0].scheduled.finish, at(7, 17));
+    }
+
+    #[test]
+    fn nothing_moves_with_the_options_left_off() {
+        let mut project = reported_ahead();
+        project.options.move_completed_back = false;
+        schedule(&mut project).unwrap();
+        assert_eq!(task_pieces(&project, 0), vec![(at(5, 8), at(8, 17))]);
+    }
+
+    #[test]
+    fn a_recurring_day_off_is_skipped_by_the_scheduler() {
+        let mut project = plan(&[3], false);
+        project.calendar.exceptions.push(CalendarException {
+            name: "Wednesday off".into(),
+            from: NaiveDate::from_ymd_opt(2026, 1, 7).unwrap(),
+            to: NaiveDate::from_ymd_opt(2026, 1, 7).unwrap(),
+            shifts: DayShifts::nonworking(),
+            recurrence: Some(ExceptionRecurrence {
+                pattern: RecurrencePattern::Weekly { every: 1, weekdays: 1 << 2 },
+                end: RecurrenceEnd::After(52),
+            }),
+        });
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[0].scheduled.finish, at(8, 17), "Monday, Tuesday, Thursday");
+        project.tasks[0].duration_minutes = 5 * MINUTES_PER_DAY;
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[0].scheduled.finish, at(12, 17), "and the next Wednesday too");
+    }
+
+    #[test]
+    fn a_resource_with_a_week_of_its_own_works_only_those_days() {
+        let mut project = plan(&[4], false);
+        let id = project.allocate_resource_id();
+        let mut ada = Resource::new(id, "Ada");
+        let mut week = vec![DayShifts::standard(); 3];
+        week.extend(vec![DayShifts::nonworking(); 4]);
+        ada.week = Some(week);
+        project.resources.push(ada);
+        project.tasks[0].assignments.push(Assignment::new(id, 1.0));
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[0].scheduled.finish, at(12, 17), "Monday to Wednesday, then Monday");
+    }
+
+    #[test]
+    fn a_task_inserted_into_a_chain_is_linked_into_it() {
+        let mut project = plan(&[1, 1], true);
+        project.links[0].lag_minutes = 60;
+        project.insert_task(1, "Inserted");
+        assert!(!autolink_into_chain(&mut project, 1), "off unless the plan says so");
+
+        project.options.autolink = true;
+        assert!(autolink_into_chain(&mut project, 1));
+        let (first, inserted, last) = (project.tasks[0].id, project.tasks[1].id, project.tasks[2].id);
+        assert!(project.link_exists(first, inserted) && project.link_exists(inserted, last));
+        assert!(!project.link_exists(first, last));
+        assert_eq!(project.links.iter().find(|l| l.successor == last).unwrap().lag_minutes, 60);
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(6, 8));
+        assert!(!autolink_into_chain(&mut project, 1), "already linked");
+    }
+
+    #[test]
+    fn a_chain_closes_up_behind_a_task_taken_out_of_it() {
+        let mut project = plan(&[1, 1, 1], true);
+        project.options.autolink = true;
+        assert!(autolink_out_of_chain(&mut project, 1));
+        project.delete_task(1);
+        let (first, last) = (project.tasks[0].id, project.tasks[1].id);
+        assert!(project.link_exists(first, last));
+        assert_eq!(project.links.len(), 1);
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(6, 8));
+    }
+
+    #[test]
+    fn a_new_task_takes_the_plans_defaults() {
+        let mut project = plan(&[], false);
+        let id = project.allocate_task_id();
+        let mut task = Task::new(id, "New", MINUTES_PER_DAY);
+        let before = task.clone();
+        apply_new_task_defaults(&project.options, &mut task);
+        assert_eq!(task, before, "the defaults change nothing");
+
+        project.options.default_task_type = crate::parity::TaskType::FixedWork;
+        project.options.new_tasks_effort_driven = true;
+        project.options.default_fixed_cost_accrual = crate::parity::AccrueAt::Start;
+        apply_new_task_defaults(&project.options, &mut task);
+        assert_eq!(task.task_type, crate::parity::TaskType::FixedWork);
+        assert!(task.effort_driven);
+        assert_eq!(task.fixed_cost_accrual, crate::parity::AccrueAt::Start);
+
+        project.options.default_standard_rate = 40.0;
+        let mut ada = Resource::new(project.allocate_resource_id(), "Ada");
+        apply_new_resource_defaults(&project.options, &mut ada);
+        assert_eq!(ada.standard_rate, 40.0);
+    }
+
+    #[test]
+    fn automatic_leveling_resolves_an_overallocation_as_the_plan_is_calculated() {
+        let mut project = plan(&[2, 2], false);
+        let id = project.allocate_resource_id();
+        project.resources.push(Resource::new(id, "Ada"));
+        for task in &mut project.tasks {
+            task.assignments.push(Assignment::new(id, 1.0));
+        }
+        let options = crate::leveling::LevelingOptions::default();
+        let report = calculate(&mut project, &options).unwrap();
+        assert!(!report.overallocations.is_empty(), "left alone with the option off");
+        assert_eq!(project.tasks[1].scheduled.start, at(5, 8));
+
+        project.options.automatic_leveling = true;
+        let report = calculate(&mut project, &options).unwrap();
+        assert!(report.overallocations.is_empty());
+        assert_eq!(project.tasks[1].scheduled.start, at(7, 8), "after the first task");
+    }
+
+    fn delayed(delay: i64) -> Project {
+        // Two days, Ada and Bob both on it, Bob held back by `delay`, and a
+        // one day task after it.
+        let mut project = plan(&[2, 1], true);
+        for name in ["Ada", "Bob"] {
+            let id = project.allocate_resource_id();
+            project.resources.push(Resource::new(id, name));
+            project.tasks[0].assignments.push(Assignment::new(id, 1.0));
+        }
+        project.tasks[0].assignments[1].delay_minutes = delay;
+        project
+    }
+
+    #[test]
+    fn a_delayed_assignment_carries_its_task_finish_with_it() {
+        let mut project = delayed(MINUTES_PER_DAY);
+        schedule(&mut project).unwrap();
+        let task = &project.tasks[0].scheduled;
+        assert_eq!(task.start, at(5, 8), "the task still starts with Ada");
+        assert_eq!(task.finish, at(7, 17), "Bob starts Tuesday and works two days");
+        assert_eq!(task.duration_minutes, 2 * MINUTES_PER_DAY, "the work is unchanged");
+        assert_eq!(task.work_minutes, 4 * MINUTES_PER_DAY);
+        assert_eq!(project.tasks[1].scheduled.start, at(8, 8), "the successor waits for Bob");
+        assert!(project.tasks[0].scheduled.critical);
+        assert_eq!(task_pieces(&project, 0), vec![(at(5, 8), at(7, 17))]);
+    }
+
+    #[test]
+    fn a_delay_is_counted_on_the_resources_own_calendar() {
+        let mut project = delayed(MINUTES_PER_DAY);
+        // Bob does not work Mondays, so his day of delay is Tuesday and he
+        // starts Wednesday.
+        let mut week = vec![DayShifts::standard(); 5];
+        week[0] = DayShifts::nonworking();
+        week.extend(vec![DayShifts::nonworking(); 2]);
+        project.resources[1].week = Some(week);
+        project.tasks[0].assignments.pop();
+        let ada_only = {
+            let mut p = project.clone();
+            schedule(&mut p).unwrap();
+            p.tasks[0].scheduled.finish
+        };
+        let bob = project.resources[1].id;
+        project.tasks[0].assignments.push(Assignment { delay_minutes: MINUTES_PER_DAY, ..Assignment::new(bob, 1.0) });
+        schedule(&mut project).unwrap();
+        assert_eq!(ada_only, at(6, 17));
+        assert_eq!(project.tasks[0].scheduled.finish, at(8, 17));
+    }
+
+    #[test]
+    fn no_delay_schedules_as_before() {
+        let mut with = delayed(0);
+        let mut without = delayed(0);
+        without.tasks[0].assignments.truncate(1);
+        schedule(&mut with).unwrap();
+        schedule(&mut without).unwrap();
+        assert_eq!(with.tasks[0].scheduled.finish, at(6, 17));
+        assert_eq!(with.tasks[1].scheduled.start, without.tasks[1].scheduled.start);
+    }
+}

@@ -12,6 +12,7 @@ use actix_web::{App, HttpServer, middleware::Logger, web};
 use anyhow::{Context, Result};
 use aop_collaborate::auth::IdpClient;
 use aop_collaborate::config::{Config, config_path};
+use aop_collaborate::host::IdpHost;
 use aop_collaborate::live::Hub;
 use aop_collaborate::schema::Migrator;
 use aop_collaborate::state::AppState;
@@ -40,7 +41,8 @@ async fn main() -> Result<()> {
     let config = Arc::new(config);
     let state = web::Data::new(AppState {
         db,
-        idp,
+        idp: Some(idp),
+        host: Arc::new(IdpHost),
         hub: Arc::new(Hub::new()),
         config: config.clone(),
     });

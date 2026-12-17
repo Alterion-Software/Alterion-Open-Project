@@ -57,13 +57,20 @@ pub fn resource_calendar(project: &Project, id: ResourceId) -> Cow<'_, WorkCalen
         return Cow::Borrowed(&project.calendar);
     };
     let base = project.calendar_or_project(&resource.base_calendar);
-    if resource.calendar_exceptions.is_empty() {
+    if resource.calendar_exceptions.is_empty() && resource.week.is_none() {
         return Cow::Borrowed(base);
     }
     let mut own = base.clone();
     // Naming it after the person is what makes an "Ada is away" gap readable
     // when it turns up in a composed calendar's name.
     own.name = resource.name.clone();
+    // Their own working week replaces the base's default week, as Project's
+    // Change Working Time does for a resource. The base's exceptions and
+    // dated work weeks still apply: the office closing on a holiday closes
+    // it for the part-timer too.
+    if let Some(week) = resource.week.as_ref().filter(|week| week.len() == 7) {
+        own.week = week.clone();
+    }
     let mut exceptions = resource.calendar_exceptions.clone();
     exceptions.extend(base.exceptions.iter().cloned());
     own.exceptions = exceptions;
@@ -171,7 +178,10 @@ impl EffectiveCalendars {
             let slot = match seen.get(&key) {
                 Some(&slot) => slot,
                 None => {
-                    let calendar = effective_calendar(project, index).into_owned();
+                    // Flattened so that the passes, which walk day by day,
+                    // read dated exceptions rather than counting a recurring
+                    // one out on every step.
+                    let calendar = effective_calendar(project, index).flattened();
                     let slot = composed.len();
                     empty.push(!calendar.has_working_time());
                     composed.push(calendar);
@@ -186,7 +196,7 @@ impl EffectiveCalendars {
             composed,
             of_row,
             empty,
-            fallback: project.calendar.clone(),
+            fallback: project.calendar.flattened(),
         }
     }
 
@@ -234,6 +244,7 @@ mod tests {
             from: NaiveDate::from_ymd_opt(from.0, from.1, from.2).unwrap(),
             to: NaiveDate::from_ymd_opt(to.0, to.1, to.2).unwrap(),
             shifts: DayShifts::nonworking(),
+            recurrence: None,
         }
     }
 
@@ -258,6 +269,7 @@ mod tests {
         project.tasks[0].assignments.push(Assignment {
             resource: id,
             units: 1.0,
+            ..Default::default()
         });
 
         let cals = EffectiveCalendars::build(&project);
@@ -281,6 +293,7 @@ mod tests {
             task.assignments.push(Assignment {
                 resource: id,
                 units: 1.0,
+                ..Default::default()
             });
         }
 
@@ -308,12 +321,12 @@ mod tests {
         let second = project.allocate_task_id();
         project.tasks.push(Task::new(second, "Two", 480));
         project.tasks[0].assignments = vec![
-            Assignment { resource: ada, units: 1.0 },
-            Assignment { resource: ben, units: 1.0 },
+            Assignment { resource: ada, units: 1.0, ..Default::default() },
+            Assignment { resource: ben, units: 1.0, ..Default::default() },
         ];
         project.tasks[1].assignments = vec![
-            Assignment { resource: ben, units: 1.0 },
-            Assignment { resource: ada, units: 1.0 },
+            Assignment { resource: ben, units: 1.0, ..Default::default() },
+            Assignment { resource: ada, units: 1.0, ..Default::default() },
         ];
 
         let cals = EffectiveCalendars::build(&project);
@@ -330,6 +343,7 @@ mod tests {
         project.tasks[0].assignments.push(Assignment {
             resource: id,
             units: 1.0,
+            ..Default::default()
         });
         project.tasks[0].ignore_resource_calendars = true;
 
@@ -383,8 +397,8 @@ mod tests {
         project.resources.push(ben_res);
 
         project.tasks[0].assignments = vec![
-            Assignment { resource: ada, units: 1.0 },
-            Assignment { resource: ben, units: 1.0 },
+            Assignment { resource: ada, units: 1.0, ..Default::default() },
+            Assignment { resource: ben, units: 1.0, ..Default::default() },
         ];
 
         let composed = effective_calendar(&project, 0).into_owned();
@@ -416,6 +430,7 @@ mod tests {
             from: shutdown,
             to: shutdown,
             shifts: DayShifts::standard(),
+            recurrence: None,
         });
         project.resources.push(ada);
 

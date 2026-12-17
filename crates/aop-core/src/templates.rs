@@ -81,11 +81,79 @@ pub fn build(spec: &TemplateSpec, start: NaiveDateTime) -> Project {
             task.assignments.push(Assignment {
                 resource,
                 units: booking.2,
+                ..Default::default()
             });
         }
     }
 
     project
+}
+
+/// What Save As Template leaves out of the template.
+///
+/// The four boxes of Project's Save As Template dialog, which lists "the type
+/// of data you do not want saved in the template". Every box starts clear, as
+/// Project's do, so a template keeps everything unless the planner says
+/// otherwise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TemplateScrub {
+    /// Values of all baselines: Baseline and Baseline 1 to 10. Interim plans
+    /// (Start1 to Finish10) are not baselines and stay, as in Project.
+    pub baselines: bool,
+    /// Actual values: actual dates, durations, work and cost, the percentages
+    /// complete, stop and resume, on tasks and on assignments.
+    pub actuals: bool,
+    /// Resource rates: standard, overtime and per use cost, in every rate
+    /// table.
+    pub resource_rates: bool,
+    /// Fixed costs on tasks.
+    pub fixed_costs: bool,
+}
+
+/// The plan as Save As Template writes it.
+///
+/// A template is the start of somebody else's plan, so whatever the scrub
+/// leaves in, the change history of this one never goes with it.
+pub fn scrub(project: &Project, scrub: &TemplateScrub) -> Project {
+    let mut template = project.clone();
+    template.history = Default::default();
+    // What a task holds before any progress has been recorded on it.
+    let fresh = crate::model::Task::new(0, "", 0);
+    for task in &mut template.tasks {
+        if scrub.baselines {
+            task.baselines = Default::default();
+        }
+        if scrub.actuals {
+            task.actual_start = fresh.actual_start;
+            task.actual_finish = fresh.actual_finish;
+            task.actual_work_minutes = fresh.actual_work_minutes;
+            task.actual_cost = fresh.actual_cost;
+            task.actual_duration_minutes = fresh.actual_duration_minutes;
+            task.remaining_duration_minutes = fresh.remaining_duration_minutes;
+            task.remaining_work_minutes = fresh.remaining_work_minutes;
+            task.percent_complete = fresh.percent_complete;
+            task.percent_work_complete = fresh.percent_work_complete;
+            task.physical_percent_complete = fresh.physical_percent_complete;
+            task.stop = fresh.stop;
+            task.resume = fresh.resume;
+            for assignment in &mut task.assignments {
+                assignment.actual_work_minutes = 0;
+                assignment.actual_cost = 0.0;
+            }
+        }
+        if scrub.fixed_costs {
+            task.fixed_cost = 0.0;
+        }
+    }
+    if scrub.resource_rates {
+        for resource in &mut template.resources {
+            resource.standard_rate = 0.0;
+            resource.overtime_rate = 0.0;
+            resource.cost_per_use = 0.0;
+            resource.rate_tables = Default::default();
+        }
+    }
+    template
 }
 
 pub fn all() -> &'static [TemplateSpec] {
@@ -467,6 +535,75 @@ mod tests {
     use super::*;
     use crate::schedule::schedule;
     use chrono::NaiveDate;
+
+    /// A plan with progress, baselines, rates and fixed costs on it.
+    fn worked_plan() -> Project {
+        let start = NaiveDate::from_ymd_opt(2026, 8, 17).unwrap().and_hms_opt(8, 0, 0).unwrap();
+        let mut project = build(by_id("simple").unwrap(), start);
+        schedule(&mut project).unwrap();
+        let id = project.allocate_resource_id();
+        project.resources.push(Resource::new(id, "Ada").with_rate(50.0));
+        project.resources[0].cost_per_use = 5.0;
+        project.resources[0].rate_tables[1] =
+            vec![crate::parity::RateEntry { effective_from: None, standard_rate: 9.0, overtime_rate: 9.0, cost_per_use: 0.0 }];
+        let task = &mut project.tasks[1];
+        task.baselines[0] = Some(crate::model::Baseline {
+            start,
+            finish: start,
+            duration_minutes: 480,
+            work_minutes: 480,
+            cost: 10.0,
+        });
+        task.baselines[4] = task.baselines[0];
+        task.interims[0] = Some(crate::parity::InterimPlan { start, finish: start });
+        task.actual_start = Some(start);
+        task.percent_complete = 50;
+        task.actual_work_minutes = 240;
+        task.actual_cost = 120.0;
+        task.stop = Some(start);
+        task.fixed_cost = 300.0;
+        task.assignments.push(Assignment { resource: id, units: 1.0, actual_work_minutes: 240, actual_cost: 120.0, ..Default::default() });
+        project.history.record("Ada", "indent();", "Indent", start);
+        project
+    }
+
+    #[test]
+    fn a_template_with_nothing_ticked_keeps_the_plan_but_not_its_history() {
+        let plan = worked_plan();
+        let template = scrub(&plan, &TemplateScrub::default());
+        assert_eq!(template.tasks[1].baselines, plan.tasks[1].baselines);
+        assert_eq!(template.tasks[1].actual_start, plan.tasks[1].actual_start);
+        assert_eq!(template.tasks[1].fixed_cost, 300.0);
+        assert_eq!(template.resources[0].standard_rate, plan.resources[0].standard_rate);
+        assert!(!plan.history.is_empty());
+        assert!(template.history.is_empty());
+    }
+
+    #[test]
+    fn each_box_clears_exactly_what_project_clears() {
+        let plan = worked_plan();
+        let every = TemplateScrub { baselines: true, actuals: true, resource_rates: true, fixed_costs: true };
+        let template = scrub(&plan, &every);
+        let task = &template.tasks[1];
+        assert!(task.baselines.iter().all(Option::is_none));
+        assert_eq!(task.interims, plan.tasks[1].interims, "interim plans are not baselines");
+        assert_eq!((task.actual_start, task.percent_complete, task.actual_work_minutes), (None, 0, 0));
+        assert_eq!((task.actual_cost, task.stop), (0.0, None));
+        assert!(task.assignments.iter().all(|a| a.actual_work_minutes == 0 && a.actual_cost == 0.0));
+        assert_eq!(task.fixed_cost, 0.0);
+        for resource in &template.resources {
+            assert_eq!((resource.standard_rate, resource.overtime_rate, resource.cost_per_use), (0.0, 0.0, 0.0));
+            assert!(resource.rate_tables.iter().all(Vec::is_empty));
+        }
+        // The plan itself, names and links and all, is still there.
+        assert_eq!(template.tasks.len(), plan.tasks.len());
+        assert_eq!(template.links, plan.links);
+
+        let only_costs = scrub(&plan, &TemplateScrub { fixed_costs: true, ..TemplateScrub::default() });
+        assert_eq!(only_costs.tasks[1].fixed_cost, 0.0);
+        assert_eq!(only_costs.tasks[1].percent_complete, 50, "one box clears only its own values");
+        assert!(only_costs.tasks[1].baselines[0].is_some());
+    }
 
     #[test]
     fn every_template_builds_and_schedules() {

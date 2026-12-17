@@ -150,7 +150,7 @@ pub async fn get(
     path: web::Path<Uuid>,
 ) -> Result<HttpResponse, SyncError> {
     let id = path.into_inner();
-    let held = super::role_on(&state.db, id, &who.subject).await?;
+    let held = super::role_of(&state, id, &who).await?;
     let project = super::load_project(&state.db, id).await?;
     let range = super::log_range(&state.db, &project).await?;
 
@@ -182,7 +182,7 @@ pub async fn snapshot(
     path: web::Path<Uuid>,
 ) -> Result<HttpResponse, SyncError> {
     let id = path.into_inner();
-    super::role_on(&state.db, id, &who.subject).await?;
+    super::role_of(&state, id, &who).await?;
 
     // One transaction, so the snapshot and the tail of the log are the same
     // moment. A repeatable read is what makes "apply this, then these" safe.
@@ -233,7 +233,7 @@ pub async fn put_snapshot(
     body: web::Json<NewSnapshot>,
 ) -> Result<HttpResponse, SyncError> {
     let id = path.into_inner();
-    super::writer_on(&state.db, id, &who.subject).await?;
+    super::writer_of(&state, id, &who).await?;
     let body = body.into_inner();
 
     let _: Project = serde_json::from_value(body.plan.clone())
@@ -264,6 +264,9 @@ pub async fn put_snapshot(
         .await?;
     }
 
+    if !already {
+        state.host.snapshot_stored(id, body.seq);
+    }
     Ok(HttpResponse::Ok().json(json!({ "seq": body.seq, "stored": !already })))
 }
 
@@ -277,7 +280,7 @@ pub async fn delete(
     let id = path.into_inner();
     // Membership first, so a non-member gets the same "not found" they would
     // get for an id that was never real.
-    super::role_on(&state.db, id, &who.subject).await?;
+    super::role_of(&state, id, &who).await?;
     let project = super::load_project(&state.db, id).await?;
     if project.owner_subject != who.subject {
         return Err(SyncError::Forbidden);

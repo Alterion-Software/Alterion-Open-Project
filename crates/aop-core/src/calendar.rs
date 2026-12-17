@@ -7,6 +7,8 @@
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 
+use crate::parity::{ExceptionRecurrence, RecurrenceEnd, RecurrencePattern, WeekOfMonth, WorkWeek};
+
 /// Upper bound on day-by-day iteration so a malformed calendar (for example one
 /// with no working days at all) can never spin forever.
 const MAX_DAY_SCAN: i64 = 365 * 50;
@@ -20,6 +22,64 @@ const MAX_COMPOSED_DAYS: usize = 365 * 50;
 /// private, so it is rebuilt here.
 fn end_of_day() -> NaiveTime {
     NaiveTime::from_hms_nano_opt(23, 59, 59, 999_999_999).expect("valid end of day")
+}
+
+fn days_in_month(date: NaiveDate) -> u32 {
+    let (year, month) = (date.year(), date.month());
+    let next = if month == 12 {
+        NaiveDate::from_ymd_opt(year + 1, 1, 1)
+    } else {
+        NaiveDate::from_ymd_opt(year, month + 1, 1)
+    };
+    next.and_then(|n| n.pred_opt()).map_or(28, |last| last.day())
+}
+
+fn is_nth_weekday(date: NaiveDate, week: WeekOfMonth, weekday: u8) -> bool {
+    if date.weekday().num_days_from_monday() != u32::from(weekday) {
+        return false;
+    }
+    let day = date.day();
+    match week {
+        WeekOfMonth::First => day <= 7,
+        WeekOfMonth::Second => (8..=14).contains(&day),
+        WeekOfMonth::Third => (15..=21).contains(&day),
+        WeekOfMonth::Fourth => (22..=28).contains(&day),
+        WeekOfMonth::Last => day + 7 > days_in_month(date),
+    }
+}
+
+fn is_day_of_month(date: NaiveDate, day: u8) -> bool {
+    date.day() == u32::from(day).clamp(1, days_in_month(date))
+}
+
+/// Whether a series starting on `first` could have an occurrence on `date`,
+/// judged by the pattern alone. It never says no to a real occurrence, so
+/// a day it turns down needs no further look; a yes is confirmed by
+/// counting the series out, which also applies where the series ends. A
+/// series of working days has to be counted, so it always says yes.
+fn pattern_may_fall_on(pattern: RecurrencePattern, first: NaiveDate, date: NaiveDate) -> bool {
+    let months = (date.year() - first.year()) * 12 + date.month() as i32 - first.month() as i32;
+    match pattern {
+        RecurrencePattern::Daily { working_days_only: true, .. } => true,
+        RecurrencePattern::Daily { every, .. } => (date - first).num_days() % i64::from(every.max(1)) == 0,
+        RecurrencePattern::Weekly { every, weekdays } => {
+            let monday = first - Duration::days(i64::from(first.weekday().num_days_from_monday()));
+            let week = (date - monday).num_days() / 7;
+            week % i64::from(every.max(1)) == 0 && weekdays & (1u8 << date.weekday().num_days_from_monday()) != 0
+        }
+        RecurrencePattern::MonthlyOnDay { every, day } => {
+            months % i32::from(every.max(1)) == 0 && is_day_of_month(date, day)
+        }
+        RecurrencePattern::MonthlyOnWeekday { every, week, weekday } => {
+            months % i32::from(every.max(1)) == 0 && is_nth_weekday(date, week, weekday)
+        }
+        RecurrencePattern::YearlyOnDate { month, day } => {
+            date.month() == u32::from(month) && is_day_of_month(date, day)
+        }
+        RecurrencePattern::YearlyOnWeekday { month, week, weekday } => {
+            date.month() == u32::from(month) && is_nth_weekday(date, week, weekday)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +172,11 @@ pub struct CalendarException {
     pub from: NaiveDate,
     pub to: NaiveDate,
     pub shifts: DayShifts,
+    /// How the exception comes round again, with `from` to `to` as its first
+    /// occurrence. `None`, which every exception has had, means it happens
+    /// once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recurrence: Option<crate::parity::ExceptionRecurrence>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +185,11 @@ pub struct WorkCalendar {
     /// Seven entries, Monday through Sunday.
     pub week: Vec<DayShifts>,
     pub exceptions: Vec<CalendarException>,
+    /// Dated stretches with a working week of their own, which take over
+    /// from `week` between their dates. Empty, as in every calendar until
+    /// now, means `week` all year.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work_weeks: Vec<crate::parity::WorkWeek>,
 }
 
 impl Default for WorkCalendar {
@@ -143,6 +213,7 @@ impl WorkCalendar {
                 DayShifts::nonworking(),
             ],
             exceptions: Vec::new(),
+            work_weeks: Vec::new(),
         }
     }
 
@@ -155,6 +226,7 @@ impl WorkCalendar {
             name: "24 Hours".into(),
             week: vec![all_day; 7],
             exceptions: Vec::new(),
+            work_weeks: Vec::new(),
         }
     }
 
@@ -172,6 +244,7 @@ impl WorkCalendar {
                 DayShifts::nonworking(),
             ],
             exceptions: Vec::new(),
+            work_weeks: Vec::new(),
         }
     }
 
@@ -179,22 +252,139 @@ impl WorkCalendar {
         date.weekday().num_days_from_monday() as usize
     }
 
-    /// The shifts that actually apply on `date`, exceptions taking priority.
+    /// The shifts that actually apply on `date`.
+    ///
+    /// Project's order: an exception beats everything, a dated work week
+    /// beats the default week, and the default week covers the rest.
     pub fn shifts_on(&self, date: NaiveDate) -> &DayShifts {
-        for ex in &self.exceptions {
-            if date >= ex.from && date <= ex.to {
-                return &ex.shifts;
-            }
+        if let Some(ex) = self.exception_on(date) {
+            return &ex.shifts;
         }
-        self.week
-            .get(Self::weekday_index(date))
+        let week = self.work_week_on(date).map_or(&self.week, |work_week| &work_week.week);
+        week.get(Self::weekday_index(date))
+            .or_else(|| self.week.get(Self::weekday_index(date)))
             .unwrap_or(&self.week[0])
     }
 
     pub fn exception_on(&self, date: NaiveDate) -> Option<&CalendarException> {
-        self.exceptions
-            .iter()
-            .find(|ex| date >= ex.from && date <= ex.to)
+        self.exceptions.iter().find(|ex| self.exception_covers(ex, date))
+    }
+
+    /// The dated work week in force on `date`, if any. The first listed wins,
+    /// which only matters for a hand-edited file: Change Working Time never
+    /// lets two of them overlap.
+    pub fn work_week_on(&self, date: NaiveDate) -> Option<&WorkWeek> {
+        self.work_weeks.iter().find(|w| date >= w.from && date <= w.to)
+    }
+
+    /// Whether `ex` makes `date` an exception day: inside its own dates, or
+    /// inside one of the later occurrences its recurrence produces.
+    ///
+    /// This is asked for every day the scheduler walks, so the pattern is
+    /// checked first with arithmetic and the series is only counted out, which
+    /// is the slow part, on a day the pattern already lands on.
+    pub fn exception_covers(&self, ex: &CalendarException, date: NaiveDate) -> bool {
+        if date >= ex.from && date <= ex.to {
+            return true;
+        }
+        let Some(recurrence) = ex.recurrence else {
+            return false;
+        };
+        if date < ex.from {
+            return false;
+        }
+        let span = (ex.to - ex.from).num_days().max(0);
+        (0..=span).map(|back| date - Duration::days(back)).any(|start| {
+            start > ex.from
+                && pattern_may_fall_on(recurrence.pattern, ex.from, start)
+                && self.occurrence_starts(ex, recurrence, Some(start)).last() == Some(&start)
+        })
+    }
+
+    /// The days the occurrences of a recurring exception begin on, in order,
+    /// counted no further than `through` when that is given. The exception's
+    /// own `from` always counts as the first, as Project's Details dialog
+    /// shows it, whether or not the pattern lands on it.
+    fn occurrence_starts(
+        &self,
+        ex: &CalendarException,
+        recurrence: ExceptionRecurrence,
+        through: Option<NaiveDate>,
+    ) -> Vec<NaiveDate> {
+        let (limit, until) = match recurrence.end {
+            RecurrenceEnd::After(count) => (count.max(1) as usize, None),
+            RecurrenceEnd::Until(date) => (usize::MAX, Some(date)),
+        };
+        let until = match (until, through) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let end = until.map_or(recurrence.end, RecurrenceEnd::Until);
+        let series = crate::parity::Recurrence {
+            pattern: recurrence.pattern,
+            start: ex.from,
+            end,
+            occurrence_duration_minutes: 0,
+        };
+        // A series of working days counts on the weekly pattern alone: an
+        // exception cannot be asked whether it falls on itself.
+        let pattern_only = WorkCalendar {
+            name: self.name.clone(),
+            week: self.week.clone(),
+            exceptions: Vec::new(),
+            work_weeks: self.work_weeks.clone(),
+        };
+        let mut starts = vec![ex.from];
+        starts.extend(
+            crate::recurrence::occurrence_dates(&series, &pattern_only)
+                .into_iter()
+                .filter(|&d| d > ex.from),
+        );
+        starts.truncate(limit);
+        starts
+    }
+
+    /// Every stretch of days an exception covers, its first occurrence and
+    /// every repeat, for listing them and for composing calendars.
+    pub fn exception_spans(&self, ex: &CalendarException) -> Vec<(NaiveDate, NaiveDate)> {
+        let Some(recurrence) = ex.recurrence else {
+            return vec![(ex.from, ex.to)];
+        };
+        let length = (ex.to - ex.from).num_days().max(0);
+        self.occurrence_starts(ex, recurrence, None)
+            .into_iter()
+            .map(|start| (start, start + Duration::days(length)))
+            .collect()
+    }
+
+    /// The same calendar with each recurring exception written out as one
+    /// dated exception per occurrence.
+    ///
+    /// The scheduler walks a calendar day by day, so it is handed this once
+    /// per reschedule rather than counting a series out on every step. A
+    /// calendar with nothing recurring comes back unchanged.
+    pub fn flattened(&self) -> WorkCalendar {
+        if self.exceptions.iter().all(|ex| ex.recurrence.is_none()) {
+            return self.clone();
+        }
+        let mut exceptions = Vec::new();
+        for ex in &self.exceptions {
+            for (from, to) in self.exception_spans(ex) {
+                exceptions.push(CalendarException {
+                    name: ex.name.clone(),
+                    from,
+                    to,
+                    shifts: ex.shifts.clone(),
+                    recurrence: None,
+                });
+            }
+        }
+        WorkCalendar {
+            name: self.name.clone(),
+            week: self.week.clone(),
+            exceptions,
+            work_weeks: self.work_weeks.clone(),
+        }
     }
 
     pub fn is_working_day(&self, date: NaiveDate) -> bool {
@@ -377,6 +567,10 @@ impl WorkCalendar {
     pub fn has_working_time(&self) -> bool {
         self.week.iter().any(DayShifts::is_working)
             || self.exceptions.iter().any(|ex| ex.shifts.is_working())
+            || self
+                .work_weeks
+                .iter()
+                .any(|w| w.week.iter().any(DayShifts::is_working))
     }
 
     /// The calendar of time that is working in both this one and `other`.
@@ -401,13 +595,23 @@ impl WorkCalendar {
             })
             .collect();
 
-        // Every date one side or the other has an opinion about. A date nobody
-        // excepts is already covered by the intersected week above.
+        // Every date one side or the other has an opinion about: each day of
+        // each exception's occurrences, and each day of a dated work week. A
+        // date nobody calls out is already covered by the intersected week
+        // above, which is why the composed calendar needs no work weeks and
+        // no recurrences of its own.
+        let mut ranges: Vec<(NaiveDate, NaiveDate)> = Vec::new();
+        for side in [self, other] {
+            for ex in &side.exceptions {
+                ranges.extend(side.exception_spans(ex));
+            }
+            ranges.extend(side.work_weeks.iter().map(|w| (w.from, w.to)));
+        }
         let mut dates: Vec<NaiveDate> = Vec::new();
         let mut budget = MAX_COMPOSED_DAYS;
-        for ex in self.exceptions.iter().chain(other.exceptions.iter()) {
-            let mut date = ex.from;
-            while date <= ex.to && budget > 0 {
+        for (from, to) in ranges {
+            let mut date = from;
+            while date <= to && budget > 0 {
                 dates.push(date);
                 budget -= 1;
                 date += Duration::days(1);
@@ -430,6 +634,7 @@ impl WorkCalendar {
                     from: date,
                     to: date,
                     shifts,
+                    recurrence: None,
                 }),
             }
         }
@@ -443,6 +648,7 @@ impl WorkCalendar {
             name,
             week,
             exceptions,
+            work_weeks: Vec::new(),
         }
     }
 
@@ -598,6 +804,7 @@ mod tests {
             from: NaiveDate::from_ymd_opt(2026, 8, 18).unwrap(),
             to: NaiveDate::from_ymd_opt(2026, 8, 18).unwrap(),
             shifts: DayShifts::nonworking(),
+            recurrence: None,
         });
         let mut theirs = WorkCalendar::standard();
         theirs.name = "Theirs".into();
@@ -606,6 +813,7 @@ mod tests {
             from: NaiveDate::from_ymd_opt(2026, 8, 19).unwrap(),
             to: NaiveDate::from_ymd_opt(2026, 8, 19).unwrap(),
             shifts: DayShifts::nonworking(),
+            recurrence: None,
         });
 
         let both = mine.intersect(&theirs);
@@ -627,6 +835,7 @@ mod tests {
             from: NaiveDate::from_ymd_opt(2026, 3, 2).unwrap(),
             to: NaiveDate::from_ymd_opt(2026, 3, 13).unwrap(),
             shifts: DayShifts::nonworking(),
+            recurrence: None,
         });
 
         let both = WorkCalendar::standard().intersect(&away);
@@ -672,8 +881,123 @@ mod tests {
             from: NaiveDate::from_ymd_opt(2026, 8, 18).unwrap(),
             to: NaiveDate::from_ymd_opt(2026, 8, 18).unwrap(),
             shifts: DayShifts::nonworking(),
+            recurrence: None,
         });
         // Monday 08:00 + 2 days now skips Tuesday and ends Wednesday 17:00
         assert_eq!(cal.add_minutes(dt(2026, 8, 17, 8, 0), 960), dt(2026, 8, 19, 17, 0));
+    }
+
+    fn day(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    fn fortnightly_monday_off() -> WorkCalendar {
+        let mut cal = WorkCalendar::standard();
+        cal.exceptions.push(CalendarException {
+            name: "Every other Monday".into(),
+            from: day(2026, 8, 17),
+            to: day(2026, 8, 17),
+            shifts: DayShifts::nonworking(),
+            recurrence: Some(ExceptionRecurrence {
+                pattern: RecurrencePattern::Weekly { every: 2, weekdays: 1 },
+                end: RecurrenceEnd::After(3),
+            }),
+        });
+        cal
+    }
+
+    #[test]
+    fn a_recurring_exception_comes_round_as_often_as_it_says_and_then_stops() {
+        let cal = fortnightly_monday_off();
+        for off in [day(2026, 8, 17), day(2026, 8, 31), day(2026, 9, 14)] {
+            assert!(!cal.is_working_day(off), "{off} is an occurrence");
+        }
+        // The Monday in between, and the fourth fortnight after three
+        // occurrences, are ordinary working days.
+        assert!(cal.is_working_day(day(2026, 8, 24)));
+        assert!(cal.is_working_day(day(2026, 9, 28)));
+        assert_eq!(
+            cal.exception_spans(&cal.exceptions[0]),
+            vec![
+                (day(2026, 8, 17), day(2026, 8, 17)),
+                (day(2026, 8, 31), day(2026, 8, 31)),
+                (day(2026, 9, 14), day(2026, 9, 14)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_yearly_exception_ends_by_its_date() {
+        let mut cal = WorkCalendar::standard();
+        cal.exceptions.push(CalendarException {
+            name: "Founders' day".into(),
+            from: day(2026, 8, 18),
+            to: day(2026, 8, 18),
+            shifts: DayShifts::nonworking(),
+            recurrence: Some(ExceptionRecurrence {
+                pattern: RecurrencePattern::YearlyOnDate { month: 8, day: 18 },
+                end: RecurrenceEnd::Until(day(2027, 12, 31)),
+            }),
+        });
+        assert!(!cal.is_working_day(day(2027, 8, 18)), "a Wednesday inside the series");
+        assert!(cal.is_working_day(day(2028, 8, 18)), "a Friday after the series ended");
+    }
+
+    #[test]
+    fn a_dated_work_week_replaces_the_default_week_between_its_dates() {
+        let mut cal = WorkCalendar::standard();
+        let mut summer = cal.week.clone();
+        summer[4] = DayShifts::nonworking();
+        cal.work_weeks.push(WorkWeek {
+            name: "Summer hours".into(),
+            from: day(2026, 7, 1),
+            to: day(2026, 8, 31),
+            week: summer,
+        });
+        assert!(!cal.is_working_day(day(2026, 8, 21)), "a Friday in the summer");
+        assert!(cal.is_working_day(day(2026, 9, 4)), "a Friday after it");
+        // Thursday 08:00 plus two days steps over the summer Friday and the
+        // weekend.
+        assert_eq!(cal.add_minutes(dt(2026, 8, 20, 8, 0), 960), dt(2026, 8, 24, 17, 0));
+
+        // An exception still beats the work week, as in Project.
+        cal.exceptions.push(CalendarException {
+            name: "Stocktake".into(),
+            from: day(2026, 8, 21),
+            to: day(2026, 8, 21),
+            shifts: DayShifts::standard(),
+            recurrence: None,
+        });
+        assert!(cal.is_working_day(day(2026, 8, 21)));
+    }
+
+    #[test]
+    fn a_composed_calendar_keeps_repeats_and_work_weeks_from_either_side() {
+        let mut summer = WorkCalendar::standard();
+        let mut short = summer.week.clone();
+        short[4] = DayShifts::nonworking();
+        summer.work_weeks.push(WorkWeek {
+            name: "Summer hours".into(),
+            from: day(2026, 7, 1),
+            to: day(2026, 8, 31),
+            week: short,
+        });
+        let both = fortnightly_monday_off().intersect(&summer);
+        assert!(!both.is_working_day(day(2026, 8, 31)), "the repeat on the one side");
+        assert!(!both.is_working_day(day(2026, 8, 28)), "the work week on the other");
+        assert!(both.is_working_day(day(2026, 8, 24)));
+        assert!(both.is_working_day(day(2026, 9, 4)));
+    }
+
+    #[test]
+    fn flattening_changes_no_day() {
+        let cal = fortnightly_monday_off();
+        let flat = cal.flattened();
+        assert!(flat.exceptions.iter().all(|ex| ex.recurrence.is_none()));
+        let mut date = day(2026, 8, 1);
+        while date < day(2026, 11, 1) {
+            assert_eq!(flat.shifts_on(date), cal.shifts_on(date), "{date}");
+            date += Duration::days(1);
+        }
     }
 }

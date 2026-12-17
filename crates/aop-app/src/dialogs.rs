@@ -1,717 +1,4047 @@
 //! Modal dialogs: Task Information, Project Information, Assign Resources,
 //! Change Working Time, and the message and about boxes.
+//!
+//! PORT: from dioxus-ref/src/dialogs.rs. Every dialog the old host matched on
+//! is here, drawn through `floating::modal`.
+//!
+//! The old file was a set of components, each mounted fresh when its dialog
+//! opened, so whatever was half typed lived in signals that died with it. One
+//! host stays mounted here, so the same lifetime is kept by hand: the host
+//! remembers which `Dialog` its form was built for, and builds a new one (new
+//! text inputs, new subscriptions) the moment `state.dialog` names a different
+//! one. Closing a dialog and opening the same one again therefore starts from
+//! the plan, not from the abandoned edit, exactly as before.
+//!
+//! Keyboard: Enter does what the dialog's primary button does, Escape closes
+//! it, and Tab moves between its text fields in the order they are laid out,
+//! staying inside the dialog rather than wandering off into the grid behind it.
 
-use chrono::{Datelike, NaiveDate};
-use dioxus::prelude::*;
-
-use aop_core::holidays;
-use aop_core::{
-    format_duration, format_work, CalendarTarget, ConstraintType, DayShifts, ResourceKind,
-    ScheduleFrom, TaskMode,
-};
-
+use std::collections::HashMap;
 use std::path::PathBuf;
 
-use aop_core::leveling::{LevelOrder, LevelScope};
+use chrono::Datelike;
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, FocusHandle, Focusable, FontWeight,
+    KeyDownEvent, SharedString, Subscription, Window, div, prelude::*, px, relative,
+};
+
+use aop_core::holidays;
 use aop_core::textstyle::{StyleTarget, TextStyle};
 use aop_core::update::UpdateOptions;
+use aop_core::{
+    CalendarTarget, ConstraintType, DayShifts, Field, FieldGroup, ResourceKind, ScheduleFrom, TaskMode,
+    format_duration, format_work,
+};
 
-use crate::backstage::OptCheck;
+use crate::backstage::{Browse, BrowserEvent, FileBrowser};
+use alterion_shell::backstage::{opt_check, setting};
+use alterion_shell::dialogs::{form_row, grow, hint, sync_row, tick};
+use crate::controls::{Button, Choice, Select, TextInput, TextInputEvent};
+use crate::popups::{LinkEnd, LinkPicker, ResourcePicker};
+use crate::state::{AppState, ColumnSpec, Dialog, Edit, PendingAction, QatCommand, format_date, parse_date};
+use crate::theme::{ActiveTheme, Colours, text};
+use crate::workspace::Shared;
 
-use crate::controls::{Choice, Dropdown};
-use crate::icons::icon;
-use aop_core::{Field, FieldGroup};
+mod assignment;
+mod barstyles;
+mod baseline;
+mod calendar;
+mod codes;
+mod fields;
+mod leveling;
+mod rates;
 
-use crate::state::{format_date, parse_date, AppState, Dialog, PendingAction, QatCommand};
+// The dialogs of the parity work, each a view of its own in the module of
+// the work that owns it (see `docs/MSP-PARITY.md`), drawn by
+// `extra_dialogs` rather than by this host.
+pub(crate) mod autocorrect;
+pub(crate) mod clipboard_special;
+pub(crate) mod compare;
+pub(crate) mod gridlines;
+pub(crate) mod hyperlink;
+pub(crate) mod organizer;
+pub(crate) mod page_setup;
+pub(crate) mod pool;
+pub(crate) mod report_designer;
+pub(crate) mod sorting;
+pub(crate) mod tables;
+pub(crate) mod timescale;
+pub(crate) mod tracking;
 
-#[component]
-pub fn DialogHost(dialog: Dialog) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
+use calendar::CalendarForm;
+use fields::CustomForm;
 
-    rsx! {
-        div { class: "scrim",
-            oncontextmenu: move |event| event.prevent_default(),
-            onclick: move |_| state.write().dialog = None,
-            div { class: "dlg", onclick: move |event| event.stop_propagation(),
-                match dialog {
-                    Dialog::TaskInformation(row) => rsx! { TaskInformation { row } },
-                    Dialog::ResourceInformation { row, tab } => rsx! { ResourceInformation { row, tab } },
-                    Dialog::LevelingOptions => rsx! { LevelingOptionsDialog {} },
-                    Dialog::InsertSubproject => rsx! { InsertSubproject {} },
-                    Dialog::LinksBetweenProjects => rsx! { LinksBetweenProjects {} },
-                    Dialog::UpdateProject => rsx! { UpdateProjectDialog {} },
-                    Dialog::TextStyles => rsx! { TextStylesDialog {} },
-                    Dialog::Layout => rsx! { LayoutDialog {} },
-                    Dialog::FormatDrawing(id) => rsx! { FormatDrawing { id } },
-                    Dialog::TemplatePreview(id) => rsx! { TemplatePreview { id } },
-                    Dialog::ProjectInformation => rsx! { ProjectInformation {} },
-                    Dialog::AssignResources => rsx! { AssignResources {} },
-                    Dialog::ChangeWorkingTime => rsx! { ChangeWorkingTime {} },
-                    Dialog::CustomizeQat => rsx! { CustomizeQat {} },
-                    Dialog::BarStyles => rsx! { BarStylesDialog {} },
-                    Dialog::FixIssue => rsx! { FixIssue {} },
-                    Dialog::CustomFields => rsx! { CustomFieldsDialog {} },
-                    Dialog::ExternalDependencies => rsx! { ExternalDependenciesDialog {} },
-                    Dialog::InsertColumn(at) => rsx! { InsertColumn { at } },
-                    Dialog::History => rsx! { HistoryDialog {} },
-                    Dialog::UnsavedChanges(action) => rsx! { UnsavedChanges { action } },
-                    Dialog::Recover(found) => rsx! { Recover { found } },
-                    Dialog::SyncBehind {
-                        head, sentence, differences, changes, replayed, asked, more,
-                    } => rsx! {
-                        SyncBehind { head, sentence, differences, changes, replayed, asked, more }
-                    },
-                    Dialog::SyncAhead { head, cursor } => rsx! { SyncAhead { head, cursor } },
-                    Dialog::FreshCopy { why } => rsx! { FreshCopy { why } },
-                    Dialog::OpenLink(share) => rsx! { OpenLink { share } },
-                    Dialog::RestoreVersion(index) => rsx! { RestoreVersion { index } },
-                    Dialog::HealthCheck => rsx! { HealthCheck {} },
-                    Dialog::UpdateAvailable => rsx! { UpdateAvailable {} },
-                    Dialog::ConfirmOverwrite { path, beside } => rsx! {
-                        ConfirmOverwrite { path, beside }
-                    },
-                    Dialog::Message { title, body } => rsx! { MessageBox { title, body } },
-                }
-            }
-        }
+/// What `Dialog::SyncBehind` holds, lent to the dialog that asks about it.
+struct Behind<'a> {
+    head: i64,
+    sentence: &'a str,
+    differences: &'a [aop_core::compare::Difference],
+    changes: &'a [aop_core::history::Change],
+    replayed: usize,
+    asked: usize,
+    more: bool,
+}
+
+/// Whichever dialog `state.dialog` names, as a modal.
+pub struct DialogHost {
+    shared: Shared,
+    /// Held by the dialog's content, so Enter, Escape and Tab reach it when
+    /// no text field has the keyboard.
+    focus: FocusHandle,
+    /// The dialog the form below was built for, and the form.
+    open: Option<(Dialog, Form)>,
+    /// The form's text inputs and borrowed views, dropped with it.
+    subscriptions: Vec<Subscription>,
+    /// Tab or Shift+Tab pressed in one of the form's fields, waiting for the
+    /// next frame to move the keyboard on: the field says so through its
+    /// events, which arrive without the window that focus needs.
+    tab_pending: Option<bool>,
+}
+
+/// What a dialog keeps between frames: the edits not yet applied, and the
+/// views it borrows. Everything else is read from the plan as it is drawn.
+enum Form {
+    /// Nothing held: the dialog shows the plan and its buttons act on it.
+    Plain,
+    /// The thing the dialog was opened for has gone (a deleted task, a
+    /// version no longer kept), said in place of the form.
+    Gone { title: &'static str, body: &'static str },
+    Task(Box<TaskForm>),
+    Resource(Box<ResourceForm>),
+    Project(ProjectForm),
+    Assign { new_name: Entity<TextInput> },
+    Calendar(Box<CalendarForm>),
+    Update(UpdateForm),
+    Level(Box<leveling::LevelForm>),
+    ClearLevel { selected: bool },
+    Baseline(baseline::BaselineForm),
+    Assignment(Box<assignment::AssignmentForm>),
+    Codes(Box<codes::CodeForm>),
+    Wbs(codes::WbsForm),
+    Styles { target: StyleTarget },
+    Drawing { text: Entity<TextInput>, width: Entity<TextInput> },
+    /// Insert Project: the file browser, and Project's "Link to project"
+    /// and "Read only" choices, which the pick reads when it lands.
+    Subproject { browser: Entity<FileBrowser>, link: bool, read_only: bool },
+    Column { search: Entity<TextInput> },
+    Custom(Box<CustomForm>),
+    External(ExternalForm),
+    Bars { hex: Vec<(String, Entity<TextInput>)> },
+    Template { project: Box<aop_core::Project>, report: Option<aop_core::schedule::ScheduleReport> },
+}
+
+struct TaskForm {
+    row: usize,
+    tab: usize,
+    name: Entity<TextInput>,
+    duration: Entity<TextInput>,
+    percent: Entity<TextInput>,
+    notes: Entity<TextInput>,
+    constraint: ConstraintType,
+    constraint_date: Entity<TextInput>,
+    deadline: Entity<TextInput>,
+    mode: TaskMode,
+    calendar: String,
+    ignore_resource_calendars: bool,
+    priority: Entity<TextInput>,
+    stop: Entity<TextInput>,
+    resume: Entity<TextInput>,
+    task_type: aop_core::TaskType,
+    effort_driven: bool,
+    /// The code as the dialog opened on it, so OK only writes one that was
+    /// actually typed over.
+    wbs_was: String,
+    wbs: Entity<TextInput>,
+    fixed_cost: Entity<TextInput>,
+    fixed_cost_accrual: aop_core::AccrueAt,
+    /// General's Inactive, Hide task bar and Rollup boxes, and Advanced's
+    /// Mark task as milestone and Earned value method.
+    active: bool,
+    hide_bar: bool,
+    rollup: bool,
+    marked_milestone: bool,
+    earned_value_method: aop_core::earned_value::EarnedValueMethod,
+    /// The Custom Fields tab: one box per field, and what it held.
+    custom: Vec<CustomRow>,
+    /// The same pickers the grid opens, so there is one way to set a
+    /// dependency or an assignment rather than two that behave differently.
+    predecessors: Entity<LinkPicker>,
+    successors: Entity<LinkPicker>,
+    resources: Entity<ResourcePicker>,
+}
+
+struct ResourceForm {
+    row: usize,
+    tab: usize,
+    name: Entity<TextInput>,
+    initials: Entity<TextInput>,
+    email: Entity<TextInput>,
+    group: Entity<TextInput>,
+    code: Entity<TextInput>,
+    kind: ResourceKind,
+    max_units: Entity<TextInput>,
+    budget: bool,
+    availability: Vec<rates::AvailabilityRow>,
+    /// Which of the rate tables A to E the Costs tab shows.
+    rate_tab: usize,
+    rates: [Vec<rates::RateRow>; aop_core::RATE_TABLE_COUNT],
+    accrue_at: aop_core::AccrueAt,
+    notes: Entity<TextInput>,
+    /// General's Material label, Generic, Inactive and Booking type.
+    material_label: Entity<TextInput>,
+    generic: bool,
+    active: bool,
+    booking: aop_core::parity::BookingType,
+    /// The Custom Fields tab, and the slot picked to add a value to.
+    custom: Vec<CustomRow>,
+    adding: aop_core::custom::Slot,
+}
+
+/// One row of a Custom Fields tab: the slot, its title, the box, and what
+/// the box held when the dialog opened, so only a value typed over is
+/// written. A field worked out by a formula has no box to type in.
+struct CustomRow {
+    slot: aop_core::custom::Slot,
+    title: String,
+    value: Entity<TextInput>,
+    was: String,
+    formula: bool,
+}
+
+struct ProjectForm {
+    name: Entity<TextInput>,
+    start: Entity<TextInput>,
+    schedule_from: ScheduleFrom,
+    status: Entity<TextInput>,
+}
+
+struct UpdateForm {
+    // Two modes, one date field, exactly as Project puts it.
+    rescheduling: bool,
+    whole_only: bool,
+    selected_only: bool,
+    move_manual: bool,
+    when: Entity<TextInput>,
+}
+
+struct ExternalForm {
+    reference: Entity<TextInput>,
+    label: Entity<TextInput>,
+    when: Entity<TextInput>,
+    /// One date box per recorded dependency, made when it is first drawn.
+    dates: Vec<(u32, Entity<TextInput>)>,
+}
+
+/// One dialog's parts, assembled by `render` into the modal.
+struct Shape {
+    title: SharedString,
+    width: f32,
+    tabs: Option<AnyElement>,
+    body: AnyElement,
+    foot: Vec<AnyElement>,
+}
+
+impl Shape {
+    fn new(title: impl Into<SharedString>, width: f32, body: impl IntoElement) -> Self {
+        Self { title: title.into(), width, tabs: None, body: body.into_any_element(), foot: Vec::new() }
+    }
+
+    fn tabs(mut self, tabs: impl IntoElement) -> Self {
+        self.tabs = Some(tabs.into_any_element());
+        self
+    }
+
+    fn foot(mut self, button: impl IntoElement) -> Self {
+        self.foot.push(button.into_any_element());
+        self
+    }
+
+    /// The gap that pushes the buttons after it to the right.
+    fn spacer(mut self) -> Self {
+        self.foot.push(div().flex_1().into_any_element());
+        self
     }
 }
 
-/// A newer release, and what this copy is allowed to do about it.
-///
-/// The refusals are the interesting part. A copy a package manager installed
-/// is told the new version exists and told the command that fetches it, rather
-/// than being given a button that would write over files pacman owns and leave
-/// the next system upgrade to clean up after it. A plan with unsaved changes
-/// stops the install too: it replaces the running program, and work that only
-/// exists in this window would go with it.
-#[component]
-fn UpdateAvailable() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let (found, message, working, ready) = {
-        let s = state.read();
-        (
-            s.update_found.clone(),
-            s.update_message.clone(),
-            s.updating,
-            s.update_ready.clone(),
-        )
-    };
-    let blocked = state.read().update_blocked();
-
-    rsx! {
-        Head { title: "Update".to_string() }
-        div { class: "dlg-body", style: "min-width: 460px;",
-            match (&found, &ready) {
-                (_, Some(crate::updates::Installed::Downloaded { installer, .. })) => rsx! {
-                    p { class: "hint", style: "margin-top: 0;",
-                        "The installer has been downloaded and checked against the checksum \
-                         published with it. Installing closes this application, which is what \
-                         frees its files to be replaced, and starts the new version when it is \
-                         done."
-                    }
-                    div { class: "sync-row",
-                        span { class: "sync-key", "Installer" }
-                        span { class: "sync-value mono", "{installer.display()}" }
-                    }
-                    // Closing is no longer something to walk through a wizard
-                    // first: this window goes the moment the button is
-                    // pressed, so anything unsaved has to be said before it
-                    // rather than after.
-                    if let Some(why) = &blocked {
-                        p { class: "sync-why", style: "margin-top: 12px;", "{why}" }
-                    }
-                },
-                (Some(found), _) => rsx! {
-                    div { class: "sync-row",
-                        span { class: "sync-key", "Installed" }
-                        span { class: "sync-value", "{crate::welcome::RUNNING}" }
-                    }
-                    div { class: "sync-row",
-                        span { class: "sync-key", "Available" }
-                        span { class: "sync-value good", "{found.version}" }
-                    }
-                    if let Some(artefact) = &found.artefact {
-                        div { class: "sync-row",
-                            span { class: "sync-key", "Download" }
-                            span { class: "sync-value mono", "{artefact.name}" }
-                        }
-                    }
-                    div { class: "sync-row",
-                        span { class: "sync-key", "Release page" }
-                        span { class: "sync-value mono", "{found.page}" }
-                    }
-                    if let Some(why) = &blocked {
-                        p { class: "sync-why", style: "margin-top: 12px;", "{why}" }
-                    } else {
-                        p { class: "hint",
-                            "The download is checked against the checksum published beside it, and                              refused if it does not match. The current version is kept, so a new                              one that will not start can be put back."
-                        }
-                    }
-                },
-                (None, _) => rsx! {
-                    p { class: "hint", style: "margin-top: 0;",
-                        {message.clone().unwrap_or_else(|| {
-                            format!("Version {} is the newest there is.", crate::welcome::RUNNING)
-                        })}
-                    }
-                },
+impl DialogHost {
+    pub fn new(shared: &Shared, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&shared.state, |this, state, cx| {
+            // The workspace stops drawing the host the moment the dialog
+            // closes, so render never sees that frame. The form is dropped
+            // here instead, or opening the same dialog again would bring back
+            // the edits that were cancelled.
+            if state.read(cx).dialog.is_none() && this.open.is_some() {
+                this.open = None;
+                this.subscriptions.clear();
             }
-
-            if working {
-                p { class: "hint", "Fetching and checking the new version..." }
-            } else if let Some(message) = message.clone().filter(|_| found.is_some()) {
-                p { class: "sync-why", style: "margin-top: 12px;", "{message}" }
-            }
-        }
-        div { class: "dlg-foot",
-            button {
-                class: "btn",
-                onclick: move |_| crate::updates::ask_in_background(state),
-                disabled: working,
-                "Check again"
-            }
-            div { class: "grow" }
-            if let Some(crate::updates::Installed::Downloaded { installer, sha256 }) = ready {
-                button {
-                    class: "btn primary",
-                    disabled: blocked.is_some() || working,
-                    onclick: move |_| {
-                        match crate::updates::run_installer(&installer, &sha256) {
-                            Ok(()) => state.write().quit_requested = true,
-                            // Refusing to run it is the point of checking, so
-                            // say so rather than closing on a failure.
-                            Err(why) => state.write().update_message = Some(why),
-                        }
-                    },
-                    "Install and restart"
-                }
-            } else if found.as_ref().is_some_and(|found| found.installable()) {
-                button {
-                    class: "btn primary",
-                    disabled: blocked.is_some() || working,
-                    onclick: move |_| crate::updates::install_in_background(state),
-                    "Install it"
-                }
-            }
-            // Offered for any release that was found, including one this copy
-            // will not install itself: somebody told to run a package manager
-            // command is exactly the person who may want to be left alone
-            // about this version and told about the next.
-            if found.is_some() {
-                button {
-                    class: "btn",
-                    disabled: working,
-                    title: "This version is never offered again. Later versions still are.",
-                    onclick: move |_| {
-                        let mut writer = state.write();
-                        writer.skip_the_found_version();
-                        writer.dialog = None;
-                    },
-                    "Skip this version"
-                }
-            }
-            // What closing the dialog has always meant, said out loud. Leaving
-            // it as a dismissal makes "ask me again" the one answer of the
-            // three with no button, which reads as though it were not an
-            // answer at all.
-            button {
-                class: "btn",
-                onclick: move |_| state.write().dialog = None,
-                if found.is_some() { "Not now" } else { "Close" }
-            }
-        }
+            cx.notify();
+        })
+        .detach();
+        Self { shared: shared.clone(), focus: cx.focus_handle(), open: None, subscriptions: Vec::new(), tab_pending: None }
     }
-}
 
-#[component]
-fn Head(title: String) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    rsx! {
-        div { class: "dlg-head",
-            span { "{title}" }
-            button { class: "dlg-close", onclick: move |_| state.write().dialog = None, {crate::icons::icon("x", 13)} }
-        }
+    fn state(&self) -> Entity<AppState> {
+        self.shared.state.clone()
     }
-}
 
-// -------------------------------------------------------- task information
+    /// Close the dialog without doing anything, which is what the close
+    /// button, a click on the scrim, Escape and every Cancel mean.
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.shared.state.edit(cx, |s| s.dialog = None);
+    }
 
-#[component]
-fn TaskInformation(row: usize) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let mut tab = use_signal(|| 0usize);
+    /// A text field belonging to the current form. Escape in it closes the
+    /// dialog, Enter and typing are answered by `submitted` and `changed`.
+    fn input(
+        &mut self,
+        placeholder: &str,
+        value: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextInput> {
+        self.make_input(placeholder, value.into(), false, cx)
+    }
 
-    let snapshot = {
-        let s = state.read();
-        s.project.tasks.get(row).cloned()
-    };
-    let Some(task) = snapshot else {
-        return rsx! { MessageBox { title: "Task Information".to_string(), body: "That task no longer exists.".to_string() } };
-    };
-
-    let mut name = use_signal(|| task.name.clone());
-    let mut duration = use_signal(|| format_duration(task.duration_minutes));
-    let mut percent = use_signal(|| task.percent_complete.to_string());
-    let mut notes = use_signal(|| task.notes.clone());
-    let mut constraint = use_signal(|| task.constraint);
-    let mut constraint_date = use_signal(|| {
-        task.constraint_date
-            .map(|d| d.format("%Y-%m-%d").to_string())
-            .unwrap_or_default()
-    });
-    let mut deadline = use_signal(|| {
-        task.deadline
-            .map(|d| d.format("%Y-%m-%d").to_string())
-            .unwrap_or_default()
-    });
-    let mut mode = use_signal(|| task.mode);
-    let mut task_calendar = use_signal(|| task.calendar.clone());
-    let mut ignore_resource_calendars = use_signal(|| task.ignore_resource_calendars);
-
-    let (currency, is_summary, calendar_choices) = {
-        let s = state.read();
-        // An empty name is what "the project's" is stored as, so the picker
-        // offers it under the project calendar's own name rather than blank.
-        let mut choices = vec![Choice::new(
-            "",
-            format!("Project calendar ({})", s.project.calendar.name),
-        )];
-        for calendar in s.project.calendars.iter() {
-            choices.push(Choice::plain(calendar.name.clone()));
-        }
-        (
-            s.project.currency_symbol.clone(),
-            s.project.is_summary(row),
-            choices,
-        )
-    };
-
-    let apply = move |_| {
-        let new_name = name();
-        let new_duration = duration();
-        let new_percent = percent();
-        let new_notes = notes();
-        let new_constraint = constraint();
-        let new_constraint_date = constraint_date();
-        let new_deadline = deadline();
-        let new_mode = mode();
-        let new_calendar = task_calendar();
-        let new_ignore = ignore_resource_calendars();
-
-        let mut writer = state.write();
-        writer.checkpoint();
-        if let Some(target) = writer.project.tasks.get_mut(row) {
-            target.name = new_name;
-            if let Some((minutes, estimated)) = aop_core::parse_duration(&new_duration) {
-                target.duration_minutes = minutes;
-                target.estimated = estimated;
-            }
-            if let Ok(value) = new_percent.trim_end_matches('%').trim().parse::<f64>() {
-                target.percent_complete = value.clamp(0.0, 100.0) as u8;
-            }
-            target.notes = new_notes;
-            target.mode = new_mode;
-            target.constraint = new_constraint;
-            target.constraint_date = if new_constraint.needs_date() {
-                parse_date(&new_constraint_date)
+    fn make_input(
+        &mut self,
+        placeholder: &str,
+        value: String,
+        multi_line: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextInput> {
+        let placeholder = placeholder.to_string();
+        let input = cx.new(|cx| {
+            let mut input = if multi_line {
+                TextInput::multi_line(placeholder, cx)
             } else {
-                None
+                TextInput::new(placeholder, cx)
             };
-            target.deadline = parse_date(&new_deadline);
-            target.calendar = new_calendar;
-            target.ignore_resource_calendars = new_ignore;
-        }
-        writer.reschedule();
-        writer.dialog = None;
-    };
+            input.set_text(value, cx);
+            input
+        });
+        let subscription = cx.subscribe(&input, |this, input, event: &TextInputEvent, cx| {
+            let id = input.entity_id();
+            match event {
+                TextInputEvent::Submit => this.submitted(id, cx),
+                // Shift and Enter answers the dialog, as it does anywhere
+                // else in it; Enter alone is the field's own.
+                TextInputEvent::SubmitBack => this.confirm(cx),
+                TextInputEvent::Cancel => this.dismiss(cx),
+                TextInputEvent::Changed => this.changed(id, cx),
+                TextInputEvent::Tab { back } => {
+                    this.tab_pending = Some(*back);
+                    cx.notify();
+                }
+                TextInputEvent::SubmitEverywhere | TextInputEvent::Leave(_) => {}
+            }
+        });
+        self.subscriptions.push(subscription);
+        input
+    }
 
-    rsx! {
-        Head { title: "Task Information".to_string() }
-        div { class: "dlg-tabs",
-            for (index, label) in ["General", "Predecessors", "Successors", "Resources", "Advanced", "Notes"].iter().enumerate() {
+    /// Build the form for a dialog that has just opened.
+    fn build(&mut self, dialog: &Dialog, window: &mut Window, cx: &mut Context<Self>) -> Form {
+        let shared = self.shared.clone();
+        match dialog {
+            Dialog::TaskInformation(row) => self.task_form(*row, window, cx),
+            Dialog::ResourceInformation { row, tab } => self.resource_form(*row, *tab, cx),
+            Dialog::ProjectInformation => {
+                let (name, start, from, status) = {
+                    let s = shared.state.read(cx);
+                    (
+                        s.project.name.clone(),
+                        s.project.start_date.format("%Y-%m-%d").to_string(),
+                        s.project.schedule_from,
+                        s.project.status_date.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
+                    )
+                };
+                Form::Project(ProjectForm {
+                    name: self.input("", name, cx),
+                    start: self.input("YYYY-MM-DD", start, cx),
+                    schedule_from: from,
+                    status: self.input("YYYY-MM-DD (optional)", status, cx),
+                })
+            }
+            Dialog::AssignResources => Form::Assign { new_name: self.input("Name", "", cx) },
+            Dialog::ChangeWorkingTime => self.calendar_form(window, cx),
+            Dialog::UpdateProject => {
+                let today = {
+                    let s = shared.state.read(cx);
+                    s.project.status_date.unwrap_or(s.project.start_date)
+                };
+                Form::Update(UpdateForm {
+                    rescheduling: false,
+                    whole_only: false,
+                    selected_only: false,
+                    move_manual: false,
+                    when: self.input("YYYY-MM-DD", today.format("%Y-%m-%d").to_string(), cx),
+                })
+            }
+            Dialog::LevelingOptions => self.level_form(cx),
+            Dialog::ClearLeveling => Form::ClearLevel { selected: false },
+            Dialog::SetBaseline | Dialog::ClearBaseline => {
+                Form::Baseline(baseline::BaselineForm::new(shared.state.read(cx).selection.len() > 1))
+            }
+            Dialog::AssignmentInformation { row, resource } => self.assignment_form(*row, *resource, cx),
+            Dialog::OutlineCodes => self.code_form(cx),
+            Dialog::WbsCode => self.wbs_form(cx),
+            Dialog::TextStyles => Form::Styles { target: StyleTarget::All },
+            Dialog::FormatDrawing(id) => {
+                let found = shared.state.read(cx).project.drawings.iter().find(|d| d.id == *id).cloned();
+                match found {
+                    Some(drawing) => Form::Drawing {
+                        text: self.input("", drawing.text.clone(), cx),
+                        width: self.input("", drawing.style.line_width.to_string(), cx),
+                    },
+                    None => Form::Gone { title: "Format Drawing", body: "That drawing is no longer there." },
+                }
+            }
+            Dialog::InsertSubproject => {
+                let browser = cx.new(|cx| FileBrowser::new(&shared, Browse::Pick, None, window, cx));
+                let picked = cx.subscribe(&browser, |this, _, event: &BrowserEvent, cx| {
+                    let BrowserEvent::Picked(path) = event;
+                    let path = path.clone();
+                    let (link, read_only) = this.subproject_choices();
+                    this.shared.state.edit(cx, |s| s.insert_subproject(path, link, read_only));
+                });
+                self.subscriptions.push(picked);
+                // Linked by default, as Project's Insert Project dialog is.
+                Form::Subproject { browser, link: true, read_only: false }
+            }
+            Dialog::InsertColumn(_) => Form::Column { search: self.input("Search fields", "", cx) },
+            Dialog::CustomFields => self.custom_form(cx),
+            Dialog::ExternalDependencies => {
+                let start = shared.state.read(cx).project.start_date.format("%Y-%m-%d").to_string();
+                Form::External(ExternalForm {
+                    reference: self.input("Reference, e.g. PO-4471", "", cx),
+                    label: self.input("What it is", "", cx),
+                    when: self.input("YYYY-MM-DD", start, cx),
+                    dates: Vec::new(),
+                })
+            }
+            Dialog::BarStyles => Form::Bars { hex: Vec::new() },
+            Dialog::TemplatePreview(id) => {
+                // Built and scheduled once, when the dialog opens, so the
+                // preview shows real dates without redoing it every frame.
+                let start = crate::state::next_monday(chrono::Local::now().naive_local().date())
+                    .and_hms_opt(8, 0, 0)
+                    .expect("valid time");
+                match aop_core::templates::by_id(id) {
+                    Some(spec) => {
+                        let mut project = aop_core::templates::build(spec, start);
+                        let report = aop_core::schedule(&mut project).ok();
+                        Form::Template { project: Box::new(project), report }
+                    }
+                    None => Form::Gone { title: "Preview", body: "That template is not available." },
+                }
+            }
+            Dialog::RestoreVersion(index) => {
+                if shared.state.read(cx).versions.get(*index).is_some() {
+                    Form::Plain
+                } else {
+                    Form::Gone { title: "Go back to a version", body: "That version is no longer kept." }
+                }
+            }
+            _ => Form::Plain,
+        }
+    }
+
+    fn task_form(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) -> Form {
+        let shared = self.shared.clone();
+        let Some(task) = shared.state.read(cx).project.tasks.get(row).cloned() else {
+            return Form::Gone { title: "Task Information", body: "That task no longer exists." };
+        };
+        let date = |d: Option<chrono::NaiveDateTime>| d.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default();
+        let wbs_was = aop_core::outline_code::wbs_code(&shared.state.read(cx).project, row);
+        Form::Task(Box::new(TaskForm {
+            row,
+            tab: 0,
+            name: self.input("", task.name.clone(), cx),
+            duration: self.input("", aop_core::format_duration_with(task.duration_minutes, false, shared.state.read(cx).project.duration_units()), cx),
+            percent: self.input("", task.percent_complete.to_string(), cx),
+            notes: self.make_input("", task.notes.clone(), true, cx),
+            constraint: task.constraint,
+            constraint_date: self.input("YYYY-MM-DD", date(task.constraint_date), cx),
+            deadline: self.input("YYYY-MM-DD", date(task.deadline), cx),
+            mode: task.mode,
+            calendar: task.calendar.clone(),
+            ignore_resource_calendars: task.ignore_resource_calendars,
+            priority: self.input("", task.priority.to_string(), cx),
+            stop: self.input("NA", date(task.stop), cx),
+            resume: self.input("NA", date(task.resume), cx),
+            task_type: task.task_type,
+            effort_driven: task.effort_driven,
+            wbs: self.input("", wbs_was.clone(), cx),
+            wbs_was,
+            fixed_cost: self.input("", format!("{:.2}", task.fixed_cost), cx),
+            fixed_cost_accrual: task.fixed_cost_accrual,
+            active: task.active,
+            hide_bar: task.hide_bar,
+            rollup: task.rollup,
+            marked_milestone: task.marked_milestone,
+            earned_value_method: task.earned_value_method,
+            custom: {
+                let fields = shared.state.read(cx).project.custom_fields.clone();
+                self.custom_rows(&task.custom, &fields, cx)
+            },
+            predecessors: cx.new(|cx| LinkPicker::new(&shared, row, LinkEnd::Predecessors, window, cx)),
+            successors: cx.new(|cx| LinkPicker::new(&shared, row, LinkEnd::Successors, window, cx)),
+            resources: cx.new(|cx| ResourcePicker::new(&shared, row, window, cx)),
+        }))
+    }
+
+    fn resource_form(&mut self, row: usize, tab: usize, cx: &mut Context<Self>) -> Form {
+        let Some(resource) = self.shared.state.read(cx).project.resources.get(row).cloned() else {
+            return Form::Gone { title: "Resource Information", body: "That resource no longer exists." };
+        };
+        let rates = self.rate_rows(&resource, cx);
+        let availability = self.availability_rows(&resource, cx);
+        Form::Resource(Box::new(ResourceForm {
+            row,
+            tab: tab.min(3),
+            name: self.input("", resource.name.clone(), cx),
+            initials: self.input("", resource.initials.clone(), cx),
+            email: self.input("", resource.email.clone(), cx),
+            group: self.input("", resource.group.clone(), cx),
+            code: self.input("", resource.code.clone(), cx),
+            kind: resource.kind,
+            max_units: self.input("", format!("{:.0}%", resource.max_units * 100.0), cx),
+            budget: resource.budget,
+            availability,
+            rate_tab: 0,
+            rates,
+            accrue_at: resource.accrue_at,
+            notes: self.make_input("", resource.notes.clone(), true, cx),
+            material_label: self.input("tonnes, sheets, litres", resource.material_label.clone(), cx),
+            generic: resource.generic,
+            active: resource.active,
+            booking: resource.booking,
+            // The plan's field definitions name a task's slots; a resource's
+            // slots keep their own names, Text1 and so on, as Project shows
+            // them until its resource fields are renamed.
+            custom: self.custom_rows(&resource.custom, &aop_core::custom::CustomFields::new(), cx),
+            adding: aop_core::custom::Slot::new(aop_core::custom::CustomKind::Text, 1),
+        }))
+    }
+
+    /// The rows of a Custom Fields tab: every field the plan has put to use,
+    /// and every slot this task or resource holds a value in, in slot order.
+    fn custom_rows(
+        &mut self,
+        values: &aop_core::custom::CustomValues,
+        fields: &aop_core::custom::CustomFields,
+        cx: &mut Context<Self>,
+    ) -> Vec<CustomRow> {
+        let mut slots: Vec<aop_core::custom::Slot> =
+            fields.values().filter(|field| field.is_in_use()).map(|field| field.slot).collect();
+        slots.extend(values.keys().copied());
+        slots.sort();
+        slots.dedup();
+        slots
+            .into_iter()
+            .map(|slot| {
+                let field = fields.get(&slot);
+                let was = values.get(&slot).cloned().unwrap_or_default();
+                CustomRow {
+                    slot,
+                    title: field.map_or_else(|| slot.default_title(), |field| field.title()),
+                    value: self.input("", was.clone(), cx),
+                    was,
+                    formula: field.is_some_and(|field| !field.formula.trim().is_empty()),
+                }
+            })
+            .collect()
+    }
+
+    /// The text fields of what is on screen, in the order they are laid out.
+    fn tab_order(&self) -> Vec<Entity<TextInput>> {
+        let Some((_, form)) = &self.open else { return Vec::new() };
+        match form {
+            Form::Task(f) => match f.tab {
+                0 => vec![
+                    f.name.clone(),
+                    f.duration.clone(),
+                    f.percent.clone(),
+                    f.priority.clone(),
+                    f.stop.clone(),
+                    f.resume.clone(),
+                ],
+                4 => vec![f.constraint_date.clone(), f.deadline.clone(), f.wbs.clone(), f.fixed_cost.clone()],
+                5 => vec![f.notes.clone()],
+                6 => f.custom.iter().filter(|row| !row.formula).map(|row| row.value.clone()).collect(),
+                _ => Vec::new(),
+            },
+            Form::Resource(f) => match f.tab {
+                0 => {
+                    let mut order = vec![
+                        f.name.clone(),
+                        f.initials.clone(),
+                        f.email.clone(),
+                        f.group.clone(),
+                        f.code.clone(),
+                        f.max_units.clone(),
+                    ];
+                    // The label box is only drawn for a material.
+                    if f.kind == ResourceKind::Material {
+                        order.push(f.material_label.clone());
+                    }
+                    for row in &f.availability {
+                        order.extend([row.from.clone(), row.to.clone(), row.units.clone()]);
+                    }
+                    order
+                }
+                1 => f.rates[f.rate_tab]
+                    .iter()
+                    .flat_map(|row| [row.from.clone(), row.standard.clone(), row.overtime.clone(), row.per_use.clone()])
+                    .collect(),
+                2 => vec![f.notes.clone()],
+                _ => f.custom.iter().map(|row| row.value.clone()).collect(),
+            },
+            Form::Project(f) => vec![f.name.clone(), f.start.clone(), f.status.clone()],
+            Form::Assign { new_name } => vec![new_name.clone()],
+            Form::Calendar(f) => {
+                let mut order = vec![f.holiday_name.clone(), f.holiday_from.clone(), f.holiday_to.clone()];
+                if f.importing && f.found.is_some() {
+                    order.push(f.first_input.clone());
+                    order.push(f.last_input.clone());
+                }
+                order
+            }
+            Form::Update(f) => vec![f.when.clone()],
+            Form::Drawing { text, width } => vec![text.clone(), width.clone()],
+            Form::Column { search } => vec![search.clone()],
+            Form::Custom(f) => {
+                let mut order = vec![f.name.clone(), f.values.clone(), f.formula.clone()];
+                order.extend(f.against.iter().cloned());
+                order
+            }
+            Form::Level(f) => vec![f.from.clone(), f.to.clone()],
+            Form::Assignment(f) => match f.tab {
+                0 => vec![f.work.clone(), f.units.clone(), f.delay.clone(), f.overtime.clone()],
+                1 => vec![f.actual_work.clone(), f.percent_work.clone(), f.actual_cost.clone()],
+                _ => vec![f.notes.clone()],
+            },
+            Form::Codes(f) => vec![f.alias.clone(), f.values.clone()],
+            Form::Wbs(f) => vec![f.prefix.clone()],
+            Form::External(f) => {
+                let mut order = vec![f.reference.clone(), f.label.clone(), f.when.clone()];
+                order.extend(f.dates.iter().map(|(_, input)| input.clone()));
+                order
+            }
+            Form::Bars { hex } => hex.iter().map(|(_, input)| input.clone()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Tab and Shift+Tab: the next or previous field, wrapping, and never
+    /// out of the dialog.
+    fn tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let order = self.tab_order();
+        if order.is_empty() {
+            return;
+        }
+        let at = order.iter().position(|input| input.focus_handle(cx).is_focused(window));
+        let next = match (at, back) {
+            (None, false) => 0,
+            (None, true) => order.len() - 1,
+            (Some(at), false) => (at + 1) % order.len(),
+            (Some(at), true) => (at + order.len() - 1) % order.len(),
+        };
+        let handle = order[next].focus_handle(cx);
+        window.focus(&handle, cx);
+        order[next].update(cx, |input, cx| input.select_everything(cx));
+    }
+
+    /// Enter in a single line field. Most fields mean "OK"; the few that sit
+    /// beside their own button (Add, a year, a date) mean that button.
+    fn submitted(&mut self, id: EntityId, cx: &mut Context<Self>) {
+        enum Then {
+            Nothing,
+            Confirm,
+            Close,
+            AddException,
+            AddExternal,
+        }
+        let state = self.state();
+        let then = match self.open.as_ref().map(|(_, form)| form) {
+            Some(Form::Assign { new_name }) if new_name.entity_id() == id => {
+                let name = new_name.read(cx).text().trim().to_string();
+                if !name.is_empty() {
+                    state.edit(cx, |s| s.add_resource(&name));
+                    new_name.update(cx, |input, cx| input.set_text("", cx));
+                }
+                Then::Nothing
+            }
+            // The year boxes settle as they are typed, so Enter has nothing
+            // left to do there.
+            Some(Form::Calendar(f)) => {
+                if [f.holiday_name.entity_id(), f.holiday_from.entity_id(), f.holiday_to.entity_id()].contains(&id) {
+                    Then::AddException
+                } else {
+                    Then::Nothing
+                }
+            }
+            Some(Form::External(f)) => {
+                if [f.reference.entity_id(), f.label.entity_id(), f.when.entity_id()].contains(&id) {
+                    Then::AddExternal
+                } else {
+                    Then::Nothing
+                }
+            }
+            // These write as they are typed, so Enter is only "done".
+            Some(Form::Drawing { .. }) | Some(Form::Custom(_)) | Some(Form::Bars { .. }) => Then::Close,
+            _ => Then::Confirm,
+        };
+        match then {
+            Then::Nothing => {}
+            Then::Confirm => self.confirm(cx),
+            Then::Close => self.dismiss(cx),
+            Then::AddException => self.add_exception(cx),
+            Then::AddExternal => self.add_external(cx),
+        }
+    }
+
+    /// Typing in a field. Most forms keep the text until OK; the ones that
+    /// change the plan as they go (the drawing, a custom field, a date that
+    /// is already recorded, a colour) write it here.
+    fn changed(&mut self, id: EntityId, cx: &mut Context<Self>) {
+        if matches!(self.open, Some((_, Form::Custom(_)))) {
+            self.custom_changed(id, cx);
+            return;
+        }
+        let state = self.state();
+        let Some((dialog, form)) = self.open.as_mut() else { return };
+        match form {
+            Form::Drawing { text, width } => {
+                let Dialog::FormatDrawing(drawing) = dialog.clone() else { return };
+                if text.entity_id() == id {
+                    let value = text.read(cx).text().to_string();
+                    state.edit(cx, |s| s.amend_drawing(drawing, move |d| d.text = value));
+                } else if width.entity_id() == id
+                    && let Ok(value) = width.read(cx).text().trim().parse::<f64>()
                 {
-                    let class = if tab() == index { "dlg-tab active" } else { "dlg-tab" };
-                    rsx! {
-                        button { key: "{label}", class: "{class}", onclick: move |_| tab.set(index), "{label}" }
+                    let value = value.clamp(0.0, 12.0);
+                    state.edit(cx, |s| s.amend_drawing(drawing, move |d| d.style.line_width = value));
+                }
+            }
+            Form::Calendar(f) => {
+                if f.first_input.entity_id() == id {
+                    if let Ok(year) = f.first_input.read(cx).text().trim().parse::<i32>() {
+                        f.first_year = year;
+                    }
+                } else if f.last_input.entity_id() == id
+                    && let Ok(year) = f.last_input.read(cx).text().trim().parse::<i32>()
+                {
+                    f.last_year = year;
+                }
+                cx.notify();
+            }
+            Form::External(f) => {
+                // A recorded date is written once it reads as a whole date,
+                // so a half typed one is not taken for a different day.
+                if let Some((entry, input)) = f.dates.iter().find(|(_, input)| input.entity_id() == id) {
+                    let typed = input.read(cx).text().trim().to_string();
+                    if typed.len() == 10
+                        && let Some(date) = parse_date(&typed)
+                    {
+                        let entry = *entry;
+                        state.edit(cx, |s| s.update_external(entry, |e| e.available = date));
+                    }
+                } else {
+                    // The Add button follows what is typed.
+                    cx.notify();
+                }
+            }
+            Form::Bars { hex } => {
+                if let Some((label, input)) = hex.iter().find(|(_, input)| input.entity_id() == id) {
+                    let typed = input.read(cx).text().trim().to_string();
+                    // Only a whole #rrggbb is written: that is the form the
+                    // plan stores, and a half typed one is not a colour.
+                    if typed.len() == 7 && typed.starts_with('#') && crate::theme::parse_colour(&typed).is_some() {
+                        let label = label.clone();
+                        state.edit(cx, |s| s.set_bar_colour(&label, &typed));
                     }
                 }
             }
+            // The preview and the lookup table's problems follow what is typed.
+            Form::Column { .. } | Form::Codes(_) | Form::Wbs(_) => cx.notify(),
+            _ => {}
         }
-        div { class: "dlg-body", style: "min-height: 260px;",
-            match tab() {
-                // ---- General --------------------------------------------
-                0 => rsx! {
-                    div { class: "form-row",
-                        label { "Name" }
-                        input { class: "grow", value: "{name}", oninput: move |e| name.set(e.value()) }
+    }
+
+    /// What Enter means with nothing more particular to do: the dialog's
+    /// primary button. Dialogs whose primary button destroys something
+    /// (replacing a file, going back to a version, installing) leave Enter
+    /// alone, so a stray key is never the thing that answered.
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        let state = self.state();
+        let Some((dialog, _)) = &self.open else { return };
+        match dialog.clone() {
+            Dialog::TaskInformation(_) => self.apply_task(cx),
+            Dialog::ResourceInformation { .. } => self.apply_resource(cx),
+            Dialog::ProjectInformation => self.apply_project(cx),
+            Dialog::UpdateProject => self.apply_update(cx),
+            Dialog::LevelingOptions => self.apply_leveling(false, cx),
+            Dialog::ClearLeveling => self.apply_clear_leveling(cx),
+            Dialog::SetBaseline => self.apply_baseline(false, cx),
+            Dialog::ClearBaseline => self.apply_baseline(true, cx),
+            Dialog::AssignmentInformation { .. } => self.apply_assignment(cx),
+            Dialog::OutlineCodes => self.apply_outline_codes(cx),
+            Dialog::WbsCode => self.apply_wbs_mask(cx),
+            Dialog::UnsavedChanges(action) => state.edit(cx, |s| s.save_then(action)),
+            Dialog::Recover(found) => state.edit(cx, |s| s.recover(found)),
+            Dialog::TemplatePreview(id) => {
+                if matches!(self.open, Some((_, Form::Template { .. }))) {
+                    state.edit(cx, |s| {
+                        s.dialog = None;
+                        s.guard(PendingAction::NewFromTemplate(id));
+                    });
+                } else {
+                    self.dismiss(cx);
+                }
+            }
+            Dialog::FixIssue => {
+                let remedy = state.read(cx).remedy();
+                match remedy {
+                    Some(remedy) => state.edit(cx, |s| s.apply_remedy(&remedy)),
+                    None => self.dismiss(cx),
+                }
+            }
+            Dialog::InsertColumn(at) => {
+                if let Some(field) = self.first_column_match(cx) {
+                    state.edit(cx, |s| {
+                        s.insert_column(at, crate::state::ColumnKey::Core(field));
+                        s.dialog = None;
+                    });
+                }
+            }
+            Dialog::OpenLink(share) => {
+                if state.read(cx).working.is_none() {
+                    crate::collaborate::open_link(&state, cx, share);
+                }
+            }
+            Dialog::FreshCopy { .. } => {
+                if state.read(cx).working.is_none() {
+                    crate::collaborate::fresh_copy(&state, cx);
+                }
+            }
+            Dialog::SyncBehind { head, differences, changes, replayed, asked, .. } => {
+                crate::collaborate::accept_incoming(&state, cx, head, differences, changes, replayed, asked);
+            }
+            Dialog::ConfirmOverwrite { .. } | Dialog::RestoreVersion(_) | Dialog::UpdateAvailable => {}
+            Dialog::ChangeWorkingTime => {
+                let importing = matches!(&self.open, Some((_, Form::Calendar(f))) if f.importing);
+                if !importing {
+                    self.dismiss(cx);
+                }
+            }
+            _ => self.dismiss(cx),
+        }
+    }
+
+    // ---------------------------------------------------------- appliers
+
+    fn apply_task(&mut self, cx: &mut Context<Self>) {
+        let Some((_, Form::Task(f))) = &self.open else { return };
+        let row = f.row;
+        let new_name = f.name.read(cx).text().to_string();
+        let new_duration = f.duration.read(cx).text().to_string();
+        let new_percent = f.percent.read(cx).text().to_string();
+        let new_notes = f.notes.read(cx).text().to_string();
+        let new_constraint = f.constraint;
+        let new_constraint_date = f.constraint_date.read(cx).text().to_string();
+        let new_deadline = f.deadline.read(cx).text().to_string();
+        let (new_mode, new_calendar, new_ignore) = (f.mode, f.calendar.clone(), f.ignore_resource_calendars);
+        let new_priority = f.priority.read(cx).text().trim().parse::<u16>().ok();
+        let (new_stop, new_resume) = (parse_date(f.stop.read(cx).text()), parse_date(f.resume.read(cx).text()));
+        let (new_type, new_effort) = (f.task_type, f.effort_driven);
+        let new_wbs = f.wbs.read(cx).text().trim().to_string();
+        let wbs_typed = new_wbs != f.wbs_was;
+        let new_fixed_cost = money(f.fixed_cost.read(cx).text()).ok();
+        let new_accrual = f.fixed_cost_accrual;
+        let (new_active, new_hide_bar, new_rollup) = (f.active, f.hide_bar, f.rollup);
+        let (new_milestone, new_ev_method) = (f.marked_milestone, f.earned_value_method);
+        let new_custom = typed_custom(&f.custom, cx);
+        self.shared.state.edit(cx, |writer| {
+            writer.checkpoint_unscripted();
+            // Held to the plan's mask, so a code it refuses is said and left
+            // alone while everything else on the dialog still goes in.
+            if wbs_typed
+                && let Err(problem) = aop_core::outline_code::set_wbs_code(&mut writer.project, row, &new_wbs, true)
+            {
+                writer.note(format!("WBS code not changed: {problem}."));
+            }
+            let units = writer.project.duration_units();
+            if let Some(target) = writer.project.tasks.get_mut(row) {
+                target.name = new_name;
+                if let Some((minutes, estimated)) =
+                    aop_core::parse_duration_with(&new_duration, aop_core::DurationUnit::Days, units)
+                {
+                    target.duration_minutes = minutes;
+                    target.estimated = estimated;
+                }
+                if let Ok(value) = new_percent.trim_end_matches('%').trim().parse::<f64>() {
+                    target.percent_complete = value.clamp(0.0, 100.0) as u8;
+                }
+                target.notes = new_notes;
+                target.mode = new_mode;
+                target.constraint = new_constraint;
+                target.constraint_date =
+                    if new_constraint.needs_date() { parse_date(&new_constraint_date) } else { None };
+                target.deadline = parse_date(&new_deadline);
+                target.calendar = new_calendar;
+                target.ignore_resource_calendars = new_ignore;
+                if let Some(priority) = new_priority {
+                    target.priority = priority.min(aop_core::MAX_PRIORITY);
+                }
+                target.stop = new_stop;
+                target.resume = new_resume;
+                target.task_type = new_type;
+                target.effort_driven = new_effort;
+                if let Some(cost) = new_fixed_cost {
+                    target.fixed_cost = cost;
+                }
+                target.fixed_cost_accrual = new_accrual;
+                target.active = new_active;
+                target.hide_bar = new_hide_bar;
+                target.rollup = new_rollup;
+                target.marked_milestone = new_milestone;
+                target.earned_value_method = new_ev_method;
+            }
+            // A value outside a field's lookup list is said and left out,
+            // as a cell in the grid refuses it, and the rest still goes in.
+            for (slot, value) in new_custom {
+                let refused = writer.project.custom_fields.get(&slot).filter(|field| !field.accepts(&value)).map(|field| field.title());
+                if let Some(title) = refused {
+                    writer.note(format!("{title} not changed: \u{201c}{value}\u{201d} is not in its list."));
+                } else if let Some(target) = writer.project.tasks.get_mut(row) {
+                    put_custom_value(&mut target.custom, slot, value);
+                }
+            }
+            writer.reschedule();
+            writer.dialog = None;
+        });
+    }
+
+    /// Assignment Information from the Resources tab. The task's own edits
+    /// are kept first, as Project keeps them when one dialog opens another.
+    fn open_assignment(&mut self, row: usize, resource: aop_core::ResourceId, cx: &mut Context<Self>) {
+        self.apply_task(cx);
+        self.shared.state.edit(cx, |s| s.dialog = Some(Dialog::AssignmentInformation { row, resource }));
+    }
+
+    /// Resource Information's Custom Fields tab: a box for the slot picked,
+    /// empty, so typing into it gives the resource a value there.
+    fn add_custom_row(&mut self, cx: &mut Context<Self>) {
+        let slot = match &self.open {
+            Some((_, Form::Resource(f))) if !f.custom.iter().any(|row| row.slot == f.adding) => f.adding,
+            _ => return,
+        };
+        let value = self.input("", "", cx);
+        if let Some((_, Form::Resource(f))) = &mut self.open {
+            f.custom.push(CustomRow { slot, title: slot.default_title(), value, was: String::new(), formula: false });
+            f.custom.sort_by_key(|row| row.slot);
+        }
+        cx.notify();
+    }
+
+    fn apply_resource(&mut self, cx: &mut Context<Self>) {
+        let Some((_, Form::Resource(f))) = &self.open else { return };
+        let row = f.row;
+        let read = |input: &Entity<TextInput>| input.read(cx).text().to_string();
+        let (new_name, new_initials, new_email) = (read(&f.name), read(&f.initials), read(&f.email));
+        let (new_group, new_code, new_kind) = (read(&f.group), read(&f.code), f.kind);
+        let (new_units, new_notes) = (read(&f.max_units), read(&f.notes));
+        let (new_budget, new_accrue) = (f.budget, f.accrue_at);
+        let new_rates = std::array::from_fn(|table| {
+            let rows: Vec<[String; 4]> = f.rates[table]
+                .iter()
+                .map(|row| rates::texts([&row.from, &row.standard, &row.overtime, &row.per_use], cx))
+                .collect();
+            rates::read_rates(&rows)
+        });
+        let availability: Vec<[String; 3]> =
+            f.availability.iter().map(|row| rates::texts([&row.from, &row.to, &row.units], cx)).collect();
+        let new_availability = rates::read_availability(&availability);
+        let new_label = read(&f.material_label).trim().to_string();
+        let (new_generic, new_active, new_booking) = (f.generic, f.active, f.booking);
+        let new_custom = typed_custom(&f.custom, cx);
+        self.shared.state.edit(cx, |writer| {
+            writer.checkpoint_unscripted();
+            if let Some(target) = writer.project.resources.get_mut(row) {
+                target.name = new_name;
+                target.initials = new_initials;
+                target.email = new_email;
+                target.group = new_group;
+                target.code = new_code;
+                target.kind = new_kind;
+                if let Ok(units) = new_units.trim_end_matches('%').trim().parse::<f64>() {
+                    // Typed as a percentage because that is how the sheet shows it.
+                    target.max_units = (units / 100.0).max(0.0);
+                }
+                rates::store_rates(target, new_rates);
+                target.accrue_at = new_accrue;
+                target.budget = new_budget;
+                target.availability = new_availability;
+                target.notes = new_notes;
+                // Only a material is counted in anything, so the label is
+                // kept for a material alone, as Project greys it out for the
+                // other two.
+                target.material_label = if new_kind == ResourceKind::Material { new_label } else { String::new() };
+                target.generic = new_generic;
+                target.active = new_active;
+                target.booking = new_booking;
+                for (slot, value) in new_custom {
+                    put_custom_value(&mut target.custom, slot, value);
+                }
+            }
+            writer.reschedule();
+            writer.dialog = None;
+        });
+    }
+
+    fn apply_project(&mut self, cx: &mut Context<Self>) {
+        let Some((_, Form::Project(f))) = &self.open else { return };
+        let new_name = f.name.read(cx).text().to_string();
+        let new_start = parse_date(f.start.read(cx).text());
+        let new_from = f.schedule_from;
+        let new_status = parse_date(f.status.read(cx).text());
+        self.shared.state.edit(cx, |writer| {
+            writer.checkpoint_unscripted();
+            writer.project.name = new_name;
+            if let Some(date) = new_start {
+                writer.project.start_date = date;
+            }
+            writer.project.schedule_from = new_from;
+            writer.project.status_date = new_status;
+            writer.reschedule();
+            writer.dialog = None;
+        });
+    }
+
+    fn apply_update(&mut self, cx: &mut Context<Self>) {
+        let Some((_, Form::Update(f))) = &self.open else { return };
+        let state = self.state();
+        let Some(date) = parse_date(f.when.read(cx).text()) else {
+            state.edit(cx, |s| s.note("That date could not be read. Use YYYY-MM-DD."));
+            return;
+        };
+        let mut options = if f.rescheduling {
+            let options = UpdateOptions::reschedule_after(date);
+            if f.move_manual { options.moving_manually_scheduled() } else { options }
+        } else {
+            let options = UpdateOptions::complete_through(date);
+            if f.whole_only { options.whole_tasks_only() } else { options }
+        };
+        if f.selected_only {
+            let rows = state.read(cx).selection.clone();
+            options = options.for_rows(rows);
+        }
+        state.edit(cx, |s| s.update_project(options));
+    }
+
+    fn add_external(&mut self, cx: &mut Context<Self>) {
+        let Some((_, Form::External(f))) = &self.open else { return };
+        let reference = f.reference.read(cx).text().to_string();
+        let label = f.label.read(cx).text().to_string();
+        if reference.trim().is_empty() {
+            return;
+        }
+        let Some(date) = parse_date(f.when.read(cx).text()) else { return };
+        let (reference_input, label_input) = (f.reference.clone(), f.label.clone());
+        self.shared.state.edit(cx, |s| {
+            s.add_external(&reference, &label, date);
+        });
+        reference_input.update(cx, |input, cx| input.set_text("", cx));
+        label_input.update(cx, |input, cx| input.set_text("", cx));
+    }
+
+    /// The first field the search matches that is not already a column.
+    fn first_column_match(&self, cx: &App) -> Option<Field> {
+        let Some((_, Form::Column { search })) = &self.open else { return None };
+        let needle = search.read(cx).text().to_lowercase();
+        let shown: Vec<Field> = self.shared.state.read(cx).columns.iter().filter_map(ColumnSpec::field).collect();
+        FieldGroup::ORDER
+            .iter()
+            .flat_map(|group| Field::ALL.iter().copied().filter(move |f| f.group() == *group))
+            .filter(|f| field_matches(*f, &needle))
+            .find(|f| !shown.contains(f))
+    }
+
+    /// A listener that changes the open form and redraws.
+    fn on_form<E: 'static, F: Fn(&mut Form, &mut Context<Self>) + 'static>(
+        cx: &mut Context<Self>,
+        change: F,
+    ) -> impl Fn(&E, &mut Window, &mut App) + 'static + use<E, F> {
+        let this = cx.entity().downgrade();
+        move |_: &E, _, cx| {
+            let _ = this.update(cx, |this, cx| {
+                if let Some((_, form)) = &mut this.open {
+                    change(form, cx);
+                }
+                cx.notify();
+            });
+        }
+    }
+
+    /// The same for a control that hands over a chosen value.
+    fn on_pick<F: Fn(&mut Form, &str, &mut Context<Self>) + 'static>(
+        cx: &mut Context<Self>,
+        change: F,
+    ) -> impl Fn(&str, &mut Window, &mut App) + 'static + use<F> {
+        let this = cx.entity().downgrade();
+        move |value, _, cx| {
+            let _ = this.update(cx, |this, cx| {
+                if let Some((_, form)) = &mut this.open {
+                    change(form, value, cx);
+                }
+                cx.notify();
+            });
+        }
+    }
+
+    /// The same for a tick box row, which hands over nothing.
+    fn on_toggle<F: Fn(&mut Form) + 'static>(
+        cx: &mut Context<Self>,
+        change: F,
+    ) -> impl Fn(&mut Window, &mut App) + 'static + use<F> {
+        let this = cx.entity().downgrade();
+        move |_, cx| {
+            let _ = this.update(cx, |this, cx| {
+                if let Some((_, form)) = &mut this.open {
+                    change(form);
+                }
+                cx.notify();
+            });
+        }
+    }
+}
+
+impl Render for DialogHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(dialog) = self.shared.state.read(cx).dialog.clone() else {
+            // The workspace only mounts the host while a dialog is up; this
+            // is the frame it closes on, and the form goes with it.
+            self.open = None;
+            self.subscriptions.clear();
+            return div().into_any_element();
+        };
+        if let Some(view) = crate::extra_dialogs::take_over(&dialog, &self.shared, cx) {
+            self.open = None;
+            return view;
+        }
+        if self.open.as_ref().is_none_or(|(built_for, _)| *built_for != dialog) {
+            self.subscriptions.clear();
+            self.open = None;
+            let form = self.build(&dialog, window, cx);
+            self.open = Some((dialog.clone(), form));
+            // The first field takes the keyboard, or the dialog itself when
+            // it has none, so Enter and Escape answer it straight away.
+            let first = self.tab_order().into_iter().next().map(|input| input.focus_handle(cx));
+            let handle = first.unwrap_or_else(|| self.focus.clone());
+            window.defer(cx, move |window, cx| window.focus(&handle, cx));
+        }
+
+        if let Some(back) = self.tab_pending.take() {
+            self.tab(back, window, cx);
+        }
+
+        let Some((built_for, mut form)) = self.open.take() else {
+            return div().into_any_element();
+        };
+        let shape = self.shape(&built_for, &mut form, window, cx);
+        self.open = Some((built_for, form));
+
+        let c = *cx.colours();
+        let Shape { title, width, tabs, body, foot } = shape;
+        let content = div()
+            .id("dialog-content")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::workspace::Cancel, _, cx| this.dismiss(cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let keys = &event.keystroke;
+                let plain = !(keys.modifiers.control || keys.modifiers.alt || keys.modifiers.platform);
+                match keys.key.as_str() {
+                    "enter" if plain => {
+                        this.confirm(cx);
+                        cx.stop_propagation();
                     }
-                    div { class: "form-row",
-                        label { "Duration" }
-                        input { value: "{duration}", disabled: is_summary,
-                            oninput: move |e| duration.set(e.value()) }
-                        label { style: "width: auto; margin-left: 12px;", "Percent complete" }
-                        input { style: "width: 70px;", value: "{percent}",
-                            oninput: move |e| percent.set(e.value()) }
+                    "tab" if plain => {
+                        this.tab(keys.modifiers.shift, window, cx);
+                        cx.stop_propagation();
                     }
-                    div { class: "form-row",
-                        label { "Schedule mode" }
-                        Dropdown {
-                            value: mode().label().to_string(),
-                            options: vec![
+                    _ => {}
+                }
+            }))
+            // The modal pads its body; the tab strip and the button row run
+            // edge to edge as `.dlg-tabs` and `.dlg-foot` did, so the padding
+            // is taken back here and given to the body alone.
+            .m(px(-16.0))
+            .flex()
+            .flex_col()
+            .text_size(px(text::BODY))
+            .text_color(c.ink)
+            .children(tabs)
+            .child(div().p(px(16.0)).child(body))
+            .when(!foot.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .px(px(14.0))
+                        .py(px(11.0))
+                        .border_t_1()
+                        .border_color(c.line)
+                        .bg(c.surface_2)
+                        .children(foot),
+                )
+            });
+        let state = self.state();
+        crate::floating::modal(
+            "dialog",
+            title,
+            width,
+            content,
+            move |_, cx| state.edit(cx, |s| s.dialog = None),
+            cx,
+        )
+        .into_any_element()
+    }
+}
+
+// ------------------------------------------------------------- the dialogs
+
+impl DialogHost {
+    fn shape(&mut self, dialog: &Dialog, form: &mut Form, window: &mut Window, cx: &mut Context<Self>) -> Shape {
+        if let Form::Gone { title, body } = form {
+            return self.message_box(title, body, cx);
+        }
+        match dialog {
+            Dialog::TaskInformation(_) => self.task_information(form, cx),
+            Dialog::ResourceInformation { .. } => self.resource_information(form, cx),
+            Dialog::ProjectInformation => self.project_information(form, cx),
+            Dialog::AssignResources => self.assign_resources(form, cx),
+            Dialog::ChangeWorkingTime => self.change_working_time(form, cx),
+            Dialog::UpdateProject => self.update_project(form, cx),
+            Dialog::LevelingOptions => self.leveling_options(form, cx),
+            Dialog::ClearLeveling => self.clear_leveling_dialog(form, cx),
+            Dialog::SetBaseline => self.set_baseline_dialog(form, cx),
+            Dialog::ClearBaseline => self.clear_baseline_dialog(form, cx),
+            Dialog::AssignmentInformation { .. } => self.assignment_information(form, cx),
+            Dialog::OutlineCodes => self.outline_codes(form, cx),
+            Dialog::WbsCode => self.wbs_code_definition(form, cx),
+            Dialog::TextStyles => self.text_styles(form, window, cx),
+            Dialog::Layout => self.layout(cx),
+            Dialog::FormatDrawing(id) => self.format_drawing(*id, form, cx),
+            Dialog::InsertSubproject => self.insert_subproject(form, cx),
+            Dialog::LinksBetweenProjects => self.links_between_projects(cx),
+            Dialog::History => self.history(cx),
+            Dialog::AiConsent => self.ai_consent(cx),
+            Dialog::AiSession => self.ai_session(cx),
+            Dialog::TemplatePreview(id) => self.template_preview(id, form, cx),
+            Dialog::CustomizeQat => self.customize_qat(cx),
+            Dialog::BarStyles => self.bar_styles(form, window, cx),
+            Dialog::FixIssue => self.fix_issue(cx),
+            Dialog::InsertColumn(at) => self.insert_column(*at, form, cx),
+            Dialog::CustomFields => self.custom_fields(form, cx),
+            Dialog::ExternalDependencies => self.external_dependencies(form, window, cx),
+            Dialog::UnsavedChanges(action) => self.unsaved_changes(action, cx),
+            Dialog::Recover(found) => self.recover(found, cx),
+            Dialog::SyncBehind { head, sentence, differences, changes, replayed, asked, more } => {
+                let behind = Behind {
+                    head: *head,
+                    sentence,
+                    differences,
+                    changes,
+                    replayed: *replayed,
+                    asked: *asked,
+                    more: *more,
+                };
+                self.sync_behind(behind, cx)
+            }
+            Dialog::SyncAhead { head, cursor } => self.sync_ahead(*head, *cursor, cx),
+            Dialog::OpenLink(share) => self.open_link(share, cx),
+            Dialog::FreshCopy { why } => self.fresh_copy(why, cx),
+            Dialog::RestoreVersion(index) => self.restore_version(*index, cx),
+            Dialog::HealthCheck => self.health_check(cx),
+            Dialog::UpdateAvailable => self.update_available(cx),
+            Dialog::ConfirmOverwrite { path, beside } => self.confirm_overwrite(path, beside, cx),
+            Dialog::Message { title, body } => self.message_box(title, body, cx),
+            // Drawn by `extra_dialogs`, which `render` hands them to first.
+            Dialog::PertEntry
+            | Dialog::PertWeights
+            | Dialog::ScheduleRisk
+            | Dialog::FindReplace { .. }
+            | Dialog::Filters
+            | Dialog::Groups
+            | Dialog::UpdateTasks
+            | Dialog::MoveProject
+            | Dialog::MoveTasks
+            | Dialog::StatusDate
+            | Dialog::GoTo
+            | Dialog::SortBy
+            | Dialog::Tables
+            | Dialog::TableDefinition
+            | Dialog::Views
+            | Dialog::ViewDefinition
+            | Dialog::Timescale
+            | Dialog::Gridlines
+            | Dialog::ProgressLines
+            | Dialog::Organizer
+            | Dialog::ShareResources
+            | Dialog::CompareProjects
+            | Dialog::NewReport
+            | Dialog::PasteSpecial
+            | Dialog::Hyperlink
+            | Dialog::AutoCorrect
+            | Dialog::PageSetup
+            | Dialog::MacroSecurity => self.message_box("", "", cx),
+            Dialog::RecurringTask(_) | Dialog::FieldSettings(_) => { let (title, width, body) = crate::taskdialogs::hosted(dialog, &self.shared, window, cx); Shape::new(title, width, body) }
+        }
+    }
+
+    /// Cancel, which every dialog with edits offers.
+    fn cancel_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("dlg-cancel", "Cancel").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx)))
+    }
+
+    /// The one button of a dialog that only shows things.
+    fn close_button(&self, label: &'static str, cx: &mut Context<Self>) -> Button {
+        Button::new("dlg-close", label)
+            .primary()
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx)))
+    }
+
+    // ---------------------------------------------------- message boxes
+
+    fn message_box(&mut self, title: &str, body: &str, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let body = div()
+            .flex()
+            .gap(px(12.0))
+            .items_start()
+            .child(crate::icons::icon("warning", 28.0, cx).text_color(c.contextual).flex_none())
+            .child(div().flex_1().min_w_0().line_height(px(18.0)).child(body.to_string()));
+        Shape::new(title.to_string(), 470.0, body).foot(self.close_button("OK", cx))
+    }
+
+    /// Ask what to do with unsaved work before something throws it away.
+    ///
+    /// The wording names the plan and what is about to happen, because the
+    /// whole point of the question is that the answer is not recoverable:
+    /// Don't Save cannot be undone once the plan is gone.
+    fn unsaved_changes(&mut self, action: &PendingAction, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let (name, saved_to) = {
+            let s = self.shared.state.read(cx);
+            (s.project.name.clone(), s.file_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default())
+        };
+        let what = action.describe();
+        let body = div()
+            .flex()
+            .gap(px(14.0))
+            .items_start()
+            .child(crate::icons::icon("warning", 28.0, cx).text_color(c.contextual).flex_none())
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .line_height(px(19.0))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).mb(px(4.0)).child(format!("Save changes to \"{name}\"?")))
+                    .child(
+                        div()
+                            .text_color(c.ink_soft)
+                            .text_size(px(12.0))
+                            .child("Your changes will be lost if you continue without saving."),
+                    )
+                    .when(!saved_to.is_empty(), |d| {
+                        d.child(div().text_color(c.ink_faint).text_size(px(11.0)).mt(px(6.0)).child(saved_to))
+                    }),
+            );
+        // Each button owns its own copy, since a click handler outlives this
+        // render.
+        let (state, discard, save) = (self.state(), action.clone(), action.clone());
+        let save_state = state.clone();
+        Shape::new("Alterion Open Project", 470.0, body)
+            .foot(
+                Button::new("unsaved-cancel", format!("Cancel {what}"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx))),
+            )
+            .foot(
+                Button::new("unsaved-discard", "Don't Save")
+                    .danger()
+                    .on_click(move |_, _, cx| state.edit(cx, |s| s.carry_out(discard.clone()))),
+            )
+            .foot(
+                Button::new("unsaved-save", "Save")
+                    .primary()
+                    .on_click(move |_, _, cx| save_state.edit(cx, |s| s.save_then(save.clone()))),
+            )
+    }
+
+    /// The question an AI assistant's first connection of a session asks.
+    ///
+    /// Nothing about the plan has been read when this is on screen: the
+    /// endpoint holds the assistant's calls until it is answered. Closing it
+    /// any other way than with a button is a no, which the timer in `mcp`
+    /// sees and passes on.
+    fn ai_consent(&mut self, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let body = div()
+            .flex()
+            .gap(px(14.0))
+            .items_start()
+            .child(crate::icons::icon("account", 28.0, cx).text_color(c.accent).flex_none())
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .line_height(px(19.0))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .mb(px(4.0))
+                            .child("An AI assistant wants to read and edit your plans in Alterion Open Project."),
+                    )
+                    .child(div().text_color(c.ink_soft).text_size(px(12.0)).child(
+                        "It connected from this computer. Everything it changes appears as you watch, can be undone, \
+                         and is recorded in the change log as \"AI assistant\".",
+                    )),
+            );
+        let (always_state, session_state) = (self.state(), self.state());
+        Shape::new("AI assistant", 500.0, body)
+            .foot(Button::new("ai-deny", "Deny").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                crate::mcp::answer(crate::mcp::Decision::Deny);
+                this.dismiss(cx);
+            })))
+            .foot(Button::new("ai-always", "Always allow").on_click(move |_, _, cx| {
+                crate::mcp::answer(crate::mcp::Decision::AllowAlways);
+                always_state.edit(cx, |s| {
+                    s.ai_always_allow = true;
+                    s.dialog = None;
+                });
+            }))
+            .foot(Button::new("ai-session", "Allow for this session").primary().on_click(move |_, _, cx| {
+                crate::mcp::answer(crate::mcp::Decision::AllowSession);
+                session_state.edit(cx, |s| s.dialog = None);
+            }))
+    }
+
+    /// What the "AI connected" chip in the title bar opens.
+    fn ai_session(&mut self, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let body = div()
+            .line_height(px(19.0))
+            .child(div().font_weight(FontWeight::SEMIBOLD).mb(px(4.0)).child("An AI assistant is connected."))
+            .child(div().text_color(c.ink_soft).text_size(px(12.0)).child(
+                "It can read and edit the open plan. Disconnecting closes its connection; if it connects again, \
+                 you are asked again, unless you chose Always allow.",
+            ));
+        Shape::new("AI assistant", 440.0, body)
+            .foot(
+                Button::new("ai-keep", "Keep connected")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx))),
+            )
+            .foot(Button::new("ai-disconnect", "Disconnect").danger().on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    crate::mcp::disconnect();
+                    this.dismiss(cx);
+                },
+            )))
+    }
+
+    /// Offer back work left behind by a session that never finished.
+    ///
+    /// The offer is deliberately not automatic. Loading it without asking
+    /// would replace whatever the user opened the application to look at, and
+    /// a snapshot is not necessarily the version they want.
+    fn recover(&mut self, found: &crate::recovery::Recovered, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let origin = found
+            .origin
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "a plan that was never saved".into());
+        let body = div()
+            .flex()
+            .gap(px(14.0))
+            .items_start()
+            .child(crate::icons::icon("history", 28.0, cx).text_color(c.accent_bright).flex_none())
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .line_height(px(19.0))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .mb(px(4.0))
+                            .child(format!("\"{}\" was not saved before it closed.", found.name)),
+                    )
+                    .child(div().text_color(c.ink_soft).text_size(px(12.0)).child(
+                        "A snapshot of it was kept. Opening it brings the changes back unsaved, so you choose where they go.",
+                    ))
+                    .child(div().text_color(c.ink_faint).text_size(px(11.0)).mt(px(6.0)).child(format!("From {origin}"))),
+            );
+        let (state, take, drop) = (self.state(), found.clone(), found.clone());
+        let drop_state = state.clone();
+        Shape::new("Recover unsaved work", 470.0, body)
+            .foot(Button::new("recover-discard", "Discard").danger().on_click(move |_, _, cx| {
+                crate::recovery::clear(&drop.snapshot);
+                drop_state.edit(cx, |s| s.dialog = None);
+            }))
+            .foot(
+                Button::new("recover-take", "Recover")
+                    .primary()
+                    .on_click(move |_, _, cx| state.edit(cx, |s| s.recover(take.clone()))),
+            )
+    }
+
+    /// Saving would write over a file that is already there.
+    ///
+    /// Three answers rather than two. Replacing is what somebody usually
+    /// means when they type a name that already exists, but not always, and
+    /// the way out has to be as easy as the way through or people stop
+    /// reading the question. The suggested name is worked out before the
+    /// question is asked, so the button can say exactly what it will do
+    /// rather than promising to pick something.
+    fn confirm_overwrite(&mut self, path: &std::path::Path, beside: &std::path::Path, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let name_of = |p: &std::path::Path| {
+            p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.display().to_string())
+        };
+        let existing = name_of(path);
+        let suggested = name_of(beside);
+        let folder = path.parent().map(|dir| dir.display().to_string()).unwrap_or_default();
+        // Only offered when a free name was actually found. A folder holding
+        // every numbered name up to the bound is stranger than the question
+        // itself, and a button that might not work is worse than one fewer.
+        let can_keep_both = beside != path;
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .line_height(px(18.0))
+            .child(div().text_color(c.ink_soft).text_size(px(11.0)).child(format!("In {folder}.")))
+            .child("Replacing it cannot be undone: the file on disk is gone, whatever is in this plan.")
+            .when(can_keep_both, |d| {
+                d.child(div().text_color(c.ink_soft).text_size(px(11.0)).child(format!("Keeping both saves as {suggested}.")))
+            });
+        let mut shape = Shape::new(format!("{existing} already exists"), 460.0, body)
+            .foot(self.cancel_button(cx))
+            .spacer();
+        if can_keep_both {
+            let (state, beside) = (self.state(), beside.to_path_buf());
+            shape = shape.foot(Button::new("overwrite-beside", format!("Save as {suggested}")).on_click(
+                move |_, _, cx| {
+                    state.edit(cx, |s| {
+                        s.dialog = None;
+                        s.save_to(beside.clone());
+                    })
+                },
+            ));
+        }
+        let (state, path) = (self.state(), path.to_path_buf());
+        shape.foot(Button::new("overwrite-replace", "Replace").danger().on_click(move |_, _, cx| {
+            state.edit(cx, |s| {
+                s.dialog = None;
+                s.save_to(path.clone());
+            })
+        }))
+    }
+
+    // ------------------------------------------------- task information
+
+    fn task_information(&mut self, form: &mut Form, cx: &mut Context<Self>) -> Shape {
+        let Form::Task(f) = form else { return self.message_box("Task Information", "", cx) };
+        let c = *cx.colours();
+        let row = f.row;
+        let (currency, is_summary, calendar_choices, live) = {
+            let s = self.shared.state.read(cx);
+            // An empty name is what "the project's" is stored as, so the
+            // picker offers it under the project calendar's own name rather
+            // than blank.
+            let mut choices = vec![Choice::new("", format!("Project calendar ({})", s.project.calendar.name))];
+            for calendar in s.project.calendars.iter() {
+                choices.push(Choice::plain(calendar.name.clone()));
+            }
+            (
+                s.project.currency_symbol.clone(),
+                s.project.is_summary(row),
+                choices,
+                s.project.tasks.get(row).map(|t| t.scheduled),
+            )
+        };
+
+        let tabs = tab_strip(
+            "task-tab",
+            &["General", "Predecessors", "Successors", "Resources", "Advanced", "Notes", "Custom Fields"],
+            f.tab,
+            |index| {
+                Self::on_form(cx, move |form, _| {
+                    if let Form::Task(f) = form {
+                        f.tab = index;
+                    }
+                })
+            },
+            c,
+        );
+
+        let body: AnyElement = match f.tab {
+            // ---- General ----
+            0 => {
+                let duration = if is_summary {
+                    shown(f.duration.read(cx).text().to_string(), c).into_any_element()
+                } else {
+                    f.duration.clone().into_any_element()
+                };
+                let mut grid = Vec::new();
+                if let Some(scheduled) = live {
+                    grid = vec![
+                        ("Start", format_date(scheduled.start)),
+                        ("Finish", format_date(scheduled.finish)),
+                        ("Total slack", format_duration(scheduled.total_slack_minutes.abs())),
+                        ("Critical", if scheduled.critical { "Yes".into() } else { "No".into() }),
+                        ("Work", format_work(scheduled.work_minutes)),
+                        ("Cost", format!("{currency}{:.2}", scheduled.cost)),
+                    ];
+                }
+                div()
+                    .child(form_row("Name", c).child(grow(f.name.clone())))
+                    .child(
+                        form_row("Duration", c)
+                            .child(div().w(px(150.0)).child(duration))
+                            .child(inline_label("Percent complete", c))
+                            .child(div().w(px(70.0)).child(f.percent.clone())),
+                    )
+                    .child(
+                        form_row("Priority", c)
+                            .child(div().w(px(70.0)).child(f.priority.clone()))
+                            .child(unit("0 to 1000; 1000 is never levelled".into(), c)),
+                    )
+                    .child(
+                        form_row("Stop", c)
+                            .child(div().w(px(130.0)).child(f.stop.clone()))
+                            .child(inline_label("Resume", c))
+                            .child(div().w(px(130.0)).child(f.resume.clone())),
+                    )
+                    .child(
+                        form_row("Schedule mode", c).child(
+                            Select::new("task-mode", f.mode.label(), vec![
                                 Choice::plain(TaskMode::Auto.label()),
                                 Choice::plain(TaskMode::Manual.label()),
-                            ],
-                            width: 0.0, large: true, disabled: false,
-                            on_pick: move |picked: String| {
-                                mode.set(if picked == TaskMode::Manual.label() { TaskMode::Manual } else { TaskMode::Auto });
-                            },
-                        }
-                    }
-                    div { class: "info-grid", style: "margin-top: 16px;",
-                        div { class: "k", "Start" }        div { "{format_date(task.scheduled.start)}" }
-                        div { class: "k", "Finish" }       div { "{format_date(task.scheduled.finish)}" }
-                        div { class: "k", "Total slack" }  div { "{format_duration(task.scheduled.total_slack_minutes.abs())}" }
-                        div { class: "k", "Critical" }     div { if task.scheduled.critical { "Yes" } else { "No" } }
-                        div { class: "k", "Work" }         div { "{format_work(task.scheduled.work_minutes)}" }
-                        div { class: "k", "Cost" }         div { "{currency}{task.scheduled.cost:.2}" }
-                    }
-                },
-
-                // ---- Predecessors ---------------------------------------
-                // The same picker the grid opens, so there is one way to set a
-                // dependency rather than two that behave differently.
-                1 => rsx! {
-                    crate::popups::LinkPicker { row, end: crate::popups::LinkEnd::Predecessors }
-                },
-
-                // ---- Successors -----------------------------------------
-                // The same picker again, pointed the other way. A successor is
-                // the link this task is the predecessor of, so the tab that
-                // sets one is the tab that sets a predecessor read backwards.
-                2 => rsx! {
-                    crate::popups::LinkPicker { row, end: crate::popups::LinkEnd::Successors }
-                },
-
-                // ---- Resources ------------------------------------------
-                3 => rsx! {
-                    crate::popups::ResourcePicker { row }
-                },
-
-                // ---- Advanced -------------------------------------------
-                4 => rsx! {
-                    div { class: "form-row",
-                        label { "Constrain task" }
-                        Dropdown {
-                            value: constraint().label().to_string(),
-                            options: ConstraintType::ALL.iter().map(|c| Choice::plain(c.label())).collect(),
-                            width: 0.0, large: true, disabled: false,
-                            on_pick: move |picked: String| {
-                                if let Some(found) = ConstraintType::ALL.iter().find(|c| c.label() == picked) {
-                                    constraint.set(*found);
+                            ])
+                            .on_change(Self::on_pick(cx, |form, picked, _| {
+                                if let Form::Task(f) = form {
+                                    f.mode = if picked == TaskMode::Manual.label() { TaskMode::Manual } else { TaskMode::Auto };
                                 }
-                            },
-                        }
-                    }
-                    div { class: "form-row",
-                        label { "Constraint date" }
-                        input {
-                            class: "grow",
-                            placeholder: "YYYY-MM-DD",
-                            disabled: !constraint().needs_date(),
-                            value: "{constraint_date}",
-                            oninput: move |e| constraint_date.set(e.value()),
-                        }
-                    }
-                    div { class: "form-row",
-                        label { "Deadline" }
-                        input {
-                            class: "grow",
-                            placeholder: "YYYY-MM-DD",
-                            value: "{deadline}",
-                            oninput: move |e| deadline.set(e.value()),
-                        }
-                    }
-                    div { class: "hint",
-                        "A deadline does not move the task. It shows up as negative slack when the schedule runs past it."
-                    }
-
-                    h3 { style: "font-size: 13px; margin: 18px 0 8px;", "Calendar" }
-                    div { class: "form-row",
-                        label { "Work to" }
-                        Dropdown {
-                            value: "{task_calendar}",
-                            options: calendar_choices,
-                            width: 0.0, large: true, disabled: false,
-                            on_pick: move |picked: String| task_calendar.set(picked),
-                        }
-                    }
-                    div { class: "rcheck", style: "height: 24px;",
-                        onclick: move |_| {
-                            let was = ignore_resource_calendars();
-                            ignore_resource_calendars.set(!was);
-                        },
-                        span {
-                            class: if ignore_resource_calendars() { "box on" } else { "box" },
-                            if ignore_resource_calendars() { "\u{2713}" }
-                        }
-                        span { "Scheduling ignores resource calendars" }
-                    }
-                    div { class: "hint",
-                        "The task is worked only in time that is working in both this calendar \
-                         and every assigned person's, unless the box is ticked. The box does \
-                         nothing until a calendar other than the project's is chosen."
-                    }
-                },
-
-                // ---- Notes ----------------------------------------------
-                _ => rsx! {
-                    textarea {
-                        style: "width: 100%; height: 200px; resize: vertical;",
-                        value: "{notes}",
-                        oninput: move |e| notes.set(e.value()),
-                    }
-                },
+                            })),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .mt(px(4.0))
+                            .child(opt_check(
+                                "task-inactive",
+                                "Inactive",
+                                !f.active,
+                                Self::on_toggle(cx, |form| {
+                                    if let Form::Task(f) = form {
+                                        f.active = !f.active;
+                                    }
+                                }),
+                                cx,
+                            ))
+                            .child(opt_check(
+                                "task-hide-bar",
+                                "Hide task bar",
+                                f.hide_bar,
+                                Self::on_toggle(cx, |form| {
+                                    if let Form::Task(f) = form {
+                                        f.hide_bar = !f.hide_bar;
+                                    }
+                                }),
+                                cx,
+                            ))
+                            .child(opt_check(
+                                "task-rollup",
+                                "Rollup",
+                                f.rollup,
+                                Self::on_toggle(cx, |form| {
+                                    if let Form::Task(f) = form {
+                                        f.rollup = !f.rollup;
+                                    }
+                                }),
+                                cx,
+                            )),
+                    )
+                    .child(div().mt(px(16.0)).child(info_grid(grid, c)))
+                    .into_any_element()
             }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().dialog = None, "Cancel" }
-            button { class: "btn primary", onclick: apply, "OK" }
-        }
+            // ---- Predecessors ----
+            1 => f.predecessors.clone().into_any_element(),
+            // ---- Successors ----
+            // The same picker again, pointed the other way. A successor is
+            // the link this task is the predecessor of, so the tab that sets
+            // one is the tab that sets a predecessor read backwards.
+            2 => f.successors.clone().into_any_element(),
+            // ---- Resources ----
+            3 => {
+                let booked: Vec<(aop_core::ResourceId, String)> = {
+                    let s = self.shared.state.read(cx);
+                    s.project
+                        .tasks
+                        .get(row)
+                        .map(|task| {
+                            task.assignments
+                                .iter()
+                                .map(|a| {
+                                    let name = s.project.resource(a.resource).map(|r| r.name.clone()).unwrap_or_default();
+                                    (a.resource, name)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                div()
+                    .child(f.resources.clone())
+                    .when(!booked.is_empty(), |d| {
+                        d.child(sub("Assignment details", c).mt(px(14.0))).children(booked.into_iter().enumerate().map(
+                            |(at, (resource, name))| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .py(px(3.0))
+                                    .child(div().flex_1().min_w_0().child(name))
+                                    .child(Button::new(("task-assignment-info", at), "Assignment Information...").on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            this.open_assignment(row, resource, cx)
+                                        }),
+                                    ))
+                            },
+                        ))
+                    })
+                    .into_any_element()
+            }
+            // ---- Advanced ----
+            4 => {
+                let needs_date = f.constraint.needs_date();
+                let date: AnyElement = if needs_date {
+                    grow(f.constraint_date.clone()).into_any_element()
+                } else {
+                    shown(f.constraint_date.read(cx).text().to_string(), c).opacity(0.5).into_any_element()
+                };
+                div()
+                    .child(
+                        form_row("Constrain task", c).child(
+                            Select::new(
+                                "task-constraint",
+                                f.constraint.label(),
+                                ConstraintType::ALL.iter().map(|k| Choice::plain(k.label())).collect(),
+                            )
+                            .on_change(Self::on_pick(cx, |form, picked, _| {
+                                if let Form::Task(f) = form
+                                    && let Some(found) = ConstraintType::ALL.iter().find(|k| k.label() == picked)
+                                {
+                                    f.constraint = *found;
+                                }
+                            })),
+                        ),
+                    )
+                    .child(form_row("Constraint date", c).child(date))
+                    .child(form_row("Deadline", c).child(grow(f.deadline.clone())))
+                    .child(hint(
+                        "A deadline does not move the task. It shows up as negative slack when the schedule runs past it.",
+                        c,
+                    ))
+                    .child(
+                        form_row("Task type", c)
+                            .child(
+                                div().w(px(160.0)).child(
+                                    Select::new(
+                                        "task-type",
+                                        f.task_type.label(),
+                                        aop_core::TaskType::ALL.iter().map(|t| Choice::plain(t.label())).collect(),
+                                    )
+                                    .on_change(Self::on_pick(cx, |form, picked, _| {
+                                        if let Form::Task(f) = form
+                                            && let Some(found) = aop_core::TaskType::ALL.iter().find(|t| t.label() == picked)
+                                        {
+                                            f.task_type = *found;
+                                            // Project ties the two: a fixed work task is always
+                                            // effort driven.
+                                            if *found == aop_core::TaskType::FixedWork {
+                                                f.effort_driven = true;
+                                            }
+                                        }
+                                    })),
+                                ),
+                            )
+                            .child(div().ml(px(12.0)).child(opt_check(
+                                "task-effort-driven",
+                                "Effort driven",
+                                f.effort_driven,
+                                Self::on_toggle(cx, |form| {
+                                    if let Form::Task(f) = form
+                                        && f.task_type != aop_core::TaskType::FixedWork
+                                    {
+                                        f.effort_driven = !f.effort_driven;
+                                    }
+                                }),
+                                cx,
+                            ))),
+                    )
+                    .child(
+                        form_row("Earned value method", c)
+                            .child(
+                                div().w(px(180.0)).child(
+                                    Select::new(
+                                        "task-ev-method",
+                                        f.earned_value_method.label(),
+                                        aop_core::earned_value::EarnedValueMethod::ALL
+                                            .iter()
+                                            .map(|m| Choice::plain(m.label()))
+                                            .collect(),
+                                    )
+                                    .on_change(Self::on_pick(cx, |form, picked, _| {
+                                        if let Form::Task(f) = form
+                                            && let Some(found) = aop_core::earned_value::EarnedValueMethod::ALL
+                                                .iter()
+                                                .find(|m| m.label() == picked)
+                                        {
+                                            f.earned_value_method = *found;
+                                        }
+                                    })),
+                                ),
+                            )
+                            .child(div().ml(px(12.0)).child(opt_check(
+                                "task-marked-milestone",
+                                "Mark task as milestone",
+                                f.marked_milestone,
+                                Self::on_toggle(cx, |form| {
+                                    if let Form::Task(f) = form {
+                                        f.marked_milestone = !f.marked_milestone;
+                                    }
+                                }),
+                                cx,
+                            ))),
+                    )
+                    .child(form_row("WBS code", c).child(grow(f.wbs.clone())))
+                    .child(
+                        form_row("Fixed cost", c)
+                            .child(div().w(px(110.0)).child(f.fixed_cost.clone()))
+                            .child(inline_label("Fixed cost accrual", c))
+                            .child(
+                                div().w(px(120.0)).child(
+                                    Select::new(
+                                        "task-accrual",
+                                        f.fixed_cost_accrual.label(),
+                                        aop_core::AccrueAt::ALL.iter().map(|a| Choice::plain(a.label())).collect(),
+                                    )
+                                    .on_change(Self::on_pick(cx, |form, picked, _| {
+                                        if let Form::Task(f) = form
+                                            && let Some(found) = aop_core::AccrueAt::ALL.iter().find(|a| a.label() == picked)
+                                        {
+                                            f.fixed_cost_accrual = *found;
+                                        }
+                                    })),
+                                ),
+                            ),
+                    )
+                    .child(heading("Calendar", c))
+                    .child(
+                        form_row("Work to", c).child(
+                            Select::new("task-calendar", f.calendar.clone(), calendar_choices).on_change(
+                                Self::on_pick(cx, |form, picked, _| {
+                                    if let Form::Task(f) = form {
+                                        f.calendar = picked.to_string();
+                                    }
+                                }),
+                            ),
+                        ),
+                    )
+                    .child(opt_check(
+                        "task-ignore-calendars",
+                        "Scheduling ignores resource calendars",
+                        f.ignore_resource_calendars,
+                        Self::on_toggle(cx, |form| {
+                            if let Form::Task(f) = form {
+                                f.ignore_resource_calendars = !f.ignore_resource_calendars;
+                            }
+                        }),
+                        cx,
+                    ))
+                    .child(hint(
+                        "The task is worked only in time that is working in both this calendar and every assigned \
+                         person's, unless the box is ticked. The box does nothing until a calendar other than the \
+                         project's is chosen.",
+                        c,
+                    ))
+                    .into_any_element()
+            }
+            // ---- Notes ----
+            5 => div().min_h(px(200.0)).child(f.notes.clone()).into_any_element(),
+            // ---- Custom Fields ----
+            _ => custom_table(&f.custom, "No custom fields are in use. Rename or define one under Custom Fields to see it here.", c),
+        };
+
+        Shape::new("Task Information", 600.0, div().min_h(px(260.0)).child(body))
+            .tabs(tabs)
+            .foot(self.cancel_button(cx))
+            .foot(
+                Button::new("task-ok", "OK")
+                    .primary()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.apply_task(cx))),
+            )
     }
-}
 
-// ---------------------------------------------------------- format drawing
+    // --------------------------------------------- resource information
 
-/// One annotation shape: what it says, and how it looks.
-///
-/// Everything is applied as it is changed rather than on OK, because the shape
-/// is visible behind the dialog and watching it change is the point.
-#[component]
-fn FormatDrawing(id: aop_core::draw::DrawingId) -> Element {
-    use aop_core::draw::{LineStyle, ShapeKind};
+    fn resource_information(&mut self, form: &mut Form, cx: &mut Context<Self>) -> Shape {
+        let Form::Resource(f) = form else { return self.message_box("Resource Information", "", cx) };
+        let c = *cx.colours();
+        let row = f.row;
 
-    let mut state = use_context::<Signal<AppState>>();
+        // What this person is already carrying, so the dialog is not just a
+        // form.
+        let (currency, assigned_minutes, assigned_cost, assigned_tasks) = {
+            let s = self.shared.state.read(cx);
+            let project = &s.project;
+            let (mut minutes, mut cost, mut tasks) = (0i64, 0.0f64, Vec::new());
+            if let Some(resource) = project.resources.get(row) {
+                for task in &project.tasks {
+                    for assignment in &task.assignments {
+                        if assignment.resource != resource.id {
+                            continue;
+                        }
+                        if resource.kind == aop_core::ResourceKind::Work {
+                            let share = (task.scheduled.work_minutes as f64 * assignment.units).round() as i64;
+                            minutes += share;
+                            cost += share as f64 / 60.0 * resource.standard_rate;
+                        } else {
+                            // A material is priced per unit and a cost
+                            // resource is an amount; neither is an hourly rate.
+                            cost += crate::views::booking_cost(resource, assignment, task.scheduled.duration_minutes);
+                        }
+                        tasks.push((task.name.clone(), assignment.units));
+                    }
+                }
+            }
+            (project.currency_symbol.clone(), minutes, cost, tasks)
+        };
 
-    let snapshot = state
-        .read()
-        .project
-        .drawings
-        .iter()
-        .find(|d| d.id == id)
-        .cloned();
-    let Some(drawing) = snapshot else {
-        return rsx! {
-            MessageBox {
-                title: "Format Drawing".to_string(),
-                body: "That drawing is no longer there.".to_string(),
+        let tabs = tab_strip(
+            "resource-tab",
+            &["General", "Costs", "Notes", "Custom Fields"],
+            f.tab,
+            |index| {
+                Self::on_form(cx, move |form, _| {
+                    if let Form::Resource(f) = form {
+                        f.tab = index;
+                    }
+                })
+            },
+            c,
+        );
+
+        let body: AnyElement = match f.tab {
+            // ---- General ----
+            0 => {
+                let units: AnyElement = if f.kind == ResourceKind::Work {
+                    f.max_units.clone().into_any_element()
+                } else {
+                    shown(f.max_units.read(cx).text().to_string(), c).opacity(0.5).into_any_element()
+                };
+                div()
+                    .child(
+                        form_row("Name", c)
+                            .child(grow(f.name.clone()))
+                            .child(inline_label("Initials", c))
+                            .child(div().w(px(70.0)).child(f.initials.clone())),
+                    )
+                    .child(form_row("Email", c).child(grow(f.email.clone())))
+                    .child(
+                        form_row("Group", c)
+                            .child(grow(f.group.clone()))
+                            .child(inline_label("Code", c))
+                            .child(div().w(px(110.0)).child(f.code.clone())),
+                    )
+                    .child(
+                        form_row("Type", c)
+                            .child(
+                                div().flex_1().child(
+                                    Select::new(
+                                        "resource-kind",
+                                        match f.kind {
+                                            ResourceKind::Work => "work",
+                                            ResourceKind::Material => "material",
+                                            ResourceKind::Cost => "cost",
+                                        },
+                                        vec![
+                                            Choice::new("work", "Work"),
+                                            Choice::new("material", "Material"),
+                                            Choice::new("cost", "Cost"),
+                                        ],
+                                    )
+                                    .on_change(Self::on_pick(cx, |form, picked, _| {
+                                        if let Form::Resource(f) = form {
+                                            f.kind = match picked {
+                                                "material" => ResourceKind::Material,
+                                                "cost" => ResourceKind::Cost,
+                                                _ => ResourceKind::Work,
+                                            };
+                                        }
+                                    })),
+                                ),
+                            )
+                            .child(inline_label("Max units", c))
+                            .child(div().w(px(80.0)).child(units)),
+                    )
+                    .child(hint(
+                        "Max units is how much of this person the plan may book at once. 100% is one full-time unit, \
+                         50% is half time, 300% is a crew of three.",
+                        c,
+                    ))
+                    .child(
+                        form_row("Material label", c)
+                            .child(if f.kind == ResourceKind::Material {
+                                grow(f.material_label.clone()).into_any_element()
+                            } else {
+                                shown(f.material_label.read(cx).text().to_string(), c).opacity(0.5).into_any_element()
+                            })
+                            .child(inline_label("Booking type", c))
+                            .child(
+                                div().w(px(130.0)).child(
+                                    Select::new(
+                                        "resource-booking",
+                                        f.booking.label(),
+                                        aop_core::parity::BookingType::ALL.iter().map(|b| Choice::plain(b.label())).collect(),
+                                    )
+                                    .on_change(Self::on_pick(cx, |form, picked, _| {
+                                        if let Form::Resource(f) = form
+                                            && let Some(found) =
+                                                aop_core::parity::BookingType::ALL.iter().find(|b| b.label() == picked)
+                                        {
+                                            f.booking = *found;
+                                        }
+                                    })),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .mt(px(8.0))
+                            .child(opt_check(
+                                "resource-budget",
+                                "Budget",
+                                f.budget,
+                                Self::on_toggle(cx, |form| {
+                                    if let Form::Resource(f) = form {
+                                        f.budget = !f.budget;
+                                    }
+                                }),
+                                cx,
+                            ))
+                            .child(opt_check(
+                                "resource-generic",
+                                "Generic",
+                                f.generic,
+                                Self::on_toggle(cx, |form| {
+                                    if let Form::Resource(f) = form {
+                                        f.generic = !f.generic;
+                                    }
+                                }),
+                                cx,
+                            ))
+                            .child(opt_check(
+                                "resource-inactive",
+                                "Inactive",
+                                !f.active,
+                                Self::on_toggle(cx, |form| {
+                                    if let Form::Resource(f) = form {
+                                        f.active = !f.active;
+                                    }
+                                }),
+                                cx,
+                            )),
+                    )
+                    .child(self.availability_table(f, cx))
+                    .into_any_element()
+            }
+            // ---- Costs ----
+            1 => div()
+                .child(self.cost_tables(f, &currency, cx))
+                .child(sep(c))
+                .child(
+                    form_row("Assigned work", c)
+                        .child(div().child(format_duration(assigned_minutes)))
+                        .child(inline_label("Cost so far", c))
+                        .child(div().child(format!("{currency}{assigned_cost:.2}"))),
+                )
+                .child(hint(
+                    "Cost so far is this person's share of the work already booked, at the standard rate. It \
+                     updates when the rates above are saved.",
+                    c,
+                ))
+                .child(if assigned_tasks.is_empty() {
+                    hint("Not assigned to anything yet.", c).into_any_element()
+                } else {
+                    list_box(
+                        assigned_tasks
+                            .iter()
+                            .take(12)
+                            .map(|(name, units)| {
+                                div()
+                                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(name.clone()))
+                                    .child(div().child(format!("{:.0}%", units * 100.0)))
+                            })
+                            .collect(),
+                        c,
+                    )
+                    .into_any_element()
+                })
+                .into_any_element(),
+            // ---- Notes ----
+            2 => div().min_h(px(200.0)).child(f.notes.clone()).into_any_element(),
+            // ---- Custom Fields ----
+            _ => {
+                let listed: Vec<aop_core::custom::Slot> = f.custom.iter().map(|row| row.slot).collect();
+                let choices: Vec<Choice> = every_slot()
+                    .into_iter()
+                    .filter(|slot| !listed.contains(slot))
+                    .map(|slot| Choice::plain(slot.default_title()))
+                    .collect();
+                div()
+                    .child(custom_table(&f.custom, "This resource holds nothing in its custom fields.", c))
+                    .child(
+                        form_row("Add a value to", c)
+                            .child(
+                                div().w(px(140.0)).child(
+                                    Select::new("resource-custom-slot", f.adding.default_title(), choices).on_change(
+                                        Self::on_pick(cx, |form, picked, _| {
+                                            if let Form::Resource(f) = form
+                                                && let Some(slot) =
+                                                    every_slot().into_iter().find(|slot| slot.default_title() == picked)
+                                            {
+                                                f.adding = slot;
+                                            }
+                                        }),
+                                    ),
+                                ),
+                            )
+                            .child(
+                                Button::new("resource-custom-add", "Add")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_custom_row(cx))),
+                            ),
+                    )
+                    .into_any_element()
             }
         };
-    };
 
-    let holds_text = drawing.kind == ShapeKind::TextBox;
-    let closed = matches!(
-        drawing.kind,
-        ShapeKind::Rectangle | ShapeKind::Oval | ShapeKind::TextBox
-    );
+        Shape::new(
+            "Resource Information",
+            640.0,
+            div().id("resource-body").min_h(px(260.0)).max_h(px(560.0)).overflow_y_scroll().child(body),
+        )
+            .tabs(tabs)
+            .foot(self.cancel_button(cx))
+            .foot(
+                Button::new("resource-ok", "OK")
+                    .primary()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.apply_resource(cx))),
+            )
+    }
 
-    rsx! {
-        Head { title: format!("Format {}", drawing.kind.label()) }
-        div { class: "dlg-body", style: "min-width: 520px; min-height: 250px;",
+    // ---------------------------------------------- project information
 
-            if holds_text {
-                div { class: "form-row",
-                    label { "Text" }
-                    input {
-                        class: "grow",
-                        value: "{drawing.text}",
-                        oninput: move |event| {
-                            let text = event.value();
-                            state.write().amend_drawing(id, move |d| d.text = text.clone());
-                        },
-                    }
-                }
-                div { class: "sep" }
-            }
-
-            div { class: "form-row",
-                label { "Line colour" }
-                Dropdown {
-                    value: drawing.style.line_colour.clone(),
-                    options: STYLE_COLOURS.iter().map(|(name, token)| Choice::new(*token, *name)).collect(),
-                    width: 0.0, large: true, disabled: false,
-                    on_pick: move |picked: String| {
-                        state.write().amend_drawing(id, move |d| d.style.line_colour = picked.clone());
-                    },
-                }
-            }
-            div { class: "form-row",
-                label { "Line style" }
-                Dropdown {
-                    value: match drawing.style.line_style {
-                        LineStyle::Solid => "solid",
-                        LineStyle::Dashed => "dashed",
-                        LineStyle::Dotted => "dotted",
-                    }.to_string(),
-                    options: vec![
-                        Choice::new("solid", "Solid"),
-                        Choice::new("dashed", "Dashed"),
-                        Choice::new("dotted", "Dotted"),
-                    ],
-                    width: 0.0, large: true, disabled: false,
-                    on_pick: move |picked: String| {
-                        let chosen = match picked.as_str() {
-                            "dashed" => LineStyle::Dashed,
-                            "dotted" => LineStyle::Dotted,
-                            _ => LineStyle::Solid,
-                        };
-                        state.write().amend_drawing(id, move |d| d.style.line_style = chosen);
-                    },
-                }
-                label { style: "width: auto; margin-left: 12px;", "Width" }
-                input {
-                    style: "width: 70px;",
-                    value: "{drawing.style.line_width}",
-                    onchange: move |event| {
-                        if let Ok(width) = event.value().trim().parse::<f64>() {
-                            let width = width.clamp(0.0, 12.0);
-                            state.write().amend_drawing(id, move |d| d.style.line_width = width);
-                        }
-                    },
-                }
-            }
-
-            if closed {
-                div { class: "form-row",
-                    label { "Fill" }
-                    Dropdown {
-                        value: drawing.style.fill_colour.clone(),
-                        options: std::iter::once(Choice::new("", "None"))
-                            .chain(STYLE_COLOURS.iter().skip(1).map(|(name, token)| Choice::new(*token, *name)))
-                            .collect(),
-                        width: 0.0, large: true, disabled: false,
-                        on_pick: move |picked: String| {
-                            state.write().amend_drawing(id, move |d| d.style.fill_colour = picked.clone());
-                        },
-                    }
-                }
-            }
-
-            div { class: "sep" }
-            OptCheck {
-                label: "Draw behind the task bars".to_string(),
-                on_state: drawing.behind_bars,
-                on: move |_| {
-                    let now = !drawing.behind_bars;
-                    state.write().amend_drawing(id, move |d| d.behind_bars = now);
-                },
-            }
-            OptCheck {
-                label: "Lock so it cannot be dragged".to_string(),
-                on_state: drawing.locked,
-                on: move |_| {
-                    let now = !drawing.locked;
-                    state.write().amend_drawing(id, move |d| d.locked = now);
-                },
-            }
-            div { class: "hint",
-                "A shape drawn over a bar hides it. Sending it behind is how a highlight sits under the bar it is marking rather than covering it."
-            }
+    fn project_information(&mut self, form: &mut Form, cx: &mut Context<Self>) -> Shape {
+        let Form::Project(f) = form else { return self.message_box("Project Information", "", cx) };
+        let c = *cx.colours();
+        let (calendar, currency, report) = {
+            let s = self.shared.state.read(cx);
+            (s.project.calendar.name.clone(), s.project.currency_symbol.clone(), s.report.clone())
+        };
+        // Budget figures only exist once a budget resource is on the project
+        // summary, so the sheet is built only for a plan that has one.
+        let budget = {
+            let project = &self.shared.state.read(cx).project;
+            (!project.budget_assignments.is_empty()).then(|| {
+                let sheet = aop_core::cost::CostSheet::build(project);
+                (sheet.budget_cost(), sheet.budget_work_minutes().round() as i64)
+            })
+        };
+        let mut statistics: Vec<(&'static str, String)> = match &report {
+            Ok(report) => vec![
+                ("Finish", format_date(report.finish)),
+                ("Duration", format_duration(report.duration_minutes)),
+                ("Critical tasks", report.critical_task_count.to_string()),
+                ("Work", format_work(report.total_work_minutes)),
+                ("Cost", format!("{currency}{:.2}", report.total_cost)),
+            ],
+            Err(_) => Vec::new(),
+        };
+        if let Some((cost, work)) = budget {
+            statistics.push(("Budget cost", format!("{currency}{cost:.2}")));
+            statistics.push(("Budget work", format_work(work)));
         }
-        div { class: "dlg-foot",
-            button {
-                class: "btn",
-                onclick: move |_| {
-                    let mut writer = state.write();
+        let body = div()
+            .child(form_row("Project name", c).child(grow(f.name.clone())))
+            .child(form_row("Start date", c).child(grow(f.start.clone())))
+            .child(
+                form_row("Schedule from", c).child(
+                    Select::new(
+                        "project-from",
+                        if f.schedule_from == ScheduleFrom::ProjectFinishDate {
+                            "Project Finish Date"
+                        } else {
+                            "Project Start Date"
+                        },
+                        vec![Choice::plain("Project Start Date"), Choice::plain("Project Finish Date")],
+                    )
+                    .on_change(Self::on_pick(cx, |form, picked, _| {
+                        if let Form::Project(f) = form {
+                            f.schedule_from = if picked.starts_with("Project Finish") {
+                                ScheduleFrom::ProjectFinishDate
+                            } else {
+                                ScheduleFrom::ProjectStartDate
+                            };
+                        }
+                    })),
+                ),
+            )
+            .child(form_row("Status date", c).child(grow(f.status.clone())))
+            .child(form_row("Calendar", c).child(shown(calendar, c)))
+            .child(heading("Statistics", c))
+            .child(match &report {
+                Ok(_) => info_grid(statistics, c).into_any_element(),
+                Err(message) => div()
+                    .flex()
+                    .gap(px(18.0))
+                    .text_size(px(12.0))
+                    .child(div().w(px(180.0)).flex_none().text_color(c.ink_soft).child("Schedule"))
+                    .child(div().flex_1().text_color(c.bar_critical).child(message.clone()))
+                    .into_any_element(),
+            });
+        Shape::new("Project Information", 520.0, body).foot(self.cancel_button(cx)).foot(
+            Button::new("project-ok", "OK")
+                .primary()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.apply_project(cx))),
+        )
+    }
+
+    // ------------------------------------------------- assign resources
+
+    fn assign_resources(&mut self, form: &mut Form, cx: &mut Context<Self>) -> Shape {
+        let Form::Assign { new_name } = form else { return self.message_box("Assign Resources", "", cx) };
+        let c = *cx.colours();
+        let (task_name, resources, booked) = {
+            let s = self.shared.state.read(cx);
+            let task = s.primary().and_then(|r| s.project.tasks.get(r));
+            let task_name = task.map(|t| t.name.clone()).unwrap_or_else(|| "No task selected".into());
+            let booked: Vec<u32> = task.map(|t| t.assignments.iter().map(|a| a.resource).collect()).unwrap_or_default();
+            let resources: Vec<(usize, u32, String, String, String)> = s
+                .project
+                .resources
+                .iter()
+                .enumerate()
+                .map(|(index, r)| (index, r.id, r.name.clone(), r.group.clone(), r.rate_label(&s.project.currency_symbol)))
+                .collect();
+            (task_name, resources, booked)
+        };
+
+        let columns: [(&str, Option<f32>); 4] =
+            [("", Some(34.0)), ("Resource Name", None), ("Group", None), ("Std. Rate", None)];
+        let table: AnyElement = if resources.is_empty() {
+            hint("There are no resources yet. Add one below.", c).into_any_element()
+        } else {
+            let rows = resources
+                .into_iter()
+                .map(|(index, id, name, group, rate)| {
+                    let assigned = booked.contains(&id);
+                    let state = self.state();
+                    div()
+                        .id(("assign-row", index))
+                        .flex()
+                        .when(assigned, |r| r.bg(c.selection))
+                        .hover(move |s| s.bg(c.hover))
+                        .on_click(move |_, _, cx| state.edit(cx, |s| s.toggle_assignment(index)))
+                        .child(cell(columns[0].1, c).child(tick(assigned, c, cx)))
+                        .child(cell(columns[1].1, c).child(name))
+                        .child(cell(columns[2].1, c).child(group))
+                        .child(cell(columns[3].1, c).child(rate))
+                        .into_any_element()
+                })
+                .collect();
+            table(&columns, rows, c).into_any_element()
+        };
+
+        let body = div()
+            .child(form_row("Task", c).child(shown(task_name, c)))
+            .child(table)
+            .child(
+                form_row("Add resource", c)
+                    .mt(px(14.0))
+                    .child(grow(new_name.clone()))
+                    .child(Button::new("assign-add", "Add").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some((_, Form::Assign { new_name })) = &this.open {
+                            let id = new_name.entity_id();
+                            this.submitted(id, cx);
+                        }
+                    }))),
+            )
+            .child(hint("Click a row to book or unbook that resource against the selected task.", c));
+        Shape::new("Assign Resources", 560.0, body).foot(self.close_button("Close", cx))
+    }
+
+    // ---------------------------------------------------- update project
+
+    fn update_project(&mut self, form: &mut Form, cx: &mut Context<Self>) -> Shape {
+        let Form::Update(f) = form else { return self.message_box("Update Project", "", cx) };
+        let c = *cx.colours();
+        let has_selection = !self.shared.state.read(cx).selection.is_empty();
+        let mut body = div()
+            .min_h(px(280.0))
+            .child(
+                form_row("Action", c).child(
+                    Select::new(
+                        "update-action",
+                        if f.rescheduling { "reschedule" } else { "complete" },
+                        vec![
+                            Choice::new("complete", "Update work as complete through"),
+                            Choice::new("reschedule", "Reschedule uncompleted work to start after"),
+                        ],
+                    )
+                    .on_change(Self::on_pick(cx, |form, picked, _| {
+                        if let Form::Update(f) = form {
+                            f.rescheduling = picked == "reschedule";
+                        }
+                    })),
+                ),
+            )
+            .child(form_row("Date", c).child(div().w(px(160.0)).child(f.when.clone())))
+            .child(sep(c));
+        if f.rescheduling {
+            body = body
+                .child(opt_check(
+                    "update-manual",
+                    "Move manually scheduled tasks too",
+                    f.move_manual,
+                    Self::on_toggle(cx, |form| {
+                        if let Form::Update(f) = form {
+                            f.move_manual = !f.move_manual;
+                        }
+                    }),
+                    cx,
+                ))
+                .child(hint(
+                    "Work that has not started moves to begin after the date. A task already part done keeps the \
+                     work it has done, and the rest picks up after the date. Manually scheduled tasks stay where \
+                     they were put unless the box above is ticked.",
+                    c,
+                ));
+        } else {
+            body = body
+                .child(opt_check(
+                    "update-whole",
+                    "Set 0% or 100% complete only",
+                    f.whole_only,
+                    Self::on_toggle(cx, |form| {
+                        if let Form::Update(f) = form {
+                            f.whole_only = !f.whole_only;
+                        }
+                    }),
+                    cx,
+                ))
+                .child(hint(
+                    if f.whole_only {
+                        "Only tasks that finished on or before the date are marked complete. Everything else is left \
+                         exactly as it is."
+                    } else {
+                        "Each task gets the share of its working time that falls before the date, so a task halfway \
+                         through reads about 50%. This assumes the plan was followed, and will overwrite progress \
+                         already reported."
+                    },
+                    c,
+                ));
+        }
+        body = body
+            .child(sep(c))
+            .child(opt_check(
+                "update-selected",
+                "Selected tasks only",
+                f.selected_only,
+                Self::on_toggle(cx, |form| {
+                    if let Form::Update(f) = form {
+                        f.selected_only = !f.selected_only;
+                    }
+                }),
+                cx,
+            ))
+            .when(f.selected_only && !has_selection, |d| {
+                d.child(hint("Nothing is selected, so this would update nothing.", c))
+            });
+        Shape::new("Update Project", 600.0, body).foot(self.cancel_button(cx)).foot(
+            Button::new("update-ok", "OK")
+                .primary()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.apply_update(cx))),
+        )
+    }
+
+    // -------------------------------------------------------- text styles
+
+    fn text_styles(&mut self, form: &mut Form, window: &mut Window, cx: &mut Context<Self>) -> Shape {
+        let Form::Styles { target } = form else { return self.message_box("Text Styles", "", cx) };
+        let c = *cx.colours();
+        let target = *target;
+        // Read back whatever this category already carries, so the boxes
+        // show the current answer rather than a blank form.
+        let current = self.shared.state.read(cx).text_styles.style_of(target);
+        let state = self.state();
+        let emphasis = |id: &'static str, glyph: &'static str, tip: &'static str, on: bool, flip: fn(&mut TextStyle, bool)| {
+            let state = state.clone();
+            Button::icon_only(id, glyph)
+                .selected(on)
+                .tooltip(tip)
+                .on_click(move |_, _, cx| amend(&state, target, cx, |s| flip(s, !on)))
+        };
+        let colour_choices: Vec<Choice> = STYLE_COLOURS.iter().map(|(name, token)| Choice::new(*token, *name)).collect();
+        let default_font = format!("Default ({})", crate::fonts::system_default());
+        let fonts: Vec<Choice> = std::iter::once(Choice::new("", default_font))
+            .chain(crate::fonts::families().iter().map(|family| Choice::plain(family.as_str())))
+            .collect();
+        let sizes: Vec<Choice> = std::iter::once(Choice::new("0", "Theme default"))
+            .chain(["8", "9", "10", "11", "12", "14", "16", "18"].iter().map(|size| Choice::plain(*size)))
+            .collect();
+        let pick = |apply: fn(&mut TextStyle, &str)| {
+            let state = state.clone();
+            move |picked: &str, _: &mut Window, cx: &mut App| amend(&state, target, cx, |s| apply(s, picked))
+        };
+
+        // The preview carries the style the way the grid draws it.
+        let palette = cx.theme().palette;
+        let mut preview = div()
+            .px(px(9.0))
+            .py(px(3.0))
+            .border_1()
+            .border_color(c.grid_line)
+            .text_color(palette.resolve(&current.colour).unwrap_or(c.ink))
+            .when(current.bold, |d| d.font_weight(FontWeight::BOLD))
+            .when(current.italic, |d| d.italic())
+            .when(current.underline, |d| d.underline())
+            .when(current.size_pt > 0.0, |d| d.text_size(px(current.size_pt * 4.0 / 3.0)))
+            .font_family(SharedString::from(if current.family.trim().is_empty() {
+                crate::fonts::system_default().to_string()
+            } else {
+                current.family.clone()
+            }))
+            .child("Design the foundations");
+        if let Some(fill) = palette.resolve(&current.background) {
+            preview = preview.bg(fill);
+        }
+        let _ = window;
+
+        let body = div()
+            .min_h(px(300.0))
+            .child(
+                form_row("Item to change", c).child(
+                    Select::new(
+                        "style-target",
+                        format!("{target:?}"),
+                        StyleTarget::ALL.iter().map(|entry| Choice::new(format!("{entry:?}"), entry.label())).collect(),
+                    )
+                    .on_change(Self::on_pick(cx, |form, picked, _| {
+                        if let Form::Styles { target } = form
+                            && let Some(found) = StyleTarget::ALL.iter().find(|t| format!("{t:?}") == picked)
+                        {
+                            *target = *found;
+                        }
+                    })),
+                ),
+            )
+            .child(sep(c))
+            .child(
+                form_row("Emphasis", c)
+                    .child(emphasis("style-bold", "bold", "Bold", current.bold, |s, v| s.bold = v))
+                    .child(emphasis("style-italic", "italic", "Italic", current.italic, |s, v| s.italic = v))
+                    .child(emphasis("style-underline", "underline", "Underline", current.underline, |s, v| {
+                        s.underline = v
+                    })),
+            )
+            .child(
+                form_row("Font", c)
+                    .child(
+                        Select::new("style-font", current.family.clone(), fonts)
+                            .width(180.0)
+                            .on_change(pick(|s, v| s.family = v.to_string())),
+                    )
+                    .child(inline_label("Size", c))
+                    .child(
+                        Select::new(
+                            "style-size",
+                            if current.size_pt > 0.0 { format!("{:.0}", current.size_pt) } else { "0".to_string() },
+                            sizes,
+                        )
+                        .width(180.0)
+                        .on_change(pick(|s, v| s.size_pt = v.parse::<f32>().unwrap_or(0.0))),
+                    ),
+            )
+            .child(form_row("Text colour", c).child(
+                Select::new("style-colour", current.colour.clone(), colour_choices.clone())
+                    .on_change(pick(|s, v| s.colour = v.to_string())),
+            ))
+            .child(form_row("Fill", c).child(
+                Select::new("style-fill", current.background.clone(), colour_choices)
+                    .on_change(pick(|s, v| s.background = v.to_string())),
+            ))
+            .child(sep(c))
+            .child(form_row("Preview", c).child(preview))
+            .child(hint(
+                "A category's look sits under a row's own formatting, so a row you have coloured by hand keeps its \
+                 colour. All applies first, then the category, so setting a font on All changes every row that has \
+                 not been told otherwise.",
+                c,
+            ));
+        let reset_state = self.state();
+        Shape::new("Text Styles", 640.0, body)
+            .foot(Button::new("style-reset", "Reset this item").on_click(move |_, _, cx| {
+                reset_state.edit(cx, |writer| {
+                    writer.text_styles.clear(target);
+                    writer.dirty = true;
+                })
+            }))
+            .foot(self.close_button("Close", cx))
+    }
+
+    // ------------------------------------------------------------- layout
+
+    fn layout(&mut self, cx: &mut Context<Self>) -> Shape {
+        use aop_core::barstyle::{GanttLayout, LinkStyle};
+        let c = *cx.colours();
+        let (round_bars, show_links, bar_text, rows, columns, status_line, bars) = {
+            let s = self.shared.state.read(cx);
+            let bars = s.project.bar_style_rows.layout.clone();
+            (s.round_bars, s.show_links, s.bar_text, s.grid_rows, s.grid_columns, s.grid_status_date, bars)
+        };
+        let flip = |edit: fn(&mut AppState)| {
+            let state = self.state();
+            move |_: &mut Window, cx: &mut App| keep(&state, cx, edit)
+        };
+        // The options kept with the plan, unlike the ones above them, which
+        // are this copy's settings. Each change is its own undo step and goes
+        // into the change log, as the Bar Styles dialog's changes do.
+        let plan = |change: fn(&mut GanttLayout)| {
+            let state = self.state();
+            move |_: &mut Window, cx: &mut App| state.edit(cx, |s| s.format_chart(|f| change(&mut f.layout)))
+        };
+        let pick = |apply: fn(&mut GanttLayout, &str)| {
+            let state = self.state();
+            move |picked: &str, _: &mut Window, cx: &mut App| {
+                let picked = picked.to_string();
+                state.edit(cx, |s| s.format_chart(|f| apply(&mut f.layout, &picked)));
+            }
+        };
+
+        let links = [(LinkStyle::Elbow, "Elbows"), (LinkStyle::Straight, "Straight lines"), (LinkStyle::Hidden, "No links")];
+        let link_choices = links.iter().map(|(style, label)| Choice::new(format!("{style:?}"), *label)).collect();
+        let heights = std::iter::once(Choice::new("0", "The chart's own"))
+            .chain(GanttLayout::HEIGHTS.iter().map(|h| Choice::new(h.to_string(), format!("{h}"))))
+            .collect();
+        let dates = std::iter::once(Choice::new("", "The plan's date format"))
+            .chain(crate::state::DATE_FORMATS.iter().map(|(sample, pattern)| Choice::new(*pattern, *sample)))
+            .collect();
+
+        let body = div()
+            .min_h(px(280.0))
+            .child(sub("Links", c))
+            .child(form_row("Link style", c).child(
+                Select::new("layout-link-style", format!("{:?}", bars.link_style), link_choices).on_change(pick(|l, v| {
+                    l.link_style = match v {
+                        "Straight" => LinkStyle::Straight,
+                        "Hidden" => LinkStyle::Hidden,
+                        _ => LinkStyle::Elbow,
+                    }
+                })),
+            ))
+            .child(sep(c))
+            .child(sub("Bars", c))
+            .child(form_row("Date format", c).child(
+                Select::new("layout-date-format", bars.date_format.clone(), dates).on_change(pick(|l, v| l.date_format = v.to_string())),
+            ))
+            .child(form_row("Bar height", c).child(
+                Select::new("layout-bar-height", bars.bar_height.to_string(), heights)
+                    .on_change(pick(|l, v| l.bar_height = v.parse().unwrap_or(0))),
+            ))
+            .child(opt_check(
+                "layout-roll-up",
+                "Always roll up Gantt bars",
+                bars.always_roll_up,
+                plan(|l| l.always_roll_up = !l.always_roll_up),
+                cx,
+            ))
+            .child(opt_check("layout-splits", "Show bar splits", !bars.hide_splits, plan(|l| l.hide_splits = !l.hide_splits), cx))
+            .child(opt_check("layout-round", "Round bars to whole days", round_bars, flip(|s| s.round_bars = !s.round_bars), cx))
+            .child(opt_check("layout-text", "Show the text beside each bar", bar_text, flip(|s| s.bar_text = !s.bar_text), cx))
+            .child(opt_check("layout-links", "Draw dependency arrows", show_links, flip(|s| s.show_links = !s.show_links), cx))
+            .child(hint(
+                "Rounding draws a bar to whole days, so half a day of work still reads as a day wide. It changes the \
+                 picture only, never the schedule. The link style, date format, bar height, roll up and splits are \
+                 kept with the plan; the rest are this copy's own.",
+                c,
+            ))
+            .child(sep(c))
+            .child(sub("Gridlines", c))
+            .child(opt_check("layout-rows", "Row lines", rows, flip(|s| s.grid_rows = !s.grid_rows), cx))
+            .child(opt_check("layout-columns", "Column lines", columns, flip(|s| s.grid_columns = !s.grid_columns), cx))
+            .child(opt_check(
+                "layout-status",
+                "Status date line",
+                status_line,
+                flip(|s| s.grid_status_date = !s.grid_status_date),
+                cx,
+            ));
+        Shape::new("Layout", 560.0, body).foot(self.close_button("Close", cx))
+    }
+
+    // ----------------------------------------------------- format drawing
+
+    /// One annotation shape: what it says, and how it looks.
+    ///
+    /// Everything is applied as it is changed rather than on OK, because the
+    /// shape is visible behind the dialog and watching it change is the point.
+    fn format_drawing(&mut self, id: aop_core::draw::DrawingId, form: &mut Form, cx: &mut Context<Self>) -> Shape {
+        use aop_core::draw::{LineStyle, ShapeKind};
+        let Form::Drawing { text, width } = form else { return self.message_box("Format Drawing", "", cx) };
+        let c = *cx.colours();
+        let drawing = self.shared.state.read(cx).project.drawings.iter().find(|d| d.id == id).cloned();
+        let Some(drawing) = drawing else {
+            return self.message_box("Format Drawing", "That drawing is no longer there.", cx);
+        };
+        let holds_text = drawing.kind == ShapeKind::TextBox;
+        let closed = matches!(drawing.kind, ShapeKind::Rectangle | ShapeKind::Oval | ShapeKind::TextBox);
+        let state = self.state();
+        let amend_with = |apply: fn(&mut aop_core::draw::Drawing, &str)| {
+            let state = state.clone();
+            move |picked: &str, _: &mut Window, cx: &mut App| {
+                let picked = picked.to_string();
+                state.edit(cx, |s| s.amend_drawing(id, move |d| apply(d, &picked)));
+            }
+        };
+
+        let mut body = div().min_h(px(250.0));
+        if holds_text {
+            body = body.child(form_row("Text", c).child(grow(text.clone()))).child(sep(c));
+        }
+        body = body
+            .child(form_row("Line colour", c).child(
+                Select::new(
+                    "drawing-line",
+                    drawing.style.line_colour.clone(),
+                    STYLE_COLOURS.iter().map(|(name, token)| Choice::new(*token, *name)).collect(),
+                )
+                .on_change(amend_with(|d, v| d.style.line_colour = v.to_string())),
+            ))
+            .child(
+                form_row("Line style", c)
+                    .child(
+                        div().flex_1().child(
+                            Select::new(
+                                "drawing-style",
+                                match drawing.style.line_style {
+                                    LineStyle::Solid => "solid",
+                                    LineStyle::Dashed => "dashed",
+                                    LineStyle::Dotted => "dotted",
+                                },
+                                vec![
+                                    Choice::new("solid", "Solid"),
+                                    Choice::new("dashed", "Dashed"),
+                                    Choice::new("dotted", "Dotted"),
+                                ],
+                            )
+                            .on_change(amend_with(|d, v| {
+                                d.style.line_style = match v {
+                                    "dashed" => LineStyle::Dashed,
+                                    "dotted" => LineStyle::Dotted,
+                                    _ => LineStyle::Solid,
+                                }
+                            })),
+                        ),
+                    )
+                    .child(inline_label("Width", c))
+                    .child(div().w(px(70.0)).child(width.clone())),
+            );
+        if closed {
+            body = body.child(form_row("Fill", c).child(
+                Select::new(
+                    "drawing-fill",
+                    drawing.style.fill_colour.clone(),
+                    std::iter::once(Choice::new("", "None"))
+                        .chain(STYLE_COLOURS.iter().skip(1).map(|(name, token)| Choice::new(*token, *name)))
+                        .collect(),
+                )
+                .on_change(amend_with(|d, v| d.style.fill_colour = v.to_string())),
+            ));
+        }
+        let (behind_state, lock_state) = (state.clone(), state.clone());
+        let (behind, locked) = (drawing.behind_bars, drawing.locked);
+        body = body
+            .child(sep(c))
+            .child(opt_check(
+                "drawing-behind",
+                "Draw behind the task bars",
+                behind,
+                move |_, cx| behind_state.edit(cx, |s| s.amend_drawing(id, move |d| d.behind_bars = !behind)),
+                cx,
+            ))
+            .child(opt_check(
+                "drawing-lock",
+                "Lock so it cannot be dragged",
+                locked,
+                move |_, cx| lock_state.edit(cx, |s| s.amend_drawing(id, move |d| d.locked = !locked)),
+                cx,
+            ))
+            .child(hint(
+                "A shape drawn over a bar hides it. Sending it behind is how a highlight sits under the bar it is \
+                 marking rather than covering it.",
+                c,
+            ));
+        let delete_state = state.clone();
+        Shape::new(format!("Format {}", drawing.kind.label()), 560.0, body)
+            .foot(Button::new("drawing-delete", "Delete").danger().on_click(move |_, _, cx| {
+                delete_state.edit(cx, |writer| {
                     writer.selected_drawing = Some(id);
                     writer.delete_selected_drawing();
                     writer.dialog = None;
-                },
-                "Delete"
-            }
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "Close" }
+                })
+            }))
+            .foot(self.close_button("Close", cx))
+    }
+
+    // -------------------------------------------------- insert subproject
+
+    /// The Link and Read only choices of the open Insert Project dialog.
+    fn subproject_choices(&self) -> (bool, bool) {
+        match &self.open {
+            Some((_, Form::Subproject { link, read_only, .. })) => (*link, *read_only && *link),
+            _ => (false, false),
         }
+    }
+
+    fn insert_subproject(&mut self, form: &mut Form, cx: &mut Context<Self>) -> Shape {
+        let Form::Subproject { browser, link, read_only } = form else {
+            return self.message_box("Insert Subproject", "", cx);
+        };
+        let (link, read_only) = (*link, *read_only);
+        let c = *cx.colours();
+        let recent = self.shared.state.read(cx).recent.clone();
+        let said = if link {
+            "The plan you pick comes in as a summary row with its tasks beneath it, at the row selected here. It \
+             stays linked: opening this plan reads the file again, and saving this plan writes changes back to it \
+             unless it is read only."
+        } else {
+            "The plan you pick comes in as a summary row with its tasks beneath it, at the row selected here. It \
+             is copied in, not linked, so saving this plan never writes to the other file."
+        };
+        let choices = div()
+            .flex()
+            .items_center()
+            .gap(px(16.0))
+            .mb(px(10.0))
+            .child(opt_check(
+                "sub-link",
+                "Link to project",
+                link,
+                Self::on_toggle(cx, |form| {
+                    if let Form::Subproject { link, .. } = form {
+                        *link = !*link;
+                    }
+                }),
+                cx,
+            ))
+            .child(opt_check(
+                "sub-read-only",
+                "Read only",
+                read_only && link,
+                Self::on_toggle(cx, |form| {
+                    if let Form::Subproject { link: true, read_only, .. } = form {
+                        *read_only = !*read_only;
+                    }
+                }),
+                cx,
+            ));
+        let mut body = div()
+            .min_h(px(340.0))
+            .child(hint(said, c).mt(px(0.0)).mb(px(10.0)))
+            .child(choices);
+        if !recent.is_empty() {
+            body = body
+                .child(div().flex().flex_col().children(recent.iter().take(5).enumerate().map(|(index, entry)| {
+                    let (target, state) = (entry.path.clone(), self.state());
+                    recent_row(("sub-recent", index), "subproject", entry.name.clone(), c, cx).on_click(move |_, _, cx| {
+                        state.edit(cx, |s| s.insert_subproject(target.clone(), link, read_only && link))
+                    })
+                })))
+                .child(sep(c));
+        }
+        body = body.child(browser.clone());
+        Shape::new("Insert Subproject", 720.0, body).foot(self.cancel_button(cx))
+    }
+
+    // --------------------------------------------- links between projects
+
+    fn links_between_projects(&mut self, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        // Two kinds of reach outside this plan: work waiting on another
+        // system, and rows that came in from another plan.
+        let (waiting, inserted) = {
+            let s = self.shared.state.read(cx);
+            let project = &s.project;
+            let mut waiting: Vec<[String; 4]> = Vec::new();
+            for task in &project.tasks {
+                for id in &task.external_predecessors {
+                    if let Some(entry) = project.external.iter().find(|e| e.id == *id) {
+                        waiting.push([
+                            task.name.clone(),
+                            entry.reference.clone(),
+                            entry.label.clone(),
+                            entry.available.format("%Y-%m-%d").to_string(),
+                        ]);
+                    }
+                }
+            }
+            let inserted: Vec<[String; 2]> = project
+                .tasks
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| project.is_summary(*index))
+                .filter_map(|(_, task)| {
+                    // The subproject reader leaves this note on the summary
+                    // row, which is the only record that the rows came from
+                    // elsewhere.
+                    task.notes
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Inserted from "))
+                        .map(|rest| [task.name.clone(), rest.trim_end_matches('.').to_string()])
+                })
+                .collect();
+            (waiting, inserted)
+        };
+
+        let mut body = div()
+            .child(hint(
+                "Everything in this plan that reaches outside it. Nothing here is checked against the other side, so \
+                 a date shown is the one recorded here, not one read back from another system.",
+                c,
+            )
+            .mt(px(0.0))
+            .mb(px(12.0)))
+            .child(sub("Waiting on something outside the plan", c));
+        if waiting.is_empty() {
+            body = body.child(hint("Nothing in this plan waits on an outside dependency.", c));
+        } else {
+            let columns: [(&str, Option<f32>); 4] =
+                [("Task", None), ("Reference", None), ("What it is", None), ("Expected", None)];
+            body = body.child(table(&columns, plain_rows(waiting, &columns, c), c));
+        }
+        body = body.child(sep(c)).child(sub("Rows brought in from another plan", c));
+        if inserted.is_empty() {
+            body = body.child(hint("No subprojects have been inserted.", c));
+        } else {
+            let columns: [(&str, Option<f32>); 2] = [("Summary row", None), ("Came from", None)];
+            body = body.child(table(&columns, plain_rows(inserted, &columns, c), c)).child(hint(
+                "Inserted rows are a copy taken at the time. Changes made to the other file afterwards do not appear \
+                 here.",
+                c,
+            ));
+        }
+        let state = self.state();
+        Shape::new("Links Between Projects", 680.0, body)
+            .foot(
+                Button::new("links-external", "External Dependencies")
+                    .on_click(move |_, _, cx| state.edit(cx, |s| s.dialog = Some(Dialog::ExternalDependencies))),
+            )
+            .foot(self.close_button("Close", cx))
+    }
+
+    // ---------------------------------------------------------- change log
+
+    /// Everything that has been done to this plan, newest first.
+    ///
+    /// The command each entry holds is shown beside the sentence about it,
+    /// because the command is the part that replays and the part a planner
+    /// can check. A summary on its own would be a description of the plan's
+    /// history rather than the history itself.
+    fn history(&mut self, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let mono = cx.theme().mono.clone();
+        // How many entries the panel will show at once. A long session runs
+        // to thousands, and a list nobody can scroll to the end of is not a
+        // list.
+        const SHOWN: usize = 250;
+        let (entries, kept, unsent) = {
+            let s = self.shared.state.read(cx);
+            let log = &s.project.history;
+            let entries: Vec<(String, String, String, String, usize)> = log
+                .recent(SHOWN)
+                .map(|change| {
+                    (
+                        change.at.format("%Y-%m-%d %H:%M").to_string(),
+                        change.author.clone(),
+                        change.summary.clone(),
+                        change.first_line().to_string(),
+                        change.command_count(),
+                    )
+                })
+                .collect();
+            (entries, log.len(), log.unsent().len())
+        };
+        let mut body = div()
+            .child(hint(
+                "Every edit made to this plan, newest first, kept as the command that made it. The command is what a \
+                 replay runs and what the panel shows, so what is stored and what is read are the same thing.",
+                c,
+            )
+            .mt(px(0.0))
+            .mb(px(12.0)))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(14.0))
+                    .text_size(px(12.0))
+                    .child(format!("{kept} change(s) recorded"))
+                    .child(div().text_color(c.accent_bright).child(format!("{unsent} not yet copied to a server"))),
+            )
+            .child(hint(
+                "Nothing sends them anywhere yet. The count is here because it is the work a shared plan would have \
+                 to catch up on.",
+                c,
+            )
+            .mt(px(4.0)));
+        if entries.is_empty() {
+            body = body.child(hint("Nothing has been changed in this plan yet.", c));
+        } else {
+            let shown = entries.len();
+            let columns: [(&str, Option<f32>); 4] =
+                [("When", Some(128.0)), ("Who", Some(132.0)), ("What it did", None), ("Command", Some(250.0))];
+            let rows = entries
+                .into_iter()
+                .map(|(when, who, what, command, count)| {
+                    div()
+                        .flex()
+                        .child(cell(columns[0].1, c).text_color(c.ink_soft).whitespace_nowrap().child(when))
+                        .child(cell(columns[1].1, c).child(who))
+                        .child(cell(columns[2].1, c).child(what))
+                        .child(
+                            cell(columns[3].1, c)
+                                .whitespace_nowrap()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .child(
+                                            div()
+                                                .font_family(mono.clone())
+                                                .text_size(px(11.0))
+                                                .text_color(c.accent)
+                                                .overflow_hidden()
+                                                .child(command),
+                                        )
+                                        // One entry, several commands: a
+                                        // grouped step was one thing the
+                                        // planner did.
+                                        .when(count > 1, |d| {
+                                            d.child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .text_color(c.ink_faint)
+                                                    .child(format!(" and {} more", count - 1)),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+            body = body.child(div().mt(px(12.0)).child(table(&columns, rows, c)));
+            if kept > shown {
+                body = body.child(hint(format!("Showing the most recent {shown} of {kept}."), c));
+            }
+        }
+        Shape::new("Change Log", 800.0, body).foot(self.close_button("Close", cx))
+    }
+
+    // --------------------------------------------------- template preview
+
+    /// Preview a starter template, with a real chart of what it will create.
+    fn template_preview(&mut self, id: &str, form: &mut Form, cx: &mut Context<Self>) -> Shape {
+        let Form::Template { project, report } = form else { return self.message_box("Preview", "", cx) };
+        let Some(spec) = aop_core::templates::by_id(id) else {
+            return self.message_box("Preview", "That template is not available.", cx);
+        };
+        let c = *cx.colours();
+        let mut stats = vec![
+            ("Tasks", project.tasks.len().to_string()),
+            ("Links", project.links.len().to_string()),
+            ("Resources", project.resources.len().to_string()),
+        ];
+        if let Some(report) = report {
+            stats.extend([
+                ("Duration", format_duration(report.duration_minutes)),
+                ("Finish", format_date(report.finish)),
+                ("Critical tasks", report.critical_task_count.to_string()),
+                ("Work", format_work(report.total_work_minutes)),
+            ]);
+        }
+        let outline = (0..project.tasks.len()).map(|index| {
+            let task = &project.tasks[index];
+            let indent = task.outline_level as f32 * 16.0;
+            div()
+                .flex()
+                .border_b_1()
+                .border_color(c.grid_line)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .py(px(4.0))
+                        .pl(px(indent + 8.0))
+                        .when(project.is_summary(index), |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .child(task.name.clone()),
+                )
+                .child(div().w(px(90.0)).py(px(4.0)).child(format_duration(task.scheduled.duration_minutes)))
+                .child(div().w(px(110.0)).py(px(4.0)).child(format_date(task.scheduled.start)))
+        });
+        let body = div()
+            .child(div().text_size(px(12.5)).text_color(c.ink_soft).mb(px(14.0)).child(spec.description))
+            .child(
+                div()
+                    .bg(c.surface_2)
+                    .border_1()
+                    .border_color(c.line)
+                    .rounded(px(5.0))
+                    .mb(px(16.0))
+                    .child(crate::preview::mini_gantt(project, 760.0, 260.0, 40, &crate::preview::DARK, true)),
+            )
+            .child(info_grid(stats, c))
+            .child(heading("Outline", c).mb(px(7.0)))
+            .child(
+                div()
+                    .id("template-outline")
+                    .max_h(px(210.0))
+                    .overflow_y_scroll()
+                    .border_1()
+                    .border_color(c.line)
+                    .rounded(px(4.0))
+                    .text_size(px(12.0))
+                    .children(outline),
+            );
+        let (state, create) = (self.state(), id.to_string());
+        Shape::new(format!("Preview: {}", spec.name), 812.0, body).foot(self.cancel_button(cx)).foot(
+            Button::new("template-create", "Create").primary().on_click(move |_, _, cx| {
+                state.edit(cx, |s| {
+                    s.dialog = None;
+                    s.guard(PendingAction::NewFromTemplate(create.clone()));
+                })
+            }),
+        )
+    }
+
+    // ----------------------------------------------- quick access toolbar
+
+    /// Choose which commands sit on the Quick Access Toolbar, and their order.
+    fn customize_qat(&mut self, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let current = self.shared.state.read(cx).qat.clone();
+        let available = QatCommand::ALL.into_iter().enumerate().map(|(index, command)| {
+            let on = current.contains(&command);
+            let state = self.state();
+            div()
+                .id(("qat-all", index))
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .h(px(30.0))
+                .px(px(10.0))
+                .text_size(px(11.0))
+                .hover(move |s| s.bg(c.hover))
+                .on_click(move |_, _, cx| state.edit(cx, |s| s.toggle_qat(command)))
+                .child(tick(on, c, cx))
+                .child(div().w(px(18.0)).flex().justify_center().child(crate::icons::icon(command.glyph(), 15.0, cx).text_color(c.accent)))
+                .child(command.label())
+        });
+        let count = current.len();
+        // Keyed by where it sits, not by what it is, as the old list was:
+        // these rows hold no focus and no state of their own, so a move is two
+        // rows whose contents changed.
+        let on_bar: AnyElement = if current.is_empty() {
+            hint("The toolbar is empty.", c).p(px(12.0)).mt(px(0.0)).into_any_element()
+        } else {
+            div()
+                .children(current.iter().copied().enumerate().map(|(index, command)| {
+                    let (up, down, remove) = (self.state(), self.state(), self.state());
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .h(px(34.0))
+                        .px(px(10.0))
+                        .border_b_1()
+                        .border_color(c.line_soft)
+                        .hover(move |s| s.bg(c.hover))
+                        .child(div().w(px(18.0)).flex().justify_center().child(crate::icons::icon(command.glyph(), 15.0, cx).text_color(c.accent)))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(command.label()))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(2.0))
+                                .child(
+                                    Button::new(("qat-up", index), "\u{2191}")
+                                        .ghost()
+                                        .tooltip("Move up")
+                                        .disabled(index == 0)
+                                        .on_click(move |_, _, cx| up.edit(cx, |s| s.move_qat(command, -1))),
+                                )
+                                .child(
+                                    Button::new(("qat-down", index), "\u{2193}")
+                                        .ghost()
+                                        .tooltip("Move down")
+                                        .disabled(index + 1 == count)
+                                        .on_click(move |_, _, cx| down.edit(cx, |s| s.move_qat(command, 1))),
+                                )
+                                .child(
+                                    Button::icon_only(("qat-remove", index), "x")
+                                        .tooltip("Remove")
+                                        .on_click(move |_, _, cx| remove.edit(cx, |s| s.toggle_qat(command))),
+                                ),
+                        )
+                }))
+                .into_any_element()
+        };
+        let column_head = |label: &'static str| {
+            div().text_size(px(12.0)).text_color(c.ink_soft).mb(px(8.0)).font_weight(FontWeight::SEMIBOLD).child(label)
+        };
+        let body = div()
+            .child(hint("Ticked commands appear next to the title, in the order shown on the right.", c).mt(px(0.0)).mb(px(14.0)))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(18.0))
+                    .items_start()
+                    .child(
+                        div().flex_1().child(column_head("Available commands")).child(
+                            div()
+                                .id("qat-available")
+                                .border_1()
+                                .border_color(c.line)
+                                .rounded(px(4.0))
+                                .max_h(px(320.0))
+                                .overflow_y_scroll()
+                                .children(available),
+                        ),
+                    )
+                    .child(
+                        div().flex_1().child(column_head("On the toolbar")).child(
+                            div()
+                                .id("qat-on-bar")
+                                .border_1()
+                                .border_color(c.line)
+                                .rounded(px(5.0))
+                                .max_h(px(320.0))
+                                .overflow_y_scroll()
+                                .child(on_bar),
+                        ),
+                    ),
+            );
+        let state = self.state();
+        Shape::new("Customize Quick Access Toolbar", 680.0, body)
+            .foot(Button::new("qat-reset", "Reset").on_click(move |_, _, cx| state.edit(cx, |s| s.reset_qat())))
+            .foot(self.close_button("Close", cx))
+    }
+
+    // ------------------------------------------------------------- repair
+
+    /// Offer a repair for a plan that will not schedule, showing exactly what
+    /// it would change before anything is touched.
+    fn fix_issue(&mut self, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let remedy = self.shared.state.read(cx).remedy();
+        let Some(remedy) = remedy else {
+            let body = div()
+                .flex()
+                .gap(px(12.0))
+                .items_start()
+                .child(crate::icons::icon("mark-on-track", 26.0, cx).text_color(c.accent).flex_none())
+                .child(div().min_w_0().line_height(px(18.0)).child("There is nothing to fix. The plan schedules cleanly."));
+            return Shape::new("Fix issue", 470.0, body).foot(self.close_button("Close", cx));
+        };
+        let fix_head = |label: &'static str| {
+            div().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(c.ink_soft).mt(px(20.0)).mb(px(8.0)).child(label)
+        };
+        let count = remedy.changes.len();
+        let body = div()
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.0))
+                    .items_start()
+                    .px(px(14.0))
+                    .py(px(12.0))
+                    .rounded(px(5.0))
+                    .bg(c.danger_bg)
+                    .border_1()
+                    .border_color(c.danger)
+                    .child(crate::icons::icon("warning", 20.0, cx).text_color(c.danger))
+                    .child(div().flex_1().line_height(px(18.0)).child(remedy.problem.clone())),
+            )
+            .child(fix_head("What this will do"))
+            .child(div().text_size(px(12.5)).line_height(px(19.0)).child(remedy.action.clone()))
+            .child(fix_head("Changes"))
+            .child(div().border_1().border_color(c.line).rounded(px(5.0)).overflow_hidden().children(
+                remedy.changes.iter().enumerate().map(|(index, change)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .when(index + 1 < count, |d| d.border_b_1().border_color(c.line_soft))
+                        .child(crate::icons::icon("clear", 13.0, cx).text_color(c.danger))
+                        .child(change.clone())
+                }),
+            ))
+            .child(hint("Nothing has changed yet. Applying this can be undone with Ctrl+Z.", c));
+        let state = self.state();
+        Shape::new("Fix issue", 600.0, body).foot(self.cancel_button(cx)).foot(
+            Button::new("fix-apply", "Apply the fix")
+                .primary()
+                .on_click(move |_, _, cx| state.edit(cx, |s| s.apply_remedy(&remedy))),
+        )
+    }
+
+    // ------------------------------------------------------ insert column
+
+    /// Pick a field to show as a column, the way Project's Insert Column
+    /// works: every field, grouped, searchable, with a line saying what it
+    /// holds.
+    fn insert_column(&mut self, at: usize, form: &mut Form, cx: &mut Context<Self>) -> Shape {
+        let Form::Column { search } = form else { return self.message_box("Insert Column", "", cx) };
+        let c = *cx.colours();
+        let shown: Vec<Field> = self.shared.state.read(cx).columns.iter().filter_map(ColumnSpec::field).collect();
+        let needle = search.read(cx).text().to_lowercase();
+        let mut list = div()
+            .id("field-list")
+            .border_1()
+            .border_color(c.line)
+            .rounded(px(5.0))
+            .max_h(px(380.0))
+            .overflow_y_scroll();
+        for group in FieldGroup::ORDER {
+            let matching: Vec<Field> =
+                Field::ALL.iter().copied().filter(|f| f.group() == group).filter(|f| field_matches(*f, &needle)).collect();
+            if matching.is_empty() {
+                continue;
+            }
+            list = list.child(
+                div()
+                    .bg(c.surface_2)
+                    .border_b_1()
+                    .border_color(c.line)
+                    .px(px(12.0))
+                    .py(px(7.0))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.ink_soft)
+                    .child(group.label().to_uppercase()),
+            );
+            for field in matching {
+                let already = shown.contains(&field);
+                let state = self.state();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("field-{field:?}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .border_b_1()
+                        .border_color(c.line_soft)
+                        .when(already, |d| d.opacity(0.5))
+                        .when(!already, |d| {
+                            d.hover(move |s| s.bg(c.accent_dim)).on_click(move |_, _, cx| {
+                                state.edit(cx, |s| {
+                                    s.insert_column(at, crate::state::ColumnKey::Core(field));
+                                    s.dialog = None;
+                                })
+                            })
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_size(px(12.5)).child(field.label()))
+                                .child(div().text_size(px(11.0)).text_color(c.ink_faint).mt(px(2.0)).child(field.description())),
+                        )
+                        .when(already, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(10.0))
+                                    .text_color(c.accent)
+                                    .border_1()
+                                    .border_color(c.accent_line)
+                                    .rounded(px(3.0))
+                                    .px(px(6.0))
+                                    .child("Shown"),
+                            )
+                        }),
+                );
+            }
+        }
+        let list = crate::taskdialogs::insert_column_rows(list, at, &needle, &self.state(), cx);
+        let body = div()
+            .child(div().mb(px(12.0)).child(search.clone()))
+            .child(list)
+            .child(hint(
+                "The new column goes in before the one that was right-clicked. Drag a column edge to resize it, and \
+                 right-click a heading to move or hide it.",
+                c,
+            ));
+        let state = self.state();
+        Shape::new("Insert Column", 660.0, body)
+            .foot(Button::new("column-reset", "Reset table").on_click(move |_, _, cx| state.edit(cx, |s| s.reset_columns())))
+            .spacer()
+            .foot(self.cancel_button(cx))
+    }
+
+    // ---------------------------------------------- external dependencies
+
+    /// Things outside the plan that work waits on, and which tasks wait on
+    /// them.
+    ///
+    /// A reference and a date, nothing more. Nothing here goes looking for
+    /// the truth of it: the plan records what it was told, so it stays
+    /// openable by someone with no access to the system the reference came
+    /// from.
+    fn external_dependencies(&mut self, form: &mut Form, window: &mut Window, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let mono = cx.theme().mono.clone();
+        let (entries, row, task_name, waiting, users) = {
+            let s = self.shared.state.read(cx);
+            let row = s.primary();
+            let task = row.and_then(|r| s.project.tasks.get(r));
+            let waiting: Vec<u32> = task.map(|t| t.external_predecessors.clone()).unwrap_or_default();
+            let users: HashMap<u32, usize> = s
+                .project
+                .external
+                .iter()
+                .map(|entry| {
+                    (entry.id, s.project.tasks.iter().filter(|t| t.external_predecessors.contains(&entry.id)).count())
+                })
+                .collect();
+            (
+                s.project.external.clone(),
+                row,
+                task.map(|t| t.name.clone()).unwrap_or_else(|| "No task selected".into()),
+                waiting,
+                users,
+            )
+        };
+        // A date box per entry, kept in step with the plan while it is not
+        // being typed in.
+        let missing: Vec<(u32, String)> = match form {
+            Form::External(f) => entries
+                .iter()
+                .filter(|e| !f.dates.iter().any(|(id, _)| *id == e.id))
+                .map(|e| (e.id, e.available.format("%Y-%m-%d").to_string()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let made: Vec<(u32, Entity<TextInput>)> =
+            missing.into_iter().map(|(id, date)| (id, self.input("YYYY-MM-DD", date, cx))).collect();
+        let Form::External(f) = form else { return self.message_box("External Dependencies", "", cx) };
+        f.dates.extend(made);
+        f.dates.retain(|(id, _)| entries.iter().any(|e| e.id == *id));
+        for entry in &entries {
+            let date = entry.available.format("%Y-%m-%d").to_string();
+            if let Some((_, input)) = f.dates.iter().find(|(id, _)| *id == entry.id)
+                && !input.focus_handle(cx).is_focused(window)
+                && input.read(cx).text() != date
+            {
+                input.update(cx, |input, cx| input.set_text(date, cx));
+            }
+        }
+
+        let can_add = !f.reference.read(cx).text().trim().is_empty() && parse_date(f.when.read(cx).text()).is_some();
+        let mut body = div()
+            .child(hint(
+                "Something outside this plan that work waits on: a purchase order, a permit, a delivery, a sign-off \
+                 held in another system. Work cannot start before the date given, and the date is not checked against \
+                 anything.",
+                c,
+            )
+            .mt(px(0.0))
+            .mb(px(12.0)))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .mb(px(14.0))
+                    .child(grow(f.reference.clone()))
+                    .child(grow(f.label.clone()))
+                    .child(div().w(px(150.0)).child(f.when.clone()))
+                    .child(
+                        Button::new("ext-add", "Add")
+                            .primary()
+                            .disabled(!can_add)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_external(cx))),
+                    ),
+            );
+        if entries.is_empty() {
+            body = body.child(
+                div()
+                    .h(px(120.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .text_color(c.ink_faint)
+                    .child("Nothing recorded yet."),
+            );
+        } else {
+            let rows = entries.iter().map(|entry| {
+                let id = entry.id;
+                let held = waiting.contains(&id);
+                let date = f.dates.iter().find(|(e, _)| *e == id).map(|(_, input)| input.clone());
+                let (toggle_state, remove_state) = (self.state(), self.state());
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .border_1()
+                    .border_color(c.line_soft)
+                    .rounded(px(4.0))
+                    .bg(c.surface_2)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(div().font_family(mono.clone()).text_size(px(11.5)).text_color(c.accent).child(entry.reference.clone()))
+                            .child(div().min_w_0().text_size(px(12.0)).child(entry.label.clone()))
+                            .child(div().w(px(132.0)).children(date))
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(c.ink_faint)
+                                    .child(format!("{} task(s) waiting", users.get(&id).copied().unwrap_or(0))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .flex_none()
+                            .when_some(row, |d, row| {
+                                d.child(
+                                    Button::new(("ext-wait", id as usize), if held { "Stop waiting" } else { "This task waits" })
+                                        .kind(if held { crate::controls::ButtonKind::Normal } else { crate::controls::ButtonKind::Primary })
+                                        .on_click(move |_, _, cx| toggle_state.edit(cx, |s| s.toggle_external_on(row, id))),
+                                )
+                            })
+                            .child(
+                                Button::icon_only(("ext-remove", id as usize), "x")
+                                    .tooltip("Remove, and unhook every task waiting on it")
+                                    .on_click(move |_, _, cx| remove_state.edit(cx, |s| s.remove_external(id))),
+                            ),
+                    )
+            });
+            body = body
+                .child(heading("Recorded", c).mt(px(0.0)))
+                .child(div().flex().flex_col().gap(px(4.0)).children(rows))
+                .child(hint(format!("Selected task: {task_name}"), c));
+        }
+        Shape::new("External Dependencies", 680.0, body).foot(self.close_button("Close", cx))
+    }
+
+    // ------------------------------------------------------ collaborating
+
+    /// Somebody pushed first. What they did, and the choice about it.
+    ///
+    /// The decision this whole design exists to offer, so it is a dialog with
+    /// the difference in it rather than a message saying a sync failed. Both
+    /// answers are real: taking their work replays this planner's on top of
+    /// it, and keeping this copy for now leaves everything exactly where it
+    /// is.
+    fn sync_behind(&mut self, behind: Behind, cx: &mut Context<Self>) -> Shape {
+        let Behind { head, sentence, differences, changes, replayed, asked, more } = behind;
+        let c = *cx.colours();
+        // How much of the difference the panel will list. A first sync
+        // against a busy plan runs to hundreds, and the sentence above already
+        // says how big it is; the list is for recognising the work, not for
+        // reading all of it.
+        const SHOWN: usize = 60;
+        let grouped = aop_core::compare::group_by_task(differences);
+        let listed = grouped.tasks.len() + grouped.plan.len();
+        let who: Vec<String> = {
+            let mut names: Vec<String> = changes.iter().map(|change| change.author.clone()).collect();
+            names.sort();
+            names.dedup();
+            names.retain(|name| !name.trim().is_empty());
+            names
+        };
+        let by = match who.len() {
+            0 => "Somebody else".to_string(),
+            1 => who[0].clone(),
+            _ => format!("{} and {} other(s)", who[0], who.len() - 1),
+        };
+        // Worked out before the question is asked, so the answer is against
+        // something real: a command that will not replay here means the two
+        // copies have already parted, and accepting would leave the plan half
+        // theirs.
+        let drifted = replayed < asked;
+
+        let mut body = div().child(
+            div()
+                .line_height(px(19.0))
+                .child(format!("{by} pushed work to the server before this copy did. The server is at change {head}. Their work: {sentence}")),
+        );
+        if drifted {
+            body = body.child(drift(
+                format!(
+                    "{} of the {asked} commands that came in will not run against this copy of the plan. Bringing \
+                     them in would leave it part theirs and part yours, so it will be refused and a fresh whole plan \
+                     offered instead.",
+                    asked - replayed
+                ),
+                c,
+                cx,
+            ));
+        }
+        if listed == 0 {
+            body = body.child(hint("Their changes do not alter anything this copy can see.", c));
+        } else {
+            let group = |subject: String, lines: Vec<String>| {
+                div()
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .border_b_1()
+                    .border_color(c.line_soft)
+                    .child(div().text_size(px(12.0)).mb(px(3.0)).child(subject))
+                    .children(lines.into_iter().map(|line| {
+                        div().text_size(px(11.5)).text_color(c.ink_soft).pl(px(12.0)).line_height(px(18.0)).child(line)
+                    }))
+            };
+            let mut list = div().mt(px(12.0)).border_1().border_color(c.line).rounded(px(6.0)).bg(c.surface_3).overflow_hidden();
+            for task in grouped.tasks.iter().take(SHOWN) {
+                list = list.child(group(task.name.clone(), task.differences.iter().map(difference_line).collect()));
+            }
+            if !grouped.plan.is_empty() {
+                list = list.child(group("Resource sheet".to_string(), grouped.plan.iter().map(difference_line).collect()));
+            }
+            body = body.child(list);
+            if grouped.tasks.len() > SHOWN {
+                body = body.child(hint(format!("Showing {SHOWN} of the {} tasks they touched.", grouped.tasks.len()), c));
+            }
+        }
+        if more {
+            body = body.child(hint(
+                "There is more waiting beyond this batch. Taking these and syncing again brings the rest.",
+                c,
+            ));
+        }
+        body = body.child(hint(
+            "Nothing here has been changed yet. Taking their work keeps yours: it is put back on top afterwards and \
+             sent in the same step. Whichever you choose, the plan as it stands now is kept in History and Sync first.",
+            c,
+        ));
+        let (keep_state, take_state) = (self.state(), self.state());
+        let (differences, changes) = (differences.to_vec(), changes.to_vec());
+        Shape::new("Somebody else changed this plan first", 760.0, body)
+            .foot(Button::new("sync-keep", "Keep mine for now").on_click(move |_, _, cx| {
+                keep_state.edit(cx, |writer| {
+                    writer.dialog = None;
+                    writer.cloud_message = Some(
+                        "Their changes were left on the server. Nothing here has been sent or changed. Sync again \
+                         when you are ready to take them."
+                            .into(),
+                    );
+                })
+            }))
+            .foot(Button::new("sync-take", "Take theirs and put mine on top").primary().on_click(move |_, _, cx| {
+                crate::collaborate::accept_incoming(
+                    &take_state,
+                    cx,
+                    head,
+                    differences.clone(),
+                    changes.clone(),
+                    replayed,
+                    asked,
+                );
+            }))
+    }
+
+    /// This copy's cursor is past the server's, so it is not the plan it
+    /// thinks.
+    ///
+    /// Refused rather than reconciled. Pushing would interleave two histories
+    /// that only look alike, and there is no answer to offer here that is not
+    /// a guess about which of two plans somebody meant.
+    fn sync_ahead(&mut self, head: i64, cursor: i64, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let body = div()
+            .flex()
+            .gap(px(14.0))
+            .items_start()
+            .child(crate::icons::icon("warning", 28.0, cx).text_color(c.danger).flex_none())
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .line_height(px(19.0))
+                    .child(format!(
+                        "This copy has read up to change {cursor}, but the server's log only reaches {head}. A copy \
+                         cannot have read further than there is to read, so these are two different logs that share \
+                         an address."
+                    ))
+                    .child(
+                        "Nothing has been sent. Pushing would lay this plan's history into somebody else's and leave \
+                         both wrong.",
+                    )
+                    .child(
+                        "This usually means the project on the server was rebuilt, or this file was linked to a \
+                         different project of the same name. Unlink it and put it on the server again, or take a fresh \
+                         copy of the plan the server does hold.",
+                    ),
+            );
+        Shape::new("This is not the plan the server holds", 600.0, body).foot(self.close_button("Close", cx))
+    }
+
+    /// A link somebody opened, and what opening it would do.
+    ///
+    /// The server is the first thing on the page and the largest, because it
+    /// is the part that is not this planner's choice. A link is an instruction
+    /// from whoever sent it to go and talk to a host they picked, and the
+    /// difference between opening a plan and being pointed at somebody else's
+    /// server is whether that host was shown before the request went.
+    ///
+    /// It is also honest about what a link is and is not. It admits nobody by
+    /// itself: it says where a plan is, and the server says who may have it.
+    /// What lets somebody in is an invitation the owner sent to their email
+    /// address, which opening the link claims on their behalf. Saying that
+    /// here is better than a refusal from the server that reads like the plan
+    /// is missing.
+    fn open_link(&mut self, share: &crate::cloud::share::Share, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let mono = cx.theme().mono.clone();
+        let (waiting, dirty, configured, dunespan) = {
+            let s = self.shared.state.read(cx);
+            (
+                s.working.is_some(),
+                s.dirty,
+                s.collaborate_server.trim().to_string(),
+                s.key_for(&share.server) == crate::cloud::dunespan::Key::DuneSpan,
+            )
+        };
+        // Named only when it differs, since agreeing with the setting is the
+        // ordinary case and saying so every time would bury the case that
+        // matters. A DuneSpan the planner connected themselves is a server
+        // they already chose, so it is not one to warn them about.
+        let elsewhere =
+            (!dunespan && !configured.is_empty() && configured != share.server).then_some(configured);
+        let mut body = div()
+            .child(sync_row("This link points at", share.server.to_string(), Some(c.accent), Some(mono.clone()), c))
+            .child(sync_row("and asks for the plan", share.project.to_string(), Some(c.accent), Some(mono), c))
+            .child(div().mt(px(12.0)).line_height(px(19.0)).child(if dunespan {
+                "This is a project on the DuneSpan you connected. Opening it asks DuneSpan for the plan with your \
+                 DuneSpan token and shows what comes back. Whether you can open it, and whether you can change it, \
+                 is decided by the project's team on DuneSpan."
+            } else {
+                "Opening it asks that server for the plan and shows what comes back. If you are not in this plan yet, \
+                 it also presents this account, in case whoever owns the plan has invited the address you sign in \
+                 with. The link by itself grants nothing: without an invitation the server will say the plan is not \
+                 yours to open."
+            }));
+        if let Some(configured) = elsewhere {
+            body = body.child(drift(
+                format!(
+                    "This is not the server this copy is set to, which is {configured}. Opening the link will use the \
+                     address in the link for this plan from now on. Only carry on if you know that server."
+                ),
+                c,
+                cx,
+            ));
+        }
+        if dirty {
+            body = body.child(drift(
+                "The plan on screen has changes that are not saved, and opening this one replaces it. Save it first if \
+                 you want to keep them.",
+                c,
+                cx,
+            ));
+        }
+        let shape = Shape::new("Open a plan from a link", 640.0, body).foot(self.cancel_button(cx));
+        if waiting {
+            shape.foot(Button::new("link-open", "Fetching...").primary().disabled(true))
+        } else {
+            let (state, asked) = (self.state(), share.clone());
+            shape.foot(
+                Button::new("link-open", "Open the plan")
+                    .primary()
+                    .on_click(move |_, _, cx| crate::collaborate::open_link(&state, cx, asked.clone())),
+            )
+        }
+    }
+
+    /// Replaying is no longer possible, so only a whole plan will do.
+    ///
+    /// The offer is deliberate rather than automatic: fetching replaces
+    /// everything on screen, and doing that without asking is how a planner
+    /// loses an afternoon to a button they pressed for a different reason.
+    fn fresh_copy(&mut self, why: &str, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let waiting = self.shared.state.read(cx).working.is_some();
+        let body = div()
+            .flex()
+            .gap(px(14.0))
+            .items_start()
+            .child(crate::icons::icon("warning", 28.0, cx).text_color(c.warn).flex_none())
+            .child(
+                div().flex_1().min_w_0().flex().flex_col().gap(px(10.0)).line_height(px(19.0)).child(why.to_string()).child(
+                    "Fetching one replaces what is on screen with the server's copy. The plan as it stands now is kept \
+                     first, and is in History and Sync if you want it back.",
+                ),
+            );
+        let shape = Shape::new("This copy needs a fresh plan", 640.0, body).foot(
+            Button::new("fresh-later", "Not now").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx))),
+        );
+        if waiting {
+            shape.foot(Button::new("fresh-fetch", "Fetching...").primary().disabled(true))
+        } else {
+            let state = self.state();
+            shape.foot(
+                Button::new("fresh-fetch", "Fetch a fresh copy")
+                    .primary()
+                    .on_click(move |_, _, cx| crate::collaborate::fresh_copy(&state, cx)),
+            )
+        }
+    }
+
+    /// Put the plan back to one of its versions.
+    ///
+    /// Named for what it does and confirmed on its own, because it is the one
+    /// action in History and Sync that changes the plan. A restore that
+    /// happened on a single click of a row would be a list somebody could not
+    /// browse.
+    fn restore_version(&mut self, index: usize, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let found = {
+            let s = self.shared.state.read(cx);
+            s.versions.get(index).map(|snapshot| {
+                (
+                    snapshot.at.format("%Y-%m-%d %H:%M").to_string(),
+                    snapshot.author.clone(),
+                    snapshot.taken.label(),
+                    snapshot.plan.tasks.len(),
+                    aop_core::compare::summarise(&s.versions.changed_after(index, &s.project)).sentence(),
+                    s.versions.compared_with(index),
+                    s.link.is_some(),
+                )
+            })
+        };
+        let Some((when, author, label, tasks, sentence, against, shared)) = found else {
+            return self.message_box("Go back to a version", "That version is no longer kept.", cx);
+        };
+        let body = div()
+            .child(div().line_height(px(19.0)).child(format!(
+                "This replaces the plan on screen with the one kept at {when} by {author} ({label}), which has {tasks} \
+                 task(s)."
+            )))
+            .child(
+                div()
+                    .mt(px(12.0))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .border_1()
+                    .border_color(c.accent_line)
+                    .rounded(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .text_color(c.accent_bright)
+                            .child(crate::icons::icon("compare", 15.0, cx).text_color(c.accent_bright).flex_none())
+                            .child(div().min_w_0().child(format!("Compared with {against}"))),
+                    )
+                    .child(div().mt(px(6.0)).line_height(px(18.0)).child(sentence)),
+            )
+            .child(hint(
+                "The change log is kept as it is. Going back is one more thing that was done, not a reason to forget \
+                 the record of the rest, and it can be undone.",
+                c,
+            ))
+            .when(shared, |d| {
+                d.child(hint(
+                    "This plan is on a server. Going back cannot be sent as a command, so the server is not told: sync \
+                     afterwards to see what it makes of it.",
+                    c,
+                ))
+            });
+        let state = self.state();
+        Shape::new("Go back to a version", 600.0, body).foot(self.cancel_button(cx)).foot(
+            Button::new("restore-go", "Go back to this version")
+                .danger()
+                .on_click(move |_, _, cx| state.edit(cx, |s| s.restore_version(index))),
+        )
+    }
+
+    /// What the health check found, one question at a time.
+    ///
+    /// A list with a result each rather than one verdict, because which
+    /// question failed is the diagnosis: "server reachable, identity provider
+    /// unreachable" points at a name or a firewall, and "could not connect"
+    /// points at nothing.
+    fn health_check(&mut self, cx: &mut Context<Self>) -> Shape {
+        use crate::cloud::health::Outcome;
+        let c = *cx.colours();
+        let (checks, running) = {
+            let s = self.shared.state.read(cx);
+            (s.health.clone(), s.working.is_some())
+        };
+        let mut body = div().child(
+            hint(
+                "Each question is asked and answered on its own. The server's own check needs no sign in, so it still \
+                 answers when signing in is the thing that is broken.",
+                c,
+            )
+            .mt(px(0.0)),
+        );
+        if running && checks.is_empty() {
+            body = body.child(div().mt(px(14.0)).child("Asking..."));
+        } else if checks.is_empty() {
+            body = body.child(div().mt(px(14.0)).child("Nothing has been checked yet."));
+        } else {
+            body = body
+                .child(div().mt(px(12.0)).flex().flex_col().children(checks.iter().map(|check| {
+                    // Not checked is its own thing rather than a pale pass: a
+                    // check that did not run has not said anything.
+                    let (ink, fill) = match check.outcome {
+                        Outcome::Good => (c.accent_bright, c.accent_dim),
+                        Outcome::Warning => (c.warn, c.surface_3),
+                        Outcome::Bad => (c.danger, c.danger_bg),
+                        Outcome::NotChecked => (c.ink_faint, c.surface_2),
+                    };
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(12.0))
+                        .py(px(8.0))
+                        .border_b_1()
+                        .border_color(c.line_soft)
+                        .child(
+                            div()
+                                .w(px(86.0))
+                                .flex_none()
+                                .flex()
+                                .justify_center()
+                                .py(px(2.0))
+                                .rounded(px(3.0))
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ink)
+                                .bg(fill)
+                                .child(check.outcome.label()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_size(px(12.0)).child(check.asked))
+                                .child(div().text_size(px(11.0)).text_color(c.ink_soft).mt(px(2.0)).child(check.detail.clone())),
+                        )
+                })))
+                .child(hint(
+                    "Worth quoting in a bug report: the server's name and version above, and which of these lines \
+                     failed. No part of any sign in token is shown here, or written anywhere this application logs.",
+                    c,
+                ));
+        }
+        let shape = Shape::new("Check Collaborate", 680.0, body);
+        let shape = if running {
+            shape.foot(Button::new("health-again", "Checking...").disabled(true))
+        } else {
+            let state = self.state();
+            shape.foot(
+                Button::new("health-again", "Check again").on_click(move |_, _, cx| crate::collaborate::health(&state, cx)),
+            )
+        };
+        shape.foot(self.close_button("Close", cx))
+    }
+
+    /// A newer release, and what this copy is allowed to do about it.
+    ///
+    /// The refusals are the interesting part. A copy a package manager
+    /// installed is told the new version exists and told the command that
+    /// fetches it, rather than being given a button that would write over
+    /// files pacman owns and leave the next system upgrade to clean up after
+    /// it. A plan with unsaved changes stops the install too: it replaces the
+    /// running program, and work that only exists in this window would go
+    /// with it.
+    fn update_available(&mut self, cx: &mut Context<Self>) -> Shape {
+        use crate::updates::Installed;
+        let c = *cx.colours();
+        let mono = cx.theme().mono.clone();
+        let (found, message, working, ready, blocked) = {
+            let s = self.shared.state.read(cx);
+            (s.update_found.clone(), s.update_message.clone(), s.updating, s.update_ready.clone(), s.update_blocked())
+        };
+        let why = |text: String| div().mt(px(12.0)).text_size(px(11.0)).line_height(px(16.5)).text_color(c.ink_soft).child(text);
+
+        let mut body = div();
+        match (&found, &ready) {
+            (_, Some(Installed::Downloaded { installer, .. })) => {
+                body = body
+                    .child(
+                        hint(
+                            "The installer has been downloaded and checked against the checksum published with it. \
+                             Installing closes this application, which is what frees its files to be replaced, and \
+                             starts the new version when it is done.",
+                            c,
+                        )
+                        .mt(px(0.0)),
+                    )
+                    .child(sync_row("Installer", installer.display().to_string(), Some(c.accent), Some(mono.clone()), c));
+                // Closing is no longer something to walk through a wizard
+                // first: this window goes the moment the button is pressed,
+                // so anything unsaved has to be said before it rather than
+                // after.
+                if let Some(blocked) = &blocked {
+                    body = body.child(why(blocked.clone()));
+                }
+            }
+            (Some(found), _) => {
+                body = body
+                    .child(sync_row("Installed", crate::identity::IDENTITY.version.to_string(), None, None, c))
+                    .child(sync_row("Available", found.version.to_string(), Some(c.accent_bright), None, c));
+                if let Some(artefact) = &found.artefact {
+                    body = body.child(sync_row("Download", artefact.name.clone(), Some(c.accent), Some(mono.clone()), c));
+                }
+                body = body.child(sync_row("Release page", found.page.to_string(), Some(c.accent), Some(mono.clone()), c));
+                body = match &blocked {
+                    Some(blocked) => body.child(why(blocked.clone())),
+                    None => body.child(hint(
+                        "The download is checked against the checksum published beside it, and refused if it does not \
+                         match. The current version is kept, so a new one that will not start can be put back.",
+                        c,
+                    )),
+                };
+            }
+            (None, _) => {
+                body = body.child(
+                    hint(
+                        message
+                            .clone()
+                            .unwrap_or_else(|| format!("Version {} is the newest there is.", crate::identity::IDENTITY.version)),
+                        c,
+                    )
+                    .mt(px(0.0)),
+                );
+            }
+        }
+        if working {
+            body = body.child(hint("Fetching and checking the new version...", c));
+        } else if let Some(message) = message.clone().filter(|_| found.is_some()) {
+            body = body.child(why(message));
+        }
+
+        let state = self.state();
+        let ask_state = state.clone();
+        let mut shape = Shape::new("Update", 500.0, body)
+            .foot(
+                Button::new("update-check", "Check again")
+                    .disabled(working)
+                    .on_click(move |_, _, cx| crate::updates::ask_in_background(&ask_state, cx)),
+            )
+            .spacer();
+        if let Some(Installed::Downloaded { installer, sha256 }) = ready {
+            let run_state = state.clone();
+            shape = shape.foot(
+                Button::new("update-install", "Install and restart")
+                    .primary()
+                    .disabled(blocked.is_some() || working)
+                    .on_click(move |_, _, cx| match crate::updates::run_installer(&installer, &sha256) {
+                        Ok(()) => run_state.edit(cx, |s| s.quit_requested = true),
+                        // Refusing to run it is the point of checking, so say
+                        // so rather than closing on a failure.
+                        Err(why) => run_state.edit(cx, |s| s.update_message = Some(why)),
+                    }),
+            );
+        } else if found.as_ref().is_some_and(|found| found.installable()) {
+            let install_state = state.clone();
+            shape = shape.foot(
+                Button::new("update-install", "Install it")
+                    .primary()
+                    .disabled(blocked.is_some() || working)
+                    .on_click(move |_, _, cx| crate::updates::install_in_background(&install_state, cx)),
+            );
+        }
+        // Offered for any release that was found, including one this copy
+        // will not install itself: somebody told to run a package manager
+        // command is exactly the person who may want to be left alone about
+        // this version and told about the next.
+        if found.is_some() {
+            let skip_state = state.clone();
+            shape = shape.foot(
+                Button::new("update-skip", "Skip this version")
+                    .disabled(working)
+                    .tooltip("This version is never offered again. Later versions still are.")
+                    .on_click(move |_, _, cx| {
+                        skip_state.edit(cx, |writer| {
+                            writer.skip_the_found_version();
+                            writer.dialog = None;
+                        })
+                    }),
+            );
+        }
+        // What closing the dialog has always meant, said out loud. Leaving it
+        // as a dismissal makes "ask me again" the one answer of the three with
+        // no button, which reads as though it were not an answer at all.
+        shape.foot(
+            Button::new("update-close", if found.is_some() { "Not now" } else { "Close" })
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx))),
+        )
     }
 }
 
-// ------------------------------------------------------------------ layout
+// ------------------------------------------------------------- helpers
 
 /// Flip a display choice and write it straight to the config.
 ///
 /// These follow the planner rather than the plan, so they belong in the
 /// config file, not in the saved project.
-fn keep(mut state: Signal<AppState>, edit: fn(&mut AppState)) {
-    let settings = {
-        let mut writer = state.write();
-        edit(&mut writer);
-        writer.settings()
-    };
+fn keep(state: &Entity<AppState>, cx: &mut App, edit: fn(&mut AppState)) {
+    let settings = state.edit(cx, |s| {
+        edit(s);
+        s.settings()
+    });
     settings.save();
 }
-
-#[component]
-fn LayoutDialog() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let (round_bars, show_links, bar_text, rows, columns, status_line) = {
-        let s = state.read();
-        (
-            s.round_bars,
-            s.show_links,
-            s.bar_text,
-            s.grid_rows,
-            s.grid_columns,
-            s.grid_status_date,
-        )
-    };
-
-    rsx! {
-        Head { title: "Layout".to_string() }
-        div { class: "dlg-body", style: "min-width: 520px; min-height: 280px;",
-            h3 { class: "dlg-sub", "Bars" }
-            OptCheck {
-                label: "Round bars to whole days".to_string(),
-                on_state: round_bars,
-                on: move |_| keep(state, |s| s.round_bars = !s.round_bars),
-            }
-            OptCheck {
-                label: "Show the task name beside its bar".to_string(),
-                on_state: bar_text,
-                on: move |_| keep(state, |s| s.bar_text = !s.bar_text),
-            }
-            OptCheck {
-                label: "Draw dependency arrows".to_string(),
-                on_state: show_links,
-                on: move |_| keep(state, |s| s.show_links = !s.show_links),
-            }
-            div { class: "hint",
-                "Rounding draws a bar to whole days, so half a day of work still reads as a day wide. It changes the picture only, never the schedule."
-            }
-
-            div { class: "sep" }
-            h3 { class: "dlg-sub", "Gridlines" }
-            OptCheck {
-                label: "Row lines".to_string(),
-                on_state: rows,
-                on: move |_| keep(state, |s| s.grid_rows = !s.grid_rows),
-            }
-            OptCheck {
-                label: "Column lines".to_string(),
-                on_state: columns,
-                on: move |_| keep(state, |s| s.grid_columns = !s.grid_columns),
-            }
-            OptCheck {
-                label: "Status date line".to_string(),
-                on_state: status_line,
-                on: move |_| keep(state, |s| s.grid_status_date = !s.grid_status_date),
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "Close" }
-        }
-    }
-}
-
-// -------------------------------------------------------------- text styles
 
 /// Colours offered for text and fill, as palette tokens so both themes work.
 const STYLE_COLOURS: [(&str, &str); 8] = [
@@ -728,3241 +4058,409 @@ const STYLE_COLOURS: [(&str, &str); 8] = [
 /// Change one field of a category's style, dropping the entry entirely when
 /// nothing is left set, so an untouched category stays absent rather than
 /// holding an empty record.
-fn amend(mut state: Signal<AppState>, target: StyleTarget, edit: impl Fn(&mut TextStyle)) {
-    let mut writer = state.write();
-    let mut style = writer.text_styles.style_of(target);
-    edit(&mut style);
-    if style.is_unset() {
-        writer.text_styles.clear(target);
-    } else {
-        writer.text_styles.set(target, style);
-    }
-    writer.dirty = true;
-}
-
-#[component]
-fn TextStylesDialog() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let mut target = use_signal(|| StyleTarget::All);
-
-    // Read back whatever this category already carries, so the boxes show the
-    // current answer rather than a blank form.
-    let current = state.read().text_styles.style_of(target());
-
-
-    rsx! {
-        Head { title: "Text Styles".to_string() }
-        div { class: "dlg-body", style: "min-width: 600px; min-height: 300px;",
-            div { class: "form-row",
-                label { "Item to change" }
-                Dropdown {
-                    value: format!("{:?}", target()),
-                    options: StyleTarget::ALL
-                        .iter()
-                        .map(|entry| Choice::new(format!("{entry:?}"), entry.label()))
-                        .collect(),
-                    width: 0.0, large: true, disabled: false,
-                    on_pick: move |picked: String| {
-                        if let Some(found) = StyleTarget::ALL.iter().find(|t| format!("{t:?}") == picked) {
-                            target.set(*found);
-                        }
-                    },
-                }
-            }
-            div { class: "sep" }
-
-            div { class: "form-row",
-                label { "Emphasis" }
-                {
-                    let (bold, italic, underline) = (current.bold, current.italic, current.underline);
-                    rsx! {
-                        button {
-                            class: if bold { "rbtn-icon on" } else { "rbtn-icon" }, title: "Bold",
-                            onclick: move |_| amend(state, target(), |s: &mut TextStyle| s.bold = !bold),
-                            {icon("bold", 15)}
-                        }
-                        button {
-                            class: if italic { "rbtn-icon on" } else { "rbtn-icon" }, title: "Italic",
-                            onclick: move |_| amend(state, target(), |s: &mut TextStyle| s.italic = !italic),
-                            {icon("italic", 15)}
-                        }
-                        button {
-                            class: if underline { "rbtn-icon on" } else { "rbtn-icon" }, title: "Underline",
-                            onclick: move |_| amend(state, target(), |s: &mut TextStyle| s.underline = !underline),
-                            {icon("underline", 15)}
-                        }
-                    }
-                }
-            }
-
-            div { class: "form-row",
-                label { "Font" }
-                Dropdown {
-                    value: current.family.clone(),
-                    options: std::iter::once(Choice::new("", "Theme default"))
-                        .chain(
-                            crate::fonts::families()
-                                .iter()
-                                .map(|family| Choice::plain(family.as_str())),
-                        )
-                        .collect(),
-                    width: 180.0, large: true, disabled: false,
-                    on_pick: move |picked: String| {
-                        amend(state, target(), |s: &mut TextStyle| s.family = picked.clone());
-                    },
-                }
-                label { style: "width: auto; margin-left: 12px;", "Size" }
-                Dropdown {
-                    value: if current.size_pt > 0.0 {
-                        format!("{:.0}", current.size_pt)
-                    } else {
-                        "0".to_string()
-                    },
-                    options: std::iter::once(Choice::new("0", "Theme default"))
-                        .chain(
-                            ["8", "9", "10", "11", "12", "14", "16", "18"]
-                                .iter()
-                                .map(|size| Choice::plain(*size)),
-                        )
-                        .collect(),
-                    width: 180.0, large: true, disabled: false,
-                    on_pick: move |picked: String| {
-                        let value = picked.parse::<f32>().unwrap_or(0.0);
-                        amend(state, target(), |s: &mut TextStyle| s.size_pt = value);
-                    },
-                }
-            }
-
-            div { class: "form-row",
-                label { "Text colour" }
-                Dropdown {
-                    value: current.colour.clone(),
-                    options: STYLE_COLOURS
-                        .iter()
-                        .map(|(name, token)| Choice::new(*token, *name))
-                        .collect(),
-                    width: 0.0, large: true, disabled: false,
-                    on_pick: move |picked: String| {
-                        amend(state, target(), |s: &mut TextStyle| s.colour = picked.clone());
-                    },
-                }
-            }
-            div { class: "form-row",
-                label { "Fill" }
-                Dropdown {
-                    value: current.background.clone(),
-                    options: STYLE_COLOURS
-                        .iter()
-                        .map(|(name, token)| Choice::new(*token, *name))
-                        .collect(),
-                    width: 0.0, large: true, disabled: false,
-                    on_pick: move |picked: String| {
-                        amend(state, target(), |s: &mut TextStyle| s.background = picked.clone());
-                    },
-                }
-            }
-
-            div { class: "sep" }
-            div { class: "form-row",
-                label { "Preview" }
-                span { style: "{current.to_css()} padding: 3px 9px; border: 1px solid var(--grid-line);",
-                    "Design the foundations" }
-            }
-            div { class: "hint",
-                "A category's look sits under a row's own formatting, so a row you have coloured by hand keeps its colour. All applies first, then the category, so setting a font on All changes every row that has not been told otherwise."
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn",
-                onclick: move |_| {
-                    let chosen = target();
-                    let mut writer = state.write();
-                    writer.text_styles.clear(chosen);
-                    writer.dirty = true;
-                },
-                "Reset this item"
-            }
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "Close" }
-        }
-    }
-}
-
-// ---------------------------------------------------------- update project
-
-#[component]
-fn UpdateProjectDialog() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-
-    let (today, has_selection) = {
-        let s = state.read();
-        (
-            s.project.status_date.unwrap_or(s.project.start_date),
-            !s.selection.is_empty(),
-        )
-    };
-
-    // Two modes, one date field, exactly as Project puts it.
-    let mut rescheduling = use_signal(|| false);
-    let mut whole_only = use_signal(|| false);
-    let mut selected_only = use_signal(|| false);
-    let mut move_manual = use_signal(|| false);
-    let mut when = use_signal(|| today.format("%Y-%m-%d").to_string());
-
-    let apply = move |_| {
-        let Some(date) = crate::state::parse_date(&when()) else {
-            state.write().note("That date could not be read. Use YYYY-MM-DD.");
-            return;
-        };
-
-        let mut options = if rescheduling() {
-            let options = UpdateOptions::reschedule_after(date);
-            if move_manual() { options.moving_manually_scheduled() } else { options }
+fn amend(state: &Entity<AppState>, target: StyleTarget, cx: &mut App, edit: impl FnOnce(&mut TextStyle)) {
+    state.edit(cx, |writer| {
+        let mut style = writer.text_styles.style_of(target);
+        edit(&mut style);
+        if style.is_unset() {
+            writer.text_styles.clear(target);
         } else {
-            let options = UpdateOptions::complete_through(date);
-            if whole_only() { options.whole_tasks_only() } else { options }
-        };
-        if selected_only() {
-            let rows = state.read().selection.clone();
-            options = options.for_rows(rows);
+            writer.text_styles.set(target, style);
         }
-        state.write().update_project(options);
-    };
-
-    rsx! {
-        Head { title: "Update Project".to_string() }
-        div { class: "dlg-body", style: "min-width: 560px; min-height: 280px;",
-            div { class: "form-row",
-                label { "Action" }
-                Dropdown {
-                    value: (if rescheduling() { "reschedule" } else { "complete" }).to_string(),
-                    options: vec![
-                        Choice::new("complete", "Update work as complete through"),
-                        Choice::new("reschedule", "Reschedule uncompleted work to start after"),
-                    ],
-                    width: 0.0, large: true, disabled: false,
-                    on_pick: move |picked: String| rescheduling.set(picked == "reschedule"),
-                }
-            }
-            div { class: "form-row",
-                label { "Date" }
-                input { placeholder: "YYYY-MM-DD", value: "{when}",
-                    oninput: move |e| when.set(e.value()) }
-            }
-            div { class: "sep" }
-
-            if rescheduling() {
-                OptCheck {
-                    label: "Move manually scheduled tasks too".to_string(),
-                    on_state: move_manual(),
-                    on: move |_| move_manual.toggle(),
-                }
-                div { class: "hint",
-                    "Work that has not started moves to begin after the date. A task already part done keeps the work it has done, and the rest picks up after the date. Manually scheduled tasks stay where they were put unless the box above is ticked."
-                }
-            } else {
-                OptCheck {
-                    label: "Set 0% or 100% complete only".to_string(),
-                    on_state: whole_only(),
-                    on: move |_| whole_only.toggle(),
-                }
-                div { class: "hint",
-                    if whole_only() {
-                        "Only tasks that finished on or before the date are marked complete. Everything else is left exactly as it is."
-                    } else {
-                        "Each task gets the share of its working time that falls before the date, so a task halfway through reads about 50%. This assumes the plan was followed, and will overwrite progress already reported."
-                    }
-                }
-            }
-
-            div { class: "sep" }
-            OptCheck {
-                label: "Selected tasks only".to_string(),
-                on_state: selected_only(),
-                on: move |_| selected_only.toggle(),
-            }
-            if selected_only() && !has_selection {
-                div { class: "hint", "Nothing is selected, so this would update nothing." }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().dialog = None, "Cancel" }
-            button { class: "btn primary", onclick: apply, "OK" }
-        }
-    }
-}
-
-// -------------------------------------------------- links between projects
-
-#[component]
-fn LinksBetweenProjects() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-
-    // Two kinds of reach outside this plan: work waiting on another system,
-    // and rows that came in from another plan.
-    let (waiting, inserted) = {
-        let s = state.read();
-        let project = &s.project;
-        let mut waiting: Vec<(String, String, String, String)> = Vec::new();
-        for task in &project.tasks {
-            for id in &task.external_predecessors {
-                if let Some(entry) = project.external.iter().find(|e| e.id == *id) {
-                    waiting.push((
-                        task.name.clone(),
-                        entry.reference.clone(),
-                        entry.label.clone(),
-                        entry.available.format("%Y-%m-%d").to_string(),
-                    ));
-                }
-            }
-        }
-
-        let inserted: Vec<(String, String)> = project
-            .tasks
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| project.is_summary(*index))
-            .filter_map(|(_, task)| {
-                // The subproject reader leaves this note on the summary row,
-                // which is the only record that the rows came from elsewhere.
-                task.notes
-                    .lines()
-                    .find_map(|line| line.strip_prefix("Inserted from "))
-                    .map(|rest| (task.name.clone(), rest.trim_end_matches('.').to_string()))
-            })
-            .collect();
-
-        (waiting, inserted)
-    };
-
-    rsx! {
-        Head { title: "Links Between Projects".to_string() }
-        div { class: "dlg-body", style: "min-width: 640px; max-height: 62vh; overflow-y: auto;",
-            div { class: "hint", style: "margin: 0 0 12px;",
-                "Everything in this plan that reaches outside it. Nothing here is checked against the other side, so a date shown is the one recorded here, not one read back from another system."
-            }
-
-            h3 { class: "dlg-sub", "Waiting on something outside the plan" }
-            if waiting.is_empty() {
-                p { class: "hint", "Nothing in this plan waits on an outside dependency." }
-            } else {
-                table { class: "assign-table",
-                    thead {
-                        tr {
-                            th { "Task" }
-                            th { "Reference" }
-                            th { "What it is" }
-                            th { "Expected" }
-                        }
-                    }
-                    tbody {
-                        for (task, reference, label, when) in waiting.iter() {
-                            tr { key: "{task}{reference}",
-                                td { "{task}" }
-                                td { "{reference}" }
-                                td { "{label}" }
-                                td { "{when}" }
-                            }
-                        }
-                    }
-                }
-            }
-
-            div { class: "sep" }
-
-            h3 { class: "dlg-sub", "Rows brought in from another plan" }
-            if inserted.is_empty() {
-                p { class: "hint", "No subprojects have been inserted." }
-            } else {
-                table { class: "assign-table",
-                    thead {
-                        tr {
-                            th { "Summary row" }
-                            th { "Came from" }
-                        }
-                    }
-                    tbody {
-                        for (name, source) in inserted.iter() {
-                            tr { key: "{name}",
-                                td { "{name}" }
-                                td { "{source}" }
-                            }
-                        }
-                    }
-                }
-                p { class: "hint",
-                    "Inserted rows are a copy taken at the time. Changes made to the other file afterwards do not appear here."
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().dialog = Some(Dialog::ExternalDependencies),
-                "External Dependencies" }
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "Close" }
-        }
-    }
-}
-
-// ------------------------------------------------------------- change log
-
-/// Everything that has been done to this plan, newest first.
-///
-/// The command each entry holds is shown beside the sentence about it, because
-/// the command is the part that replays and the part a planner can check. A
-/// summary on its own would be a description of the plan's history rather than
-/// the history itself.
-#[component]
-fn HistoryDialog() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-
-    // How many entries the panel will show at once. A long session runs to
-    // thousands, and a list nobody can scroll to the end of is not a list.
-    const SHOWN: usize = 250;
-
-    let (entries, kept, unsent) = {
-        let s = state.read();
-        let log = &s.project.history;
-        let entries: Vec<(u64, String, String, String, String, usize)> = log
-            .recent(SHOWN)
-            .map(|change| {
-                (
-                    change.id,
-                    change.at.format("%Y-%m-%d %H:%M").to_string(),
-                    change.author.clone(),
-                    change.summary.clone(),
-                    change.first_line().to_string(),
-                    change.command_count(),
-                )
-            })
-            .collect();
-        (entries, log.len(), log.unsent().len())
-    };
-
-    rsx! {
-        Head { title: "Change Log".to_string() }
-        div { class: "dlg-body", style: "min-width: 760px; max-height: 62vh; overflow-y: auto;",
-            div { class: "hint", style: "margin: 0 0 12px;",
-                "Every edit made to this plan, newest first, kept as the command that made it. The command is what a replay runs and what the panel shows, so what is stored and what is read are the same thing."
-            }
-
-            div { class: "hist-tally",
-                span { "{kept} change(s) recorded" }
-                span { class: "hist-unsent",
-                    "{unsent} not yet copied to a server"
-                }
-            }
-            p { class: "hint", style: "margin-top: 4px;",
-                "Nothing sends them anywhere yet. The count is here because it is the work a shared plan would have to catch up on."
-            }
-
-            if entries.is_empty() {
-                p { class: "hint", "Nothing has been changed in this plan yet." }
-            } else {
-                table { class: "assign-table", style: "margin-top: 12px;",
-                    thead {
-                        tr {
-                            th { style: "width: 128px;", "When" }
-                            th { style: "width: 132px;", "Who" }
-                            th { "What it did" }
-                            th { style: "width: 250px;", "Command" }
-                        }
-                    }
-                    tbody {
-                        for (id, when, who, what, command, count) in entries.iter() {
-                            tr { key: "{id}",
-                                td { class: "hist-when", "{when}" }
-                                td { "{who}" }
-                                td { "{what}" }
-                                td { class: "hist-cmd",
-                                    "{command}"
-                                    if *count > 1 {
-                                        // One entry, several commands: a
-                                        // grouped step was one thing the
-                                        // planner did.
-                                        span { class: "hist-more", " and {count - 1} more" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if kept > entries.len() {
-                    p { class: "hint",
-                        "Showing the most recent {entries.len()} of {kept}."
-                    }
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "Close" }
-        }
-    }
-}
-
-// ------------------------------------------------------ insert subproject
-
-#[component]
-fn InsertSubproject() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-
-    let start_in = {
-        let s = state.read();
-        s.file_path
-            .as_ref()
-            .and_then(|p| p.parent().map(PathBuf::from))
-            .unwrap_or_else(crate::state::documents_dir)
-    };
-    let mut dir = use_signal(|| start_in);
-
-    // Folders, then anything the plan reader can open. Same rules the Open
-    // page uses, so a file visible there is visible here.
-    let (folders, files) = {
-        let mut folders: Vec<(String, PathBuf)> = Vec::new();
-        let mut files: Vec<(String, PathBuf)> = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(dir()) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with('.') {
-                    continue;
-                }
-                if path.is_dir() {
-                    folders.push((name, path));
-                } else if crate::state::offered_in_browser(&path, false) {
-                    files.push((name, path));
-                }
-            }
-        }
-        folders.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
-        files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
-        (folders, files)
-    };
-
-    let recent = state.read().recent.clone();
-    let current = dir().display().to_string();
-
-    rsx! {
-        Head { title: "Insert Subproject".to_string() }
-        div { class: "dlg-body", style: "min-height: 340px;",
-            p { class: "hint", style: "margin-top: 0;",
-                "The plan you pick comes in as a summary row with its tasks beneath it, at the row selected here. It is copied in, not linked, so saving this plan never writes to the other file."
-            }
-            div { class: "bs-field",
-                label { "Folder" }
-                input {
-                    class: "bs-input",
-                    value: "{current}",
-                    onchange: move |event| {
-                        let candidate = PathBuf::from(event.value());
-                        if candidate.is_dir() { dir.set(candidate); }
-                    },
-                }
-                button { class: "btn",
-                    onclick: move |_| {
-                        let parent = dir().parent().map(PathBuf::from);
-                        if let Some(parent) = parent { dir.set(parent); }
-                    },
-                    "Up"
-                }
-                // Empty on every platform with a single root. On Windows the
-                // parent of `C:\` is nothing, so without these a workbook on
-                // another drive can never be navigated to.
-                for (label, root) in crate::state::browser_roots() {
-                    button { class: "btn",
-                        onclick: move |_| dir.set(root.clone()),
-                        "{label}"
-                    }
-                }
-            }
-
-            if !recent.is_empty() {
-                div { class: "recent-list", style: "max-height: 90px; overflow-y: auto;",
-                    for entry in recent.iter().take(5) {
-                        {
-                            let target = entry.path.clone();
-                            let label = entry.name.clone();
-                            rsx! {
-                                button { key: "r{label}", class: "recent-row",
-                                    onclick: move |_| state.write().insert_subproject(target.clone()),
-                                    span { class: "glyph", {icon("subproject", 20)} }
-                                    div { class: "recent-name", "{label}" }
-                                }
-                            }
-                        }
-                    }
-                }
-                div { class: "sep" }
-            }
-
-            div { class: "recent-list", style: "max-height: 190px; overflow-y: auto;",
-                for (name, path) in folders {
-                    {
-                        let target = path.clone();
-                        rsx! {
-                            button { key: "d{name}", class: "recent-row",
-                                onclick: move |_| dir.set(target.clone()),
-                                span { class: "glyph", {icon("folder", 20)} }
-                                div { class: "recent-name", "{name}" }
-                            }
-                        }
-                    }
-                }
-                for (name, path) in files {
-                    {
-                        let target = path.clone();
-                        rsx! {
-                            button { key: "f{name}", class: "recent-row",
-                                onclick: move |_| state.write().insert_subproject(target.clone()),
-                                span { class: "glyph", {icon("subproject", 20)} }
-                                div { class: "recent-name", "{name}" }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().dialog = None, "Cancel" }
-        }
-    }
-}
-
-// ------------------------------------------------------- leveling options
-
-#[component]
-fn LevelingOptionsDialog() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let current = state.read().leveling.clone();
-
-    let mut only_within_slack = use_signal(|| current.only_within_slack);
-    let mut level_manual = use_signal(|| current.level_manual);
-    let mut order = use_signal(|| current.order);
-
-    let apply = move |_| {
-        let (slack, manual, chosen) = (only_within_slack(), level_manual(), order());
-        let mut writer = state.write();
-        writer.leveling.only_within_slack = slack;
-        writer.leveling.level_manual = manual;
-        writer.leveling.order = chosen;
-        writer.dialog = None;
-        writer.note("Levelling options saved.");
-    };
-
-    let level_now = move |_| {
-        let (slack, manual, chosen) = (only_within_slack(), level_manual(), order());
-        {
-            let mut writer = state.write();
-            writer.leveling.only_within_slack = slack;
-            writer.leveling.level_manual = manual;
-            writer.leveling.order = chosen;
-            writer.dialog = None;
-        }
-        state.write().level(LevelScope::EntireProject);
-    };
-
-    rsx! {
-        Head { title: "Resource Leveling".to_string() }
-        div { class: "dlg-body", style: "min-height: 230px;",
-            div { class: "form-row",
-                label { "Order" }
-                Dropdown {
-                    value: match order() {
-                        LevelOrder::IdOnly => "id",
-                        LevelOrder::PriorityFirst => "priority",
-                        LevelOrder::Standard => "standard",
-                    }.to_string(),
-                    options: vec![
-                        Choice::new("standard", "Standard"),
-                        Choice::new("id", "ID only"),
-                        Choice::new("priority", "Priority, then standard"),
-                    ],
-                    width: 0.0, large: true, disabled: false,
-                    on_pick: move |picked: String| order.set(match picked.as_str() {
-                        "id" => LevelOrder::IdOnly,
-                        "priority" => LevelOrder::PriorityFirst,
-                        _ => LevelOrder::Standard,
-                    }),
-                }
-            }
-            div { class: "hint",
-                "Standard moves the task with the most slack, so the tasks holding up the finish stay put. ID only moves whichever comes later in the plan. Priority looks first at whether the task has a deadline or a date the planner pinned."
-            }
-            div { class: "sep" }
-            OptCheck {
-                label: "Level only within available slack".to_string(),
-                on_state: only_within_slack(),
-                on: move |_| only_within_slack.toggle(),
-            }
-            OptCheck {
-                label: "Level manually scheduled tasks".to_string(),
-                on_state: level_manual(),
-                on: move |_| level_manual.toggle(),
-            }
-            div { class: "hint",
-                "Levelling within slack never pushes the finish date out, so it will leave some overallocations alone rather than break the plan. Manually scheduled tasks are left where the planner put them unless the second box is ticked."
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().dialog = None, "Cancel" }
-            button { class: "btn", onclick: apply, "OK" }
-            button { class: "btn primary", onclick: level_now, "Level All" }
-        }
-    }
-}
-
-// ---------------------------------------------------- resource information
-
-#[component]
-fn ResourceInformation(row: usize, tab: usize) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let mut tab = use_signal(|| tab.min(2));
-
-    let snapshot = {
-        let s = state.read();
-        s.project.resources.get(row).cloned()
-    };
-    let Some(resource) = snapshot else {
-        return rsx! { MessageBox { title: "Resource Information".to_string(), body: "That resource no longer exists.".to_string() } };
-    };
-
-    let mut name = use_signal(|| resource.name.clone());
-    let mut initials = use_signal(|| resource.initials.clone());
-    let mut email = use_signal(|| resource.email.clone());
-    let mut group = use_signal(|| resource.group.clone());
-    let mut code = use_signal(|| resource.code.clone());
-    let mut kind = use_signal(|| resource.kind);
-    let mut max_units = use_signal(|| format!("{:.0}%", resource.max_units * 100.0));
-    let mut standard = use_signal(|| format!("{:.2}", resource.standard_rate));
-    let mut overtime = use_signal(|| format!("{:.2}", resource.overtime_rate));
-    let mut per_use = use_signal(|| format!("{:.2}", resource.cost_per_use));
-    let mut notes = use_signal(|| resource.notes.clone());
-
-    // What this person is already carrying, so the dialog is not just a form.
-    let (currency, workload) = {
-        let s = state.read();
-        let project = &s.project;
-        let mut minutes = 0i64;
-        let mut cost = 0.0f64;
-        let mut tasks: Vec<(String, f64)> = Vec::new();
-        for task in &project.tasks {
-            for assignment in &task.assignments {
-                if assignment.resource != resource.id {
-                    continue;
-                }
-                let share = (task.scheduled.work_minutes as f64 * assignment.units).round() as i64;
-                minutes += share;
-                cost += share as f64 / 60.0 * resource.standard_rate;
-                tasks.push((task.name.clone(), assignment.units));
-            }
-        }
-        (project.currency_symbol.clone(), (minutes, cost, tasks))
-    };
-    let (assigned_minutes, assigned_cost, assigned_tasks) = workload;
-
-    let apply = move |_| {
-        let (new_name, new_initials, new_email) = (name(), initials(), email());
-        let (new_group, new_code, new_kind) = (group(), code(), kind());
-        let (new_units, new_standard) = (max_units(), standard());
-        let (new_overtime, new_per_use, new_notes) = (overtime(), per_use(), notes());
-
-        let mut writer = state.write();
-        writer.checkpoint();
-        if let Some(target) = writer.project.resources.get_mut(row) {
-            target.name = new_name;
-            target.initials = new_initials;
-            target.email = new_email;
-            target.group = new_group;
-            target.code = new_code;
-            target.kind = new_kind;
-            if let Ok(units) = new_units.trim_end_matches('%').trim().parse::<f64>() {
-                // Typed as a percentage because that is how the sheet shows it.
-                target.max_units = (units / 100.0).max(0.0);
-            }
-            if let Ok(rate) = money(&new_standard) {
-                target.standard_rate = rate;
-            }
-            if let Ok(rate) = money(&new_overtime) {
-                target.overtime_rate = rate;
-            }
-            if let Ok(rate) = money(&new_per_use) {
-                target.cost_per_use = rate;
-            }
-            target.notes = new_notes;
-        }
-        writer.reschedule();
-        writer.dialog = None;
-    };
-
-    rsx! {
-        Head { title: "Resource Information".to_string() }
-        div { class: "dlg-tabs",
-            for (index, label) in ["General", "Costs", "Notes"].iter().enumerate() {
-                {
-                    let class = if tab() == index { "dlg-tab active" } else { "dlg-tab" };
-                    rsx! {
-                        button { key: "{label}", class: "{class}", onclick: move |_| tab.set(index), "{label}" }
-                    }
-                }
-            }
-        }
-        div { class: "dlg-body", style: "min-height: 260px;",
-            match tab() {
-                // ---- General --------------------------------------------
-                0 => rsx! {
-                    div { class: "form-row",
-                        label { "Name" }
-                        input { class: "grow", value: "{name}", oninput: move |e| name.set(e.value()) }
-                        label { style: "width: auto; margin-left: 12px;", "Initials" }
-                        input { style: "width: 70px;", value: "{initials}",
-                            oninput: move |e| initials.set(e.value()) }
-                    }
-                    div { class: "form-row",
-                        label { "Email" }
-                        input { class: "grow", value: "{email}", oninput: move |e| email.set(e.value()) }
-                    }
-                    div { class: "form-row",
-                        label { "Group" }
-                        input { value: "{group}", oninput: move |e| group.set(e.value()) }
-                        label { style: "width: auto; margin-left: 12px;", "Code" }
-                        input { style: "width: 110px;", value: "{code}",
-                            oninput: move |e| code.set(e.value()) }
-                    }
-                    div { class: "form-row",
-                        label { "Type" }
-                        Dropdown {
-                            value: match kind() {
-                                ResourceKind::Work => "work",
-                                ResourceKind::Material => "material",
-                                ResourceKind::Cost => "cost",
-                            }.to_string(),
-                            options: vec![
-                                Choice::new("work", "Work"),
-                                Choice::new("material", "Material"),
-                                Choice::new("cost", "Cost"),
-                            ],
-                            width: 0.0, large: true, disabled: false,
-                            on_pick: move |picked: String| kind.set(match picked.as_str() {
-                                "material" => ResourceKind::Material,
-                                "cost" => ResourceKind::Cost,
-                                _ => ResourceKind::Work,
-                            }),
-                        }
-                        label { style: "width: auto; margin-left: 12px;", "Max units" }
-                        input { style: "width: 80px;", value: "{max_units}",
-                            disabled: kind() != ResourceKind::Work,
-                            oninput: move |e| max_units.set(e.value()) }
-                    }
-                    p { class: "hint",
-                        "Max units is how much of this person the plan may book at once. 100% is one full-time unit, 50% is half time, 300% is a crew of three."
-                    }
-                },
-
-                // ---- Costs ----------------------------------------------
-                1 => rsx! {
-                    div { class: "form-row",
-                        label { "Standard rate" }
-                        input { value: "{standard}", oninput: move |e| standard.set(e.value()) }
-                        span { class: "unit", "{currency} per hour" }
-                    }
-                    div { class: "form-row",
-                        label { "Overtime rate" }
-                        input { value: "{overtime}", oninput: move |e| overtime.set(e.value()) }
-                        span { class: "unit", "{currency} per hour" }
-                    }
-                    div { class: "form-row",
-                        label { "Cost per use" }
-                        input { value: "{per_use}", oninput: move |e| per_use.set(e.value()) }
-                        span { class: "unit", "{currency} each time booked" }
-                    }
-                    div { class: "sep" }
-                    div { class: "form-row",
-                        label { "Assigned work" }
-                        span { "{format_duration(assigned_minutes)}" }
-                        label { style: "width: auto; margin-left: 12px;", "Cost so far" }
-                        span { "{currency}{assigned_cost:.2}" }
-                    }
-                    p { class: "hint",
-                        "Cost so far is this person's share of the work already booked, at the standard rate. It updates when the rate above is saved."
-                    }
-                    if assigned_tasks.is_empty() {
-                        p { class: "hint", "Not assigned to anything yet." }
-                    } else {
-                        div { class: "dlg-list",
-                            for (task_name, units) in assigned_tasks.iter().take(12) {
-                                div { class: "dlg-list-row", key: "{task_name}",
-                                    span { class: "grow", "{task_name}" }
-                                    span { "{units * 100.0:.0}%" }
-                                }
-                            }
-                        }
-                    }
-                },
-
-                // ---- Notes ----------------------------------------------
-                _ => rsx! {
-                    textarea {
-                        style: "width: 100%; height: 200px; resize: vertical;",
-                        value: "{notes}",
-                        oninput: move |e| notes.set(e.value()),
-                    }
-                },
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().dialog = None, "Cancel" }
-            button { class: "btn primary", onclick: apply, "OK" }
-        }
-    }
+        writer.dirty = true;
+    });
 }
 
 /// Read a rate the planner typed, tolerating a currency symbol and separators.
 fn money(text: &str) -> Result<f64, std::num::ParseFloatError> {
-    let cleaned: String = text
-        .chars()
-        .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
-        .collect();
+    let cleaned: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
     if cleaned.is_empty() {
         return Ok(0.0);
     }
     cleaned.parse::<f64>()
 }
 
-// ----------------------------------------------------- project information
-
-#[component]
-fn ProjectInformation() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let snapshot = {
-        let s = state.read();
-        (
-            s.project.name.clone(),
-            s.project.start_date,
-            s.project.finish_date,
-            s.project.schedule_from,
-            s.project.status_date,
-            s.project.calendar.name.clone(),
-            s.project.currency_symbol.clone(),
-        )
-    };
-
-    let mut name = use_signal(|| snapshot.0.clone());
-    let mut start = use_signal(|| snapshot.1.format("%Y-%m-%d").to_string());
-    let mut schedule_from = use_signal(|| snapshot.3);
-    let mut status = use_signal(|| {
-        snapshot
-            .4
-            .map(|d| d.format("%Y-%m-%d").to_string())
-            .unwrap_or_default()
-    });
-
-    let report = state.read().report.clone();
-
-    let apply = move |_| {
-        let new_name = name();
-        let new_start = parse_date(&start());
-        let new_from = schedule_from();
-        let new_status = parse_date(&status());
-
-        let mut writer = state.write();
-        writer.checkpoint();
-        writer.project.name = new_name;
-        if let Some(date) = new_start {
-            writer.project.start_date = date;
-        }
-        writer.project.schedule_from = new_from;
-        writer.project.status_date = new_status;
-        writer.reschedule();
-        writer.dialog = None;
-    };
-
-    rsx! {
-        Head { title: "Project Information".to_string() }
-        div { class: "dlg-body",
-            div { class: "form-row",
-                label { "Project name" }
-                input { class: "grow", value: "{name}", oninput: move |e| name.set(e.value()) }
-            }
-            div { class: "form-row",
-                label { "Start date" }
-                input { class: "grow", placeholder: "YYYY-MM-DD", value: "{start}",
-                    oninput: move |e| start.set(e.value()) }
-            }
-            div { class: "form-row",
-                label { "Schedule from" }
-                Dropdown {
-                    value: if schedule_from() == ScheduleFrom::ProjectFinishDate {
-                        "Project Finish Date".to_string()
-                    } else {
-                        "Project Start Date".to_string()
-                    },
-                    options: vec![
-                        Choice::plain("Project Start Date"),
-                        Choice::plain("Project Finish Date"),
-                    ],
-                    width: 0.0, large: true, disabled: false,
-                    on_pick: move |picked: String| {
-                        schedule_from.set(if picked.starts_with("Project Finish") {
-                            ScheduleFrom::ProjectFinishDate
-                        } else {
-                            ScheduleFrom::ProjectStartDate
-                        });
-                    },
-                }
-            }
-            div { class: "form-row",
-                label { "Status date" }
-                input { class: "grow", placeholder: "YYYY-MM-DD (optional)", value: "{status}",
-                    oninput: move |e| status.set(e.value()) }
-            }
-            div { class: "form-row",
-                label { "Calendar" }
-                input { class: "grow", value: "{snapshot.5}", readonly: true }
-            }
-
-            h3 { style: "font-size: 13px; margin: 18px 0 8px;", "Statistics" }
-            div { class: "info-grid",
-                match &report {
-                    Ok(report) => rsx! {
-                        div { class: "k", "Finish" }         div { "{format_date(report.finish)}" }
-                        div { class: "k", "Duration" }       div { "{format_duration(report.duration_minutes)}" }
-                        div { class: "k", "Critical tasks" } div { "{report.critical_task_count}" }
-                        div { class: "k", "Work" }           div { "{format_work(report.total_work_minutes)}" }
-                        div { class: "k", "Cost" }           div { "{snapshot.6}{report.total_cost:.2}" }
-                    },
-                    Err(message) => rsx! {
-                        div { class: "k", "Schedule" }
-                        div { style: "color: var(--bar-critical);", "{message}" }
-                    },
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().dialog = None, "Cancel" }
-            button { class: "btn primary", onclick: apply, "OK" }
-        }
-    }
-}
-
-// -------------------------------------------------------- assign resources
-
-#[component]
-fn AssignResources() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let mut new_name = use_signal(String::new);
-
-    let (task_name, resources, booked, currency) = {
-        let s = state.read();
-        let row = s.primary();
-        let task_name = row
-            .and_then(|r| s.project.tasks.get(r))
-            .map(|t| t.name.clone())
-            .unwrap_or_else(|| "No task selected".into());
-        let booked: Vec<u32> = row
-            .and_then(|r| s.project.tasks.get(r))
-            .map(|t| t.assignments.iter().map(|a| a.resource).collect())
-            .unwrap_or_default();
-        let resources: Vec<(usize, String, String, f64)> = s
-            .project
-            .resources
-            .iter()
-            .enumerate()
-            .map(|(index, r)| (index, r.name.clone(), r.group.clone(), r.standard_rate))
-            .collect();
-        (task_name, resources, booked, s.project.currency_symbol.clone())
-    };
-
-    let ids: Vec<u32> = {
-        let s = state.read();
-        s.project.resources.iter().map(|r| r.id).collect()
-    };
-
-    rsx! {
-        Head { title: "Assign Resources".to_string() }
-        div { class: "dlg-body",
-            div { class: "form-row",
-                label { "Task" }
-                input { class: "grow", value: "{task_name}", readonly: true }
-            }
-
-            if resources.is_empty() {
-                div { class: "hint", "There are no resources yet. Add one below." }
-            } else {
-                table { class: "assign-table",
-                    thead { tr { th { style: "width: 34px;", "" } th { "Resource Name" } th { "Group" } th { "Std. Rate" } } }
-                    tbody {
-                        for (index, name, group, rate) in resources {
-                            {
-                                let assigned = ids.get(index).is_some_and(|id| booked.contains(id));
-                                let class = if assigned { "on" } else { "" };
-                                let box_class = if assigned { "box on" } else { "box" };
-                                rsx! {
-                                    tr { key: "ar{index}", class: "{class}",
-                                        onclick: move |_| state.write().toggle_assignment(index),
-                                        td { span { class: "{box_class}", style: "display: inline-grid;",
-                                            if assigned { "\u{2713}" } } }
-                                        td { "{name}" }
-                                        td { "{group}" }
-                                        td { "{currency}{rate:.2}/hr" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            div { class: "form-row", style: "margin-top: 14px;",
-                label { "Add resource" }
-                input { class: "grow", placeholder: "Name", value: "{new_name}",
-                    oninput: move |e| new_name.set(e.value()) }
-                button { class: "btn",
-                    onclick: move |_| {
-                        let name = new_name();
-                        if !name.trim().is_empty() {
-                            state.write().add_resource(name.trim());
-                            new_name.set(String::new());
-                        }
-                    },
-                    "Add"
-                }
-            }
-            div { class: "hint", "Click a row to book or unbook that resource against the selected task." }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "Close" }
-        }
-    }
-}
-
-// ----------------------------------------------------- change working time
-
-const WEEKDAYS: [&str; 7] = [
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-];
-
-/// Decode the value the target picker carries.
-///
-/// Encoded as a string so it can ride through the same `Dropdown` every other
-/// picker in this file uses. The three cases are deliberately different things,
-/// which is why `CalendarTarget` names them in the core rather than here: a day
-/// the organisation is closed belongs on a shared calendar, and one person
-/// being away belongs on that person.
-fn calendar_target_of(value: &str) -> CalendarTarget {
-    if let Some(name) = value.strip_prefix("base:") {
-        return CalendarTarget::Base(name.to_string());
-    }
-    if let Some(id) = value.strip_prefix("resource:")
-        && let Ok(id) = id.parse::<u32>()
-    {
-        return CalendarTarget::Resource(id);
-    }
-    CalendarTarget::Project
-}
-
-/// Everything a calendar can be pointed at, in the order a picker offers it.
-///
-/// Built once and used by both the picker at the top of the dialog and the
-/// destination picker in the import step, so the two cannot come to describe
-/// the same calendar differently.
-fn calendar_targets(project: &aop_core::Project) -> Vec<Choice> {
-    let mut targets = vec![Choice::new(
-        "project",
-        format!("Project calendar ({})", project.calendar.name),
-    )];
-    for calendar in project.calendars.iter() {
-        targets.push(Choice::new(
-            format!("base:{}", calendar.name),
-            calendar.name.clone(),
-        ));
-    }
-    for resource in project.resources.iter().filter(|r| r.kind == ResourceKind::Work) {
-        targets.push(Choice::new(
-            format!("resource:{}", resource.id),
-            format!("{} (person)", resource.name),
-        ));
-    }
-    targets
-}
-
-/// What the dialog is showing, pulled out of the plan in one read.
-struct CalendarView {
-    /// Whether each weekday is worked, and the hours, from the calendar in
-    /// force for the target.
-    week: Vec<(bool, String)>,
-    exceptions: Vec<(String, NaiveDate, NaiveDate)>,
-    /// Set for a person: the week is their base's and is not theirs to edit
-    /// here, so it is shown rather than offered.
-    base_of_resource: Option<String>,
-}
-
-fn read_calendar(state: &AppState, target: &CalendarTarget) -> CalendarView {
-    let project = &state.project;
-    let (calendar, base_of_resource) = match target {
-        CalendarTarget::Project => (&project.calendar, None),
-        CalendarTarget::Base(name) => (project.calendar_or_project(name), None),
-        CalendarTarget::Resource(id) => {
-            let base = project
-                .resource(*id)
-                .map(|r| r.base_calendar.clone())
-                .unwrap_or_default();
-            let calendar = project.calendar_or_project(&base);
-            (calendar, Some(calendar.name.clone()))
-        }
-    };
-
-    let week = calendar
-        .week
-        .iter()
-        .map(|day| {
-            let hours = day
-                .shifts
-                .iter()
-                .map(|shift| format!("{} - {}", shift.start.format("%H:%M"), shift.end.format("%H:%M")))
-                .collect::<Vec<_>>()
-                .join(", ");
-            (
-                day.is_working(),
-                if hours.is_empty() { "Nonworking".to_string() } else { hours },
-            )
-        })
-        .collect();
-
-    CalendarView {
-        week,
-        exceptions: project
-            .exceptions_for(target)
-            .iter()
-            .map(|ex| (ex.name.clone(), ex.from, ex.to))
-            .collect(),
-        base_of_resource,
-    }
-}
-
-#[component]
-fn ChangeWorkingTime() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let mut holiday_name = use_signal(|| String::from("Holiday"));
-    let mut holiday_from = use_signal(String::new);
-    let mut holiday_to = use_signal(String::new);
-    let mut target_value = use_signal(|| String::from("project"));
-
-    // ---- the import step ------------------------------------------------
-    //
-    // Its destination is a signal of its own rather than a read of the picker
-    // above. It starts on whatever calendar is being edited, which is nearly
-    // always the one meant, but dropping a national holiday file onto one
-    // person is a real mistake to make and a silent one afterwards: the plan
-    // simply schedules everybody else through Christmas. So the destination is
-    // named and changeable at the moment of import, and the confirm step says
-    // where the days are going before anything is added.
-    let mut importing = use_signal(|| false);
-    let mut import_into = use_signal(|| String::from("project"));
-    let mut source = use_signal(|| Option::<PathBuf>::None);
-    let mut found = use_signal(|| Option::<holidays::Found>::None);
-    let mut trouble = use_signal(|| Option::<String>::None);
-
-    // A plan spans a year or two and a downloaded calendar spans ten, so the
-    // range starts on the plan rather than on the file.
-    let planned = {
-        let s = state.read();
-        let start = s.project.start_date.year();
-        let finish = s
-            .report
-            .as_ref()
-            .map(|report| report.finish.year())
-            .unwrap_or(start);
-        (start, finish.max(start))
-    };
-    let mut first_year = use_signal(|| planned.0);
-    let mut last_year = use_signal(|| planned.1);
-
-    let target = calendar_target_of(&target_value());
-    let into = calendar_target_of(&import_into());
-    let editable_week = !target.is_person();
-
-    let (view, targets, bases, into_name, into_base) = {
-        let s = state.read();
-        let view = read_calendar(&s, &target);
-        let targets = calendar_targets(&s.project);
-        let bases: Vec<Choice> = s
-            .project
-            .calendar_library()
-            .map(|calendar| Choice::plain(calendar.name.clone()))
-            .collect();
-        let into_name = s.project.calendar_target_name(&into);
-        // Only wanted for a person, to say plainly that their shared week is
-        // not what an import touches.
-        let into_base = match &into {
-            CalendarTarget::Resource(id) => s
-                .project
-                .resource(*id)
-                .map(|r| s.project.calendar_or_project(&r.base_calendar).name.clone()),
-            _ => None,
-        };
-        (view, targets, bases, into_name, into_base)
-    };
-
-    let target_for_week = target_value();
-    let target_for_remove = target_value();
-    let target_for_add = target_value();
-    let target_for_base = target_value();
-
-    let mut choose = move |path: PathBuf| {
-        trouble.set(None);
-        match holidays::read(&path) {
-            Ok(read) => {
-                found.set(Some(read));
-                source.set(Some(path));
-            }
-            Err(error) => {
-                found.set(None);
-                source.set(None);
-                trouble.set(Some(error.to_string()));
-            }
-        }
-    };
-
-    // Closing the panel throws the file away too, so reopening it starts from
-    // the picker rather than from somebody else's half-finished import.
-    let mut close_import = move || {
-        importing.set(false);
-        found.set(None);
-        source.set(None);
-        trouble.set(None);
-    };
-
-    let file = found();
-    let import_destination = rsx! {
-        div { class: "form-row",
-            label { "Add days off to" }
-            Dropdown {
-                value: "{import_into}",
-                options: targets.clone(),
-                width: 0.0,
-                large: true,
-                disabled: false,
-                on_pick: move |picked: String| import_into.set(picked),
-            }
-        }
-    };
-
-    rsx! {
-        Head { title: "Change Working Time".to_string() }
-        div { class: "dlg-body",
-            div { class: "form-row",
-                label { "For calendar" }
-                Dropdown {
-                    value: "{target_value}",
-                    options: targets.clone(),
-                    width: 0.0,
-                    large: true,
-                    disabled: false,
-                    on_pick: move |picked: String| target_value.set(picked),
-                }
-                button { class: "btn",
-                    onclick: move |_| {
-                        let mut writer = state.write();
-                        writer.checkpoint();
-                        let name = writer.project.add_base_calendar(aop_core::WorkCalendar::standard());
-                        target_value.set(format!("base:{name}"));
-                    },
-                    "New calendar"
-                }
-            }
-
-            if let Some(base) = view.base_of_resource.clone() {
-                div { class: "form-row",
-                    label { "Follows" }
-                    Dropdown {
-                        value: "{base}",
-                        options: bases,
-                        width: 0.0,
-                        large: true,
-                        disabled: false,
-                        on_pick: move |picked: String| {
-                            let CalendarTarget::Resource(id) = calendar_target_of(&target_for_base) else { return };
-                            let mut writer = state.write();
-                            writer.checkpoint();
-                            if let Some(resource) = writer.project.resources.iter_mut().find(|r| r.id == id) {
-                                resource.base_calendar = picked;
-                            }
-                            writer.reschedule();
-                        },
-                    }
-                }
-                div { class: "hint",
-                    "The working week below is this calendar's and is shared. \
-                     Time off for this person alone goes in Exceptions."
-                }
-            }
-
-            h3 { style: "font-size: 13px; margin: 14px 0 8px;", "Working week" }
-            for (index, day) in WEEKDAYS.iter().enumerate() {
-                {
-                    let (working, hours) = view
-                        .week
-                        .get(index)
-                        .cloned()
-                        .unwrap_or((false, "Nonworking".to_string()));
-                    let box_class = if working { "box on" } else { "box" };
-                    let row_class = if editable_week { "rcheck" } else { "rcheck disabled" };
-                    let target_for_day = target_for_week.clone();
-                    rsx! {
-                        div { key: "{day}", class: "{row_class}", style: "height: 24px;",
-                            onclick: move |_| {
-                                if !editable_week {
-                                    return;
-                                }
-                                let target = calendar_target_of(&target_for_day);
-                                let mut writer = state.write();
-                                writer.checkpoint();
-                                let calendar = match &target {
-                                    CalendarTarget::Base(name) => writer.project.calendar_named_mut(name),
-                                    _ => Some(&mut writer.project.calendar),
-                                };
-                                if let Some(calendar) = calendar
-                                    && let Some(slot) = calendar.week.get_mut(index) {
-                                        *slot = if working { DayShifts::nonworking() } else { DayShifts::standard() };
-                                    }
-                                writer.reschedule();
-                            },
-                            span { class: "{box_class}", if working { "\u{2713}" } }
-                            span { style: "width: 100px;", "{day}" }
-                            span { style: "color: var(--ink-soft);", "{hours}" }
-                        }
-                    }
-                }
-            }
-
-            h3 { style: "font-size: 13px; margin: 18px 0 8px;", "Exceptions" }
-            if view.exceptions.is_empty() {
-                div { class: "hint",
-                    if view.base_of_resource.is_some() {
-                        "No leave or other time off has been recorded for this person."
-                    } else {
-                        "No holidays or shutdowns have been added."
-                    }
-                }
-            } else {
-                table { class: "assign-table",
-                    thead { tr { th { "Name" } th { "From" } th { "To" } th { style: "width: 60px;", "" } } }
-                    tbody {
-                        for (index, (name, from, to)) in view.exceptions.iter().enumerate() {
-                            tr { key: "ex{index}",
-                                td { "{name}" }
-                                td { "{from}" }
-                                td { "{to}" }
-                                td {
-                                    {
-                                        let target_for_row = target_for_remove.clone();
-                                        rsx! {
-                                            button { class: "btn", style: "padding: 1px 8px;",
-                                                onclick: move |_| {
-                                                    let target = calendar_target_of(&target_for_row);
-                                                    let mut writer = state.write();
-                                                    writer.checkpoint();
-                                                    if let Some(list) = writer.project.exceptions_for_mut(&target)
-                                                        && index < list.len() {
-                                                            list.remove(index);
-                                                        }
-                                                    writer.reschedule();
-                                                },
-                                                "Remove"
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            div { class: "form-row", style: "margin-top: 12px;",
-                label { "Add exception" }
-                input { style: "flex: 1;", placeholder: "Name", value: "{holiday_name}",
-                    oninput: move |e| holiday_name.set(e.value()) }
-                input { style: "width: 120px;", placeholder: "From YYYY-MM-DD", value: "{holiday_from}",
-                    oninput: move |e| holiday_from.set(e.value()) }
-                input { style: "width: 120px;", placeholder: "To (optional)", value: "{holiday_to}",
-                    oninput: move |e| holiday_to.set(e.value()) }
-                button { class: "btn",
-                    onclick: move |_| {
-                        let Some(from) = parse_date(&holiday_from()) else { return };
-                        // A single day is the common case, so an empty "to"
-                        // means the same day rather than an error.
-                        let to = parse_date(&holiday_to()).unwrap_or(from);
-                        let name = holiday_name();
-                        let entry = aop_core::CalendarException {
-                            name: if name.trim().is_empty() { "Holiday".into() } else { name },
-                            from: from.date(),
-                            to: to.date().max(from.date()),
-                            shifts: DayShifts::nonworking(),
-                        };
-                        let target = calendar_target_of(&target_for_add);
-                        let mut writer = state.write();
-                        writer.checkpoint();
-                        if let Some(list) = writer.project.exceptions_for_mut(&target) {
-                            list.push(entry);
-                        }
-                        writer.reschedule();
-                        holiday_from.set(String::new());
-                        holiday_to.set(String::new());
-                    },
-                    "Add"
-                }
-            }
-
-            // ---- import from a calendar file ---------------------------
-            if !importing() {
-                div { class: "form-row", style: "margin-top: 10px;",
-                    label { "" }
-                    button { class: "btn",
-                        onclick: move |_| {
-                            // Default the destination to whatever is being
-                            // edited, which is the reason this control is here
-                            // rather than on a page of its own.
-                            import_into.set(target_value());
-                            importing.set(true);
-                        },
-                        {icon("open", 15)}
-                        if target.is_person() { "Import time off from a file" } else { "Import holidays from a file" }
-                    }
-                    span { class: "hint", style: "margin: 0;",
-                        if target.is_person() {
-                            "An .ics export from their calendar application."
-                        } else {
-                            "An .ics holiday calendar."
-                        }
-                    }
-                }
-            } else {
-                h3 { style: "font-size: 13px; margin: 18px 0 8px;",
-                    if into.is_person() { "Import time off" } else { "Import public holidays" }
-                }
-
-                {import_destination}
-
-                if let Some(base) = into_base.clone() {
-                    div { class: "hint",
-                        "Days land on {into_name} alone. The {base} calendar they follow is not changed, \
-                         so nobody else is given the time off."
-                    }
-                } else {
-                    div { class: "hint",
-                        "Days land on the {into_name} calendar, so they are non-working for everybody who follows it."
-                    }
-                }
-
-                if let Some(message) = trouble() {
-                    div { class: "info-alert",
-                        span { class: "fix-icon", {icon("warning", 18)} }
-                        div { style: "flex: 1;", "{message}" }
-                    }
-                }
-
-                match file.as_ref() {
-                    None => rsx! {
-                        div { class: "hint", style: "margin-top: 8px;",
-                            if into.is_person() {
-                                "An iCalendar (.ics) file, the export every calendar application can produce. \
-                                 Somebody can send you theirs and their absences come across as their own time off, \
-                                 without any of it being typed in."
-                            } else {
-                                "An iCalendar (.ics) file, which is what governments, Google and Outlook publish \
-                                 holiday calendars as. Whole days in it become non-working days, so nothing is \
-                                 scheduled on them."
-                            }
-                        }
-                        crate::backstage::FileBrowser {
-                            saving: false,
-                            accept: vec!["ics".to_string()],
-                            on_pick: move |path: PathBuf| choose(path),
-                        }
-                        div { class: "form-row",
-                            label { "" }
-                            button { class: "btn", onclick: move |_| close_import(), "Cancel" }
-                        }
-                    },
-                    Some(file) => {
-                        let list = file.between(first_year(), last_year());
-                        let unhandled = file.unhandled();
-                        let known: Vec<bool> = {
-                            let s = state.read();
-                            // Checked against the destination chosen here, not
-                            // against the calendar being edited, so the count
-                            // below is a count of what will really be added.
-                            let carrier = crate::state::target_calendar(&s.project, &into);
-                            list.iter()
-                                .map(|holiday| holidays::already_held(&carrier, holiday))
-                                .collect()
-                        };
-                        let fresh = known.iter().filter(|held| !**held).count();
-                        let name = file.name.clone().unwrap_or_else(|| "Holidays".to_string());
-                        let path = source().map(|p| p.display().to_string()).unwrap_or_default();
-                        // The sentence that has to be read before anything is
-                        // added, in the same words the picker above uses.
-                        let going = if into.is_person() {
-                            format!(
-                                "{fresh} day(s) off will be added to {into_name}, \
-                                 moving only the tasks they are assigned to."
-                            )
-                        } else {
-                            format!(
-                                "{fresh} day(s) off will be added to the {into_name} calendar, \
-                                 and will apply to everybody who follows it."
-                            )
-                        };
-
-                        rsx! {
-                            div { class: "form-row",
-                                label { "File" }
-                                input { class: "grow", value: "{path}", readonly: true }
-                                button { class: "btn",
-                                    onclick: move |_| {
-                                        found.set(None);
-                                        source.set(None);
-                                    },
-                                    "Choose another"
-                                }
-                            }
-                            div { class: "form-row",
-                                label { "Contains" }
-                                span { style: "color: var(--ink-soft);",
-                                    "{name} \u{00b7} {file.occasions.len()} event(s)"
-                                }
-                            }
-                            div { class: "form-row",
-                                label { "Years" }
-                                input {
-                                    style: "width: 80px;",
-                                    value: "{first_year}",
-                                    onchange: move |event| {
-                                        if let Ok(year) = event.value().trim().parse::<i32>() {
-                                            first_year.set(year);
-                                        }
-                                    },
-                                }
-                                span { style: "color: var(--ink-soft);", "to" }
-                                input {
-                                    style: "width: 80px;",
-                                    value: "{last_year}",
-                                    onchange: move |event| {
-                                        if let Ok(year) = event.value().trim().parse::<i32>() {
-                                            last_year.set(year);
-                                        }
-                                    },
-                                }
-                                span { class: "hint", style: "margin: 0;",
-                                    "A downloaded file often covers ten years and a plan covers one."
-                                }
-                            }
-
-                            if file.timed > 0 {
-                                div { class: "hint",
-                                    "{file.timed} event(s) in this file have a time of day rather than being whole days. \
-                                     Those are left alone: a day off is a whole day, and the rest are meetings somebody saved."
-                                }
-                            }
-                            if !unhandled.is_empty() {
-                                div { class: "info-alert",
-                                    span { class: "fix-icon", {icon("warning", 18)} }
-                                    div { style: "flex: 1;",
-                                        "These repeat in a way this does not work out, so only the dates written in the file \
-                                         come across: {unhandled.join(\", \")}. Yearly repeats are handled, including ones \
-                                         like the fourth Thursday in November."
-                                    }
-                                }
-                            }
-
-                            if list.is_empty() {
-                                div { class: "hint", "Nothing in this file falls between those years." }
-                            } else {
-                                div { class: "dlg-list",
-                                    for (index, holiday) in list.iter().enumerate() {
-                                        div { key: "h{index}", class: "dlg-list-row",
-                                            span { style: "width: 170px; color: var(--ink-soft);",
-                                                if holiday.from == holiday.to {
-                                                    "{holiday.from}"
-                                                } else {
-                                                    "{holiday.from} to {holiday.to}"
-                                                }
-                                            }
-                                            span { style: "flex: 1;", "{holiday.name}" }
-                                            span { style: "color: var(--ink-faint);",
-                                                if known.get(index).copied().unwrap_or(false) {
-                                                    "already there"
-                                                } else if holiday.repeating {
-                                                    "from a yearly rule"
-                                                } else {
-                                                    ""
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            div { class: "info-alert", style: "margin-top: 12px;",
-                                span { class: "fix-icon", {icon("warning", 18)} }
-                                div { style: "flex: 1;", "{going} Undo puts it back." }
-                            }
-
-                            div { class: "form-row",
-                                label { "" }
-                                button { class: "btn primary",
-                                    disabled: fresh == 0,
-                                    onclick: move |_| {
-                                        // Worked out again on the click rather
-                                        // than reused from the list above, so
-                                        // what is added cannot drift from what
-                                        // was read.
-                                        let into = calendar_target_of(&import_into());
-                                        let days = found()
-                                            .map(|file| file.between(first_year(), last_year()))
-                                            .unwrap_or_default();
-                                        state.write().import_holidays(&into, &days);
-                                        close_import();
-                                    },
-                                    if into.is_person() {
-                                        "Add {fresh} day(s) off for {into_name}"
-                                    } else {
-                                        "Add {fresh} day(s) off"
-                                    }
-                                }
-                                button { class: "btn", onclick: move |_| close_import(), "Cancel" }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "OK" }
-        }
-    }
-}
-
-// ------------------------------------------------------------ message/about
-
-#[component]
-fn MessageBox(title: String, body: String) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    rsx! {
-        Head { title: title.clone() }
-        div { class: "dlg-body",
-            div { style: "display: flex; gap: 12px; align-items: flex-start;",
-                {icon("warning", 28)}
-                div { style: "line-height: 1.5;", "{body}" }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "OK" }
-        }
-    }
-}
-
-// ------------------------------------------------------ unsaved changes
-
-/// Ask what to do with unsaved work before something throws it away.
-///
-/// The wording names the plan and what is about to happen, because the whole
-/// point of the question is that the answer is not recoverable: Don't Save
-/// cannot be undone once the plan is gone.
-#[component]
-fn UnsavedChanges(action: PendingAction) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let (name, saved_to) = {
-        let s = state.read();
-        (
-            s.project.name.clone(),
-            s.file_path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-        )
-    };
-    let what = action.describe();
-
-    // Each button owns its own copy, since a click handler outlives this render.
-    let for_save = action.clone();
-    let for_discard = action;
-
-    rsx! {
-        Head { title: "Alterion Open Project".to_string() }
-        div { class: "dlg-body",
-            div { style: "display: flex; gap: 14px; align-items: flex-start;",
-                span { style: "color: var(--contextual); flex: none;", {icon("warning", 28)} }
-                div { style: "line-height: 1.6;",
-                    div { style: "font-weight: 600; margin-bottom: 4px;",
-                        "Save changes to \"{name}\"?" }
-                    div { style: "color: var(--ink-soft); font-size: 12px;",
-                        "Your changes will be lost if you continue without saving." }
-                    if !saved_to.is_empty() {
-                        div { style: "color: var(--ink-faint); font-size: 11px; margin-top: 6px;",
-                            "{saved_to}" }
-                    }
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            button {
-                class: "btn",
-                onclick: move |_| state.write().dialog = None,
-                "Cancel {what}"
-            }
-            button {
-                class: "btn danger",
-                onclick: move |_| state.write().carry_out(for_discard.clone()),
-                "Don't Save"
-            }
-            button {
-                class: "btn primary",
-                onclick: move |_| state.write().save_then(for_save.clone()),
-                "Save"
-            }
-        }
-    }
-}
-
-// ------------------------------------------------------------ recovery
-
-/// Offer back work left behind by a session that never finished.
-///
-/// The offer is deliberately not automatic. Loading it without asking would
-/// replace whatever the user opened the application to look at, and a snapshot
-/// is not necessarily the version they want.
-#[component]
-fn Recover(found: crate::recovery::Recovered) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let origin = found
-        .origin
-        .as_ref()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "a plan that was never saved".into());
-
-    let to_take = found.clone();
-    let to_drop = found.clone();
-
-    rsx! {
-        Head { title: "Recover unsaved work".to_string() }
-        div { class: "dlg-body",
-            div { style: "display: flex; gap: 14px; align-items: flex-start;",
-                span { style: "color: var(--accent-bright); flex: none;", {icon("history", 28)} }
-                div { style: "line-height: 1.6;",
-                    div { style: "font-weight: 600; margin-bottom: 4px;",
-                        "\"{found.name}\" was not saved before it closed." }
-                    div { style: "color: var(--ink-soft); font-size: 12px;",
-                        "A snapshot of it was kept. Opening it brings the changes back unsaved, so you choose where they go." }
-                    div { style: "color: var(--ink-faint); font-size: 11px; margin-top: 6px;",
-                        "From {origin}" }
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            button {
-                class: "btn danger",
-                onclick: move |_| {
-                    crate::recovery::clear(&to_drop.snapshot);
-                    state.write().dialog = None;
-                },
-                "Discard"
-            }
-            button {
-                class: "btn primary",
-                onclick: move |_| state.write().recover(to_take.clone()),
-                "Recover"
-            }
-        }
-    }
-}
-
-// ----------------------------------------------------- template preview
-
-/// Preview a starter template, with a real chart of what it will create.
-#[component]
-fn TemplatePreview(id: String) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-
-    let Some(spec) = aop_core::templates::by_id(&id) else {
-        return rsx! { MessageBox { title: "Preview".to_string(), body: "That template is not available.".to_string() } };
-    };
-
-    // Build and schedule the template so the preview shows real dates.
-    let built = use_signal({
-        let id = id.clone();
-        move || {
-            let start = chrono::Local::now().naive_local().date();
-            let start = crate::state::next_monday(start)
-                .and_hms_opt(8, 0, 0)
-                .expect("valid time");
-            aop_core::templates::by_id(&id).map(|spec| {
-                let mut project = aop_core::templates::build(spec, start);
-                let report = aop_core::schedule(&mut project).ok();
-                (project, report)
-            })
-        }
-    });
-
-    let snapshot = built.read();
-    let Some((project, report)) = snapshot.as_ref() else {
-        return rsx! { MessageBox { title: "Preview".to_string(), body: "Could not build that template.".to_string() } };
-    };
-
-    let create_id = id.clone();
-
-    rsx! {
-        Head { title: format!("Preview: {}", spec.name) }
-        div { class: "dlg-body", style: "min-width: 780px;",
-            div { class: "tpl-desc", style: "font-size: 12.5px; margin-bottom: 14px;", "{spec.description}" }
-
-            div { style: "background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px; margin-bottom: 16px;",
-                {crate::preview::mini_gantt(project, 760.0, 260.0, 40, &crate::preview::DARK, true)}
-            }
-
-            div { class: "info-grid",
-                div { class: "k", "Tasks" }     div { "{project.tasks.len()}" }
-                div { class: "k", "Links" }     div { "{project.links.len()}" }
-                div { class: "k", "Resources" } div { "{project.resources.len()}" }
-                match report {
-                    Some(report) => rsx! {
-                        div { class: "k", "Duration" }       div { "{format_duration(report.duration_minutes)}" }
-                        div { class: "k", "Finish" }         div { "{format_date(report.finish)}" }
-                        div { class: "k", "Critical tasks" } div { "{report.critical_task_count}" }
-                        div { class: "k", "Work" }           div { "{format_work(report.total_work_minutes)}" }
-                    },
-                    None => rsx! {},
-                }
-            }
-
-            h3 { style: "font-size: 13px; margin: 18px 0 7px;", "Outline" }
-            div { style: "max-height: 210px; overflow-y: auto; border: 1px solid var(--line); border-radius: 4px;",
-                table { class: "assign-table",
-                    tbody {
-                        for index in 0..project.tasks.len() {
-                            {
-                                let task = &project.tasks[index];
-                                let indent = task.outline_level as f64 * 16.0;
-                                let bold = if project.is_summary(index) { "600" } else { "400" };
-                                rsx! {
-                                    tr { key: "tp{index}",
-                                        td { style: "padding-left: {indent + 8.0}px; font-weight: {bold};", "{task.name}" }
-                                        td { style: "width: 90px;", "{format_duration(task.scheduled.duration_minutes)}" }
-                                        td { style: "width: 110px;", "{format_date(task.scheduled.start)}" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().dialog = None, "Cancel" }
-            button { class: "btn primary",
-                onclick: move |_| {
-                    state.write().dialog = None;
-                    state
-                        .write()
-                        .guard(PendingAction::NewFromTemplate(create_id.clone()));
-                },
-                "Create"
-            }
-        }
-    }
-}
-
-
-// -------------------------------------------------- quick access toolbar
-
-/// Choose which commands sit on the Quick Access Toolbar, and their order.
-#[component]
-fn CustomizeQat() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let current = state.read().qat.clone();
-
-    rsx! {
-        Head { title: "Customize Quick Access Toolbar".to_string() }
-        div { class: "dlg-body", style: "min-width: 640px;",
-            div { class: "hint", style: "margin: 0 0 14px;",
-                "Ticked commands appear next to the title, in the order shown on the right." }
-
-            div { style: "display: flex; gap: 18px; align-items: flex-start;",
-
-                // ---- every available command ---------------------------
-                div { style: "flex: 1;",
-                    h3 { style: "font-size: 12px; margin: 0 0 8px; color: var(--ink-soft);", "Available commands" }
-                    div { style: "border: 1px solid var(--line); border-radius: 4px; max-height: 320px; overflow-y: auto;",
-                        for command in QatCommand::ALL {
-                            {
-                                let on = current.contains(&command);
-                                let box_class = if on { "box on" } else { "box" };
-                                rsx! {
-                                    div {
-                                        key: "{command:?}",
-                                        class: "rcheck",
-                                        style: "height: 30px; padding: 0 10px; border-radius: 0;",
-                                        onclick: move |_| state.write().toggle_qat(command),
-                                        span { class: "{box_class}", if on { "\u{2713}" } }
-                                        span { class: "glyph", style: "display: grid; place-items: center; width: 18px; color: var(--accent);",
-                                            {icon(command.glyph(), 15)} }
-                                        span { "{command.label()}" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // ---- what is on the bar, in order ----------------------
-                div { style: "flex: 1;",
-                    h3 { style: "font-size: 12px; margin: 0 0 8px; color: var(--ink-soft);", "On the toolbar" }
-                    div { class: "qat-list", style: "max-height: 320px; overflow-y: auto;",
-                        if current.is_empty() {
-                            div { class: "hint", style: "padding: 12px;", "The toolbar is empty." }
-                        } else {
-                            // Keyed by where it sits, not by what it is.
-                            //
-                            // Keyed by the command, moving one up swaps two
-                            // keys, and dioxus answers that by telling the
-                            // renderer to move the nodes. This renderer
-                            // mishandles a keyed move and takes the process
-                            // with it, which is why reordering the toolbar
-                            // crashed. Keyed by position, the same swap is two
-                            // rows whose contents changed, which is a kind of
-                            // mutation it applies correctly. Nothing is lost:
-                            // these rows hold no focus and no state of their
-                            // own, so there is no identity worth preserving
-                            // across the move.
-                            for (index, command) in current.iter().copied().enumerate() {
-                                div { key: "on{index}", class: "qat-item",
-                                    span { class: "qat-glyph", {icon(command.glyph(), 15)} }
-                                    span { class: "qat-name", "{command.label()}" }
-                                    div { class: "btn-group",
-                                        button {
-                                            class: "iconbtn", title: "Move up",
-                                            disabled: index == 0,
-                                            onclick: move |_| state.write().move_qat(command, -1),
-                                            "\u{2191}"
-                                        }
-                                        button {
-                                            class: "iconbtn", title: "Move down",
-                                            disabled: index + 1 == current.len(),
-                                            onclick: move |_| state.write().move_qat(command, 1),
-                                            "\u{2193}"
-                                        }
-                                        button {
-                                            class: "iconbtn danger", title: "Remove",
-                                            onclick: move |_| state.write().toggle_qat(command),
-                                            {crate::icons::icon("x", 13)}
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().reset_qat(), "Reset" }
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "Close" }
-        }
-    }
-}
-
-
-// ------------------------------------------------------------- bar colours
-
-/// Recolour the chart. The colours are stored on the plan, so they travel with
-/// the file rather than being a setting of this machine.
-#[component]
-fn BarStylesDialog() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let styles = state.read().project.bar_styles.clone();
-    let current = state.read().gantt_style;
-
-    rsx! {
-        Head { title: "Bar Styles".to_string() }
-        div { class: "dlg-body", style: "min-width: 520px;",
-
-            h3 { style: "font-size: 12.5px; margin: 0 0 10px;", "Palettes" }
-            div { class: "gallery", style: "flex-wrap: wrap; gap: 8px;",
-                for (index, (name, colours)) in aop_core::BarStyles::PRESETS.iter().enumerate() {
-                    {
-                        let class = if index == current { "gallery-item on" } else { "gallery-item" };
-                        rsx! {
-                            button { key: "{name}", class: "{class}", title: "{name}",
-                                style: "width: 78px; height: 54px;",
-                                onclick: move |_| state.write().apply_bar_preset(index),
-                                div { class: "g-bar", style: "background: {colours[2]}; width: 88%; margin-left: 0;" }
-                                div { class: "g-bar", style: "background: {colours[0]}; width: 46%; margin-left: 8%;" }
-                                div { class: "g-bar", style: "background: {colours[1]}; width: 38%; margin-left: 34%;" }
-                                div { class: "g-bar", style: "background: {colours[0]}; width: 30%; margin-left: 60%;" }
-                            }
-                        }
-                    }
-                }
-            }
-
-            h3 { style: "font-size: 12.5px; margin: 22px 0 10px;", "Individual colours" }
-            for (label, value) in styles.fields() {
-                {
-                    let key = label.to_string();
-                    let current_value = value.to_string();
-                    rsx! {
-                        div { key: "{label}", class: "colour-row",
-                            span { class: "colour-swatch", style: "background: {current_value};" }
-                            span { class: "colour-name", "{label}" }
-                            input {
-                                class: "colour-picker",
-                                r#type: "color",
-                                value: "{current_value}",
-                                oninput: move |event| state.write().set_bar_colour(&key, &event.value()),
-                            }
-                            span { class: "colour-hex", "{current_value}" }
-                        }
-                    }
-                }
-            }
-
-            div { class: "hint",
-                "Critical task colour is only used while Critical Tasks is switched on, from the Format tab." }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().apply_bar_preset(0), "Reset" }
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "Close" }
-        }
-    }
-}
-
-
-// ---------------------------------------------------------------- repair
-
-/// Offer a repair for a plan that will not schedule, showing exactly what it
-/// would change before anything is touched.
-#[component]
-fn FixIssue() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let remedy = state.read().remedy();
-
-    let Some(remedy) = remedy else {
-        return rsx! {
-            Head { title: "Fix issue".to_string() }
-            div { class: "dlg-body",
-                div { style: "display: flex; gap: 12px; align-items: flex-start;",
-                    {icon("mark-on-track", 26)}
-                    div { style: "line-height: 1.55;",
-                        "There is nothing to fix. The plan schedules cleanly."
-                    }
-                }
-            }
-            div { class: "dlg-foot",
-                button { class: "btn primary", onclick: move |_| state.write().dialog = None, "Close" }
-            }
-        };
-    };
-
-    let to_apply = remedy.clone();
-
-    rsx! {
-        Head { title: "Fix issue".to_string() }
-        div { class: "dlg-body", style: "min-width: 560px;",
-
-            div { class: "fix-problem",
-                span { class: "fix-icon", {icon("warning", 20)} }
-                div { "{remedy.problem}" }
-            }
-
-            h3 { class: "fix-head", "What this will do" }
-            div { class: "fix-action", "{remedy.action}" }
-
-            h3 { class: "fix-head", "Changes" }
-            div { class: "fix-changes",
-                for (index, change) in remedy.changes.iter().enumerate() {
-                    div { key: "chg{index}", class: "fix-change",
-                        span { class: "fix-bullet", {icon("clear", 13)} }
-                        span { "{change}" }
-                    }
-                }
-            }
-
-            div { class: "hint",
-                "Nothing has changed yet. Applying this can be undone with Ctrl+Z."
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().dialog = None, "Cancel" }
-            button {
-                class: "btn primary",
-                onclick: move |_| state.write().apply_remedy(&to_apply),
-                "Apply the fix"
-            }
-        }
-    }
-}
-
-
-// --------------------------------------------------------- insert column
-
-/// Pick a field to show as a column, the way Project's Insert Column works:
-/// every field, grouped, searchable, with a line saying what it holds.
-#[component]
-fn InsertColumn(at: usize) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let mut search = use_signal(String::new);
-
-    let shown: Vec<Field> = {
-        let s = state.read();
-        s.columns.iter().map(|c| c.field).collect()
-    };
-    let needle = search().to_lowercase();
-
-    rsx! {
-        Head { title: "Insert Column".to_string() }
-        div { class: "dlg-body", style: "min-width: 620px;",
-            div { class: "bs-field", style: "margin: 0 0 12px;",
-                input {
-                    class: "bs-input",
-                    autofocus: true,
-                    placeholder: "Search fields",
-                    value: "{search}",
-                    oninput: move |event| search.set(event.value()),
-                }
-            }
-
-            div { class: "field-list",
-                for group in FieldGroup::ORDER {
-                    {
-                        let matching: Vec<Field> = Field::ALL
-                            .iter()
-                            .copied()
-                            .filter(|f| f.group() == group)
-                            .filter(|f| {
-                                needle.is_empty()
-                                    || f.label().to_lowercase().contains(&needle)
-                                    || f.description().to_lowercase().contains(&needle)
-                            })
-                            .collect();
-
-                        if matching.is_empty() {
-                            rsx! {}
-                        } else {
-                            rsx! {
-                                div { key: "g{group:?}",
-                                    div { class: "field-group", "{group.label()}" }
-                                    for field in matching {
-                                        {
-                                            let already = shown.contains(&field);
-                                            let class = if already { "field-row shown" } else { "field-row" };
-                                            rsx! {
-                                                div {
-                                                    key: "f{field:?}",
-                                                    class: "{class}",
-                                                    onclick: move |_| {
-                                                        if !already {
-                                                            state.write().insert_column(at, field);
-                                                            state.write().dialog = None;
-                                                        }
-                                                    },
-                                                    div { class: "field-text",
-                                                        div { class: "field-name", "{field.label()}" }
-                                                        div { class: "field-desc", "{field.description()}" }
-                                                    }
-                                                    if already {
-                                                        span { class: "field-badge", "Shown" }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            div { class: "hint",
-                "The new column goes in before the one that was right-clicked. Drag a column edge to "
-                "resize it, and right-click a heading to move or hide it."
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().reset_columns(), "Reset table" }
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "Close" }
-        }
-    }
-}
-
-// ---------------------------------------------------------- custom fields
-
-/// Set up the plan's spare fields.
-///
-/// Laid out the way Project's is: pick a type, pick a slot, then say what it is
-/// for. The slots are fixed rather than freely named so that a column, a filter
-/// or an export written against `Text3` still finds `Text3` in a plan that has
-/// been passed to someone else.
-#[component]
-fn CustomFieldsDialog() -> Element {
-    use aop_core::custom::{CustomField, CustomKind, Indicator, LookupValue, Slot, Test};
-
-    let mut state = use_context::<Signal<AppState>>();
-    let mut kind = use_signal(|| CustomKind::Text);
-    let mut number = use_signal(|| 1u8);
-
-    let slot = Slot::new(kind(), number());
-    let field = state
-        .read()
+/// A custom field's name and lookup list, as the two text boxes show them.
+fn custom_field_text(state: &Entity<AppState>, kind: aop_core::custom::CustomKind, number: u8, cx: &App) -> (String, String) {
+    let slot = aop_core::custom::Slot::new(kind, number);
+    state
+        .read(cx)
         .project
         .custom_fields
         .get(&slot)
-        .cloned()
-        .unwrap_or_else(|| CustomField::new(slot));
+        .map(|field| {
+            (field.title.clone(), field.lookup.iter().map(|v| v.value.clone()).collect::<Vec<_>>().join("\n"))
+        })
+        .unwrap_or_default()
+}
 
-    // Every write goes through here so the plan is only touched once per edit.
-    let mut put = move |updated: CustomField| {
-        let mut writer = state.write();
-        writer.checkpoint();
+/// Every write to a custom field goes through here, so the plan is only
+/// touched once per edit and an emptied slot is dropped rather than kept.
+fn put_custom(state: &Entity<AppState>, slot: aop_core::custom::Slot, updated: aop_core::custom::CustomField, cx: &mut App) {
+    state.edit(cx, |writer| {
+        writer.checkpoint_unscripted();
         if updated.is_in_use() {
             writer.project.custom_fields.insert(slot, updated);
         } else {
             writer.project.custom_fields.remove(&slot);
         }
         writer.dirty = true;
-    };
-
-    let in_use: Vec<(Slot, String)> = state
-        .read()
-        .project
-        .custom_fields
-        .iter()
-        .filter(|(_, field)| field.is_in_use())
-        .map(|(slot, field)| (*slot, field.title()))
-        .collect();
-
-    rsx! {
-        Head { title: "Custom Fields".to_string() }
-        div { class: "dlg-body", style: "min-width: 640px; max-height: 62vh; overflow-y: auto;",
-
-            div { class: "cf-pick",
-                div { class: "bs-field",
-                    label { "Type" }
-                    Dropdown {
-                        value: kind().label().to_string(),
-                        options: CustomKind::ALL.iter().map(|k| Choice::plain(k.label())).collect(),
-                        width: 0.0, large: true, disabled: false,
-                        on_pick: move |value: String| {
-                            if let Some(picked) = CustomKind::ALL.into_iter().find(|k| k.label() == value) {
-                                kind.set(picked);
-                                // Slot 12 does not exist for a type with ten.
-                                if number() > picked.count() {
-                                    number.set(1);
-                                }
-                            }
-                        },
-                    }
-                }
-                div { class: "bs-field",
-                    label { "Field" }
-                    Dropdown {
-                        value: slot.default_title(),
-                        options: (1..=kind().count())
-                            .map(|n| Choice::plain(format!("{}{}", kind().label(), n)))
-                            .collect(),
-                        width: 0.0, large: true, disabled: false,
-                        on_pick: move |value: String| {
-                            let digits: String = value.chars().filter(|c| c.is_ascii_digit()).collect();
-                            if let Ok(n) = digits.parse::<u8>() {
-                                number.set(n);
-                            }
-                        },
-                    }
-                }
-            }
-
-            crate::backstage::Setting {
-                label: "Name".to_string(),
-                hint: "What the column is called. Leave empty to keep the slot name.".to_string(),
-                input {
-                    class: "bs-input",
-                    value: "{field.title}",
-                    placeholder: "{slot.default_title()}",
-                    oninput: {
-                        let field = field.clone();
-                        move |event: FormEvent| {
-                            let mut updated = field.clone();
-                            updated.title = event.value();
-                            put(updated);
-                        }
-                    },
-                }
-            }
-
-            crate::backstage::Setting {
-                label: "Summary rows".to_string(),
-                hint: "What a summary row shows for this field.".to_string(),
-                Dropdown {
-                    value: field.rollup.label().to_string(),
-                    options: kind().rollups().iter().map(|r| Choice::plain(r.label())).collect(),
-                    width: 0.0, large: true, disabled: false,
-                    on_pick: {
-                        let field = field.clone();
-                        let allowed = kind().rollups();
-                        move |value: String| {
-                            if let Some(picked) = allowed.iter().find(|r| r.label() == value) {
-                                let mut updated = field.clone();
-                                updated.rollup = *picked;
-                                put(updated);
-                            }
-                        }
-                    },
-                }
-            }
-
-            h2 { class: "bs-sub", "Values" }
-            div { class: "hint", style: "margin: 0 0 8px;",
-                "One value per line. Leave empty to accept anything typed." }
-            textarea {
-                class: "bs-input",
-                style: "width: 100%; min-height: 90px; font-family: var(--mono); font-size: 11.5px;",
-                value: "{field.lookup.iter().map(|v| v.value.clone()).collect::<Vec<_>>().join(\"\\n\")}",
-                oninput: {
-                    let field = field.clone();
-                    move |event: FormEvent| {
-                        let mut updated = field.clone();
-                        updated.lookup = event
-                            .value()
-                            .lines()
-                            .map(str::trim)
-                            .filter(|line| !line.is_empty())
-                            .map(|line| LookupValue {
-                                value: line.to_string(),
-                                description: String::new(),
-                            })
-                            .collect();
-                        put(updated);
-                    }
-                },
-            }
-            crate::backstage::OptCheck {
-                label: "Only allow these values".to_string(),
-                on_state: field.lookup_only,
-                on: {
-                    let field = field.clone();
-                    move |_| {
-                        let mut updated = field.clone();
-                        updated.lookup_only = !updated.lookup_only;
-                        put(updated);
-                    }
-                },
-            }
-
-            h2 { class: "bs-sub", "Indicators" }
-            div { class: "hint", style: "margin: 0 0 8px;",
-                "Show a mark instead of the value when it meets a test. The first match wins, so put a catch-all last." }
-
-            for (position, indicator) in field.indicators.iter().enumerate() {
-                {
-                    let field = field.clone();
-                    let indicator = indicator.clone();
-                    rsx! {
-                        div { key: "ind{position}", class: "cf-indicator",
-                            span { class: "cf-glyph", "{indicator.glyph}" }
-                            span { class: "cf-rule",
-                                "{indicator.test.label()} {indicator.against}" }
-                            if !indicator.meaning.is_empty() {
-                                span { class: "cf-meaning", "{indicator.meaning}" }
-                            }
-                            button {
-                                class: "key-clear",
-                                onclick: move |_| {
-                                    let mut updated = field.clone();
-                                    updated.indicators.remove(position);
-                                    put(updated);
-                                },
-                                {icon("x", 13)}
-                            }
-                        }
-                    }
-                }
-            }
-
-            {
-                let field = field.clone();
-                rsx! {
-                    button {
-                        class: "btn",
-                        style: "margin-top: 8px;",
-                        onclick: move |_| {
-                            let mut updated = field.clone();
-                            updated.indicators.push(Indicator {
-                                test: Test::IsNotEmpty,
-                                against: String::new(),
-                                glyph: "\u{25cf}".into(),
-                                meaning: "has a value".into(),
-                            });
-                            put(updated);
-                        },
-                        "Add an indicator"
-                    }
-                }
-            }
-
-            if !in_use.is_empty() {
-                h2 { class: "bs-sub", "In use in this plan" }
-                div { class: "cf-inuse",
-                    for (used_slot, title) in in_use {
-                        button {
-                            key: "{used_slot.default_title()}",
-                            class: "cf-chip",
-                            onclick: move |_| {
-                                kind.set(used_slot.kind);
-                                number.set(used_slot.number);
-                            },
-                            span { class: "cf-chip-name", "{title}" }
-                            span { class: "cf-chip-slot", "{used_slot.default_title()}" }
-                        }
-                    }
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "Done" }
-        }
-    }
-}
-
-// ----------------------------------------------------- external dependencies
-
-/// Things outside the plan that work waits on, and which tasks wait on them.
-///
-/// A reference and a date, nothing more. Nothing here goes looking for the
-/// truth of it: the plan records what it was told, so it stays openable by
-/// someone with no access to the system the reference came from.
-#[component]
-fn ExternalDependenciesDialog() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-
-    let mut reference = use_signal(String::new);
-    let mut label = use_signal(String::new);
-    let mut when = use_signal(|| {
-        state
-            .read()
-            .project
-            .start_date
-            .format("%Y-%m-%d")
-            .to_string()
     });
+}
 
-    let (entries, row, task_name, waiting) = {
-        let s = state.read();
-        let row = s.primary();
-        let waiting: Vec<u32> = row
-            .and_then(|r| s.project.tasks.get(r))
-            .map(|task| task.external_predecessors.clone())
-            .unwrap_or_default();
-        (
-            s.project.external.clone(),
-            row,
-            row.and_then(|r| s.project.tasks.get(r))
-                .map(|t| t.name.clone())
-                .unwrap_or_else(|| "No task selected".into()),
-            waiting,
-        )
-    };
+/// The Custom Fields boxes typed over since the dialog opened, trimmed. A
+/// field worked out by a formula is never among them.
+fn typed_custom(rows: &[CustomRow], cx: &App) -> Vec<(aop_core::custom::Slot, String)> {
+    rows.iter()
+        .filter(|row| !row.formula)
+        .filter_map(|row| {
+            let value = row.value.read(cx).text().trim().to_string();
+            (value != row.was.trim()).then_some((row.slot, value))
+        })
+        .collect()
+}
 
-    let can_add = !reference().trim().is_empty()
-        && crate::state::parse_date(&when()).is_some();
-
-    rsx! {
-        Head { title: "External Dependencies".to_string() }
-        div { class: "dlg-body", style: "min-width: 640px; max-height: 62vh; overflow-y: auto;",
-            div { class: "hint", style: "margin: 0 0 12px;",
-                "Something outside this plan that work waits on: a purchase order, a permit, a delivery, a sign-off held in another system. Work cannot start before the date given, and the date is not checked against anything." }
-
-            div { class: "ext-add",
-                input {
-                    class: "bs-input",
-                    placeholder: "Reference, e.g. PO-4471",
-                    value: "{reference}",
-                    oninput: move |event| reference.set(event.value()),
-                }
-                input {
-                    class: "bs-input",
-                    placeholder: "What it is",
-                    value: "{label}",
-                    oninput: move |event| label.set(event.value()),
-                }
-                input {
-                    class: "bs-input",
-                    style: "max-width: 150px;",
-                    placeholder: "YYYY-MM-DD",
-                    value: "{when}",
-                    oninput: move |event| when.set(event.value()),
-                }
-                button {
-                    class: "btn primary",
-                    disabled: !can_add,
-                    onclick: move |_| {
-                        if let Some(date) = crate::state::parse_date(&when()) {
-                            state.write().add_external(&reference(), &label(), date);
-                            reference.set(String::new());
-                            label.set(String::new());
-                        }
-                    },
-                    "Add"
-                }
-            }
-
-            if entries.is_empty() {
-                div { class: "empty-state", style: "height: 120px; font-size: 12px;",
-                    "Nothing recorded yet." }
-            } else {
-                h2 { class: "bs-sub", "Recorded" }
-                div { class: "ext-list",
-                    for entry in entries.iter().cloned() {
-                        {
-                            let id = entry.id;
-                            let held = waiting.contains(&id);
-                            let users = state
-                                .read()
-                                .project
-                                .tasks
-                                .iter()
-                                .filter(|task| task.external_predecessors.contains(&id))
-                                .count();
-                            rsx! {
-                                div { key: "x{id}", class: "ext-row",
-                                    div { class: "ext-main",
-                                        span { class: "ext-ref", "{entry.reference}" }
-                                        span { class: "ext-label", "{entry.label}" }
-                                        input {
-                                            class: "bs-input ext-date",
-                                            value: "{entry.available.format(\"%Y-%m-%d\")}",
-                                            title: "When it becomes available. Work waiting on it cannot start before this.",
-                                            onchange: move |event| {
-                                                if let Some(date) = crate::state::parse_date(&event.value()) {
-                                                    state.write().update_external(id, |entry| entry.available = date);
-                                                }
-                                            },
-                                        }
-                                        span { class: "ext-users", "{users} task(s) waiting" }
-                                    }
-                                    div { class: "ext-acts",
-                                        if row.is_some() {
-                                            button {
-                                                class: if held { "spell-skip" } else { "spell-fix" },
-                                                onclick: move |_| {
-                                                    if let Some(row) = row {
-                                                        state.write().toggle_external_on(row, id);
-                                                    }
-                                                },
-                                                if held { "Stop waiting" } else { "This task waits" }
-                                            }
-                                        }
-                                        button {
-                                            class: "key-clear",
-                                            title: "Remove, and unhook every task waiting on it",
-                                            onclick: move |_| state.write().remove_external(id),
-                                            {icon("x", 13)}
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                div { class: "hint", style: "margin-top: 10px;",
-                    "Selected task: {task_name}" }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "Done" }
-        }
+/// Write one custom value. An emptied box removes the value rather than
+/// keeping an empty one, so a cleared field costs nothing in the saved plan.
+fn put_custom_value(values: &mut aop_core::custom::CustomValues, slot: aop_core::custom::Slot, value: String) {
+    if value.is_empty() {
+        values.remove(&slot);
+    } else {
+        values.insert(slot, value);
     }
 }
 
-// ------------------------------------------------------------ collaborating
+/// A Custom Fields tab: each field's title beside its value, the value in a
+/// box unless a formula works it out.
+fn custom_table(rows: &[CustomRow], empty: &'static str, c: Colours) -> AnyElement {
+    if rows.is_empty() {
+        return hint(empty, c).into_any_element();
+    }
+    div()
+        .id("custom-fields-tab")
+        .max_h(px(360.0))
+        .overflow_y_scroll()
+        .children(rows.iter().map(|row| {
+            let value: AnyElement = if row.formula {
+                shown(format!("{} (worked out by its formula)", row.was), c).opacity(0.6).into_any_element()
+            } else {
+                grow(row.value.clone()).into_any_element()
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .min_h(px(30.0))
+                .child(
+                    div()
+                        .w(px(170.0))
+                        .flex_none()
+                        .text_color(c.ink_soft)
+                        .child(if row.title == row.slot.default_title() {
+                            row.title.clone()
+                        } else {
+                            format!("{} ({})", row.title, row.slot.default_title())
+                        }),
+                )
+                .child(div().flex_1().min_w_0().child(value))
+        }))
+        .into_any_element()
+}
+
+/// Every spare slot, in Project's order, for the picker that adds a value
+/// to a slot the Custom Fields tab does not list yet.
+fn every_slot() -> Vec<aop_core::custom::Slot> {
+    aop_core::custom::CustomKind::ALL
+        .iter()
+        .flat_map(|kind| (1..=kind.count()).map(|number| aop_core::custom::Slot::new(*kind, number)))
+        .collect()
+}
+
+fn field_matches(field: Field, needle: &str) -> bool {
+    needle.is_empty()
+        || field.label().to_lowercase().contains(needle)
+        || field.description().to_lowercase().contains(needle)
+}
 
 /// One difference as a line, with the task named once by the group above it.
 ///
 /// Written here rather than on `Difference` because the wording belongs to
 /// this dialog: the same difference reads differently in a change log, where
-/// it is something that was done, and in this question, where it is something
-/// somebody is being asked to accept.
+/// it is something that was done, and in this question, where it is
+/// something somebody is being asked to accept.
 fn difference_line(difference: &aop_core::compare::Difference) -> String {
     use aop_core::compare::Difference as D;
     match difference {
         D::TaskAdded { .. } => "added".to_string(),
         D::TaskRemoved { .. } => "removed".to_string(),
         D::TaskMoved { from, to, .. } => format!("moved from row {} to row {}", from + 1, to + 1),
-        D::FieldChanged {
-            field,
-            before,
-            after,
-            ..
-        } => format!("{}: {before} to {after}", field.label()),
+        D::FieldChanged { field, before, after, .. } => format!("{}: {before} to {after}", field.label()),
         D::LinkAdded { kind, .. } => format!("now waits on another task ({})", kind.code()),
-        D::LinkRemoved { kind, .. } => {
-            format!("no longer waits on another task ({})", kind.code())
+        D::LinkRemoved { kind, .. } => format!("no longer waits on another task ({})", kind.code()),
+        D::LinkChanged { before_kind, after_kind, .. } => {
+            format!("the task it waits on changed from {} to {}", before_kind.code(), after_kind.code())
         }
-        D::LinkChanged {
-            before_kind,
-            after_kind,
-            ..
-        } => format!(
-            "the task it waits on changed from {} to {}",
-            before_kind.code(),
-            after_kind.code()
-        ),
         D::ResourceAdded { name, .. } => format!("{name} added to the resource sheet"),
         D::ResourceRemoved { name, .. } => format!("{name} taken off the resource sheet"),
-        D::ResourceChanged {
-            field,
-            before,
-            after,
-            ..
-        } => format!("{}: {before} to {after}", field.label()),
-        D::AssignmentAdded {
-            resource_name,
-            units,
-            ..
-        } => format!("{resource_name} assigned at {:.0}%", units * 100.0),
+        D::ResourceChanged { field, before, after, .. } => format!("{}: {before} to {after}", field.label()),
+        D::AssignmentAdded { resource_name, units, .. } => format!("{resource_name} assigned at {:.0}%", units * 100.0),
         D::AssignmentRemoved { resource_name, .. } => format!("{resource_name} taken off it"),
-        D::AssignmentChanged {
-            resource_name,
-            before_units,
-            after_units,
-            ..
-        } => format!(
-            "{resource_name} from {:.0}% to {:.0}%",
-            before_units * 100.0,
-            after_units * 100.0
-        ),
-    }
-}
-
-/// Somebody pushed first. What they did, and the choice about it.
-///
-/// The decision this whole design exists to offer, so it is a dialog with the
-/// difference in it rather than a message saying a sync failed. Both answers
-/// are real: taking their work replays this planner's on top of it, and
-/// keeping this copy for now leaves everything exactly where it is.
-#[component]
-fn SyncBehind(
-    head: i64,
-    sentence: String,
-    differences: Vec<aop_core::compare::Difference>,
-    changes: Vec<aop_core::history::Change>,
-    replayed: usize,
-    asked: usize,
-    more: bool,
-) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-
-    // How much of the difference the panel will list. A first sync against a
-    // busy plan runs to hundreds, and the sentence above already says how big
-    // it is; the list is for recognising the work, not for reading all of it.
-    const SHOWN: usize = 60;
-
-    let grouped = aop_core::compare::group_by_task(&differences);
-    let listed: usize = grouped.tasks.len() + grouped.plan.len();
-    let who: Vec<String> = {
-        let mut names: Vec<String> = changes.iter().map(|change| change.author.clone()).collect();
-        names.sort();
-        names.dedup();
-        names.retain(|name| !name.trim().is_empty());
-        names
-    };
-    let by = match who.len() {
-        0 => "Somebody else".to_string(),
-        1 => who[0].clone(),
-        _ => format!("{} and {} other(s)", who[0], who.len() - 1),
-    };
-
-    // Worked out before the question is asked, so the answer is against
-    // something real: a command that will not replay here means the two copies
-    // have already parted, and accepting would leave the plan half theirs.
-    let drifted = replayed < asked;
-
-    // Each button outlives this render, so it takes its own copy.
-    let for_accept = (differences.clone(), changes.clone());
-
-    rsx! {
-        Head { title: "Somebody else changed this plan first".to_string() }
-        div { class: "dlg-body", style: "min-width: 720px; max-height: 62vh; overflow-y: auto;",
-            p { style: "line-height: 1.6;",
-                "{by} pushed work to the server before this copy did. The server is at change \
-                 {head}. Their work: {sentence}"
-            }
-
-            if drifted {
-                div { class: "sync-drift",
-                    {icon("warning", 16)}
-                    span {
-                        "{asked - replayed} of the {asked} commands that came in will not run \
-                         against this copy of the plan. Bringing them in would leave it part \
-                         theirs and part yours, so it will be refused and a fresh whole plan \
-                         offered instead."
-                    }
-                }
-            }
-
-            if listed == 0 {
-                p { class: "hint", "Their changes do not alter anything this copy can see." }
-            } else {
-                div { class: "diff-list",
-                    for group in grouped.tasks.iter().take(SHOWN) {
-                        div { key: "t{group.id}", class: "diff-group",
-                            div { class: "diff-subject", "{group.name}" }
-                            for (index, difference) in group.differences.iter().enumerate() {
-                                div { key: "d{index}", class: "diff-line",
-                                    "{difference_line(difference)}"
-                                }
-                            }
-                        }
-                    }
-                    if !grouped.plan.is_empty() {
-                        div { class: "diff-group",
-                            div { class: "diff-subject", "Resource sheet" }
-                            for (index, difference) in grouped.plan.iter().enumerate() {
-                                div { key: "r{index}", class: "diff-line",
-                                    "{difference_line(difference)}"
-                                }
-                            }
-                        }
-                    }
-                }
-                if grouped.tasks.len() > SHOWN {
-                    p { class: "hint",
-                        "Showing {SHOWN} of the {grouped.tasks.len()} tasks they touched."
-                    }
-                }
-            }
-
-            if more {
-                p { class: "hint",
-                    "There is more waiting beyond this batch. Taking these and syncing again \
-                     brings the rest."
-                }
-            }
-
-            p { class: "hint",
-                "Nothing here has been changed yet. Taking their work keeps yours: it is put \
-                 back on top afterwards and sent in the same step. Whichever you choose, the \
-                 plan as it stands now is kept in History and Sync first."
-            }
-        }
-        div { class: "dlg-foot",
-            button {
-                class: "btn",
-                onclick: move |_| {
-                    let mut writer = state.write();
-                    writer.dialog = None;
-                    writer.cloud_message = Some(
-                        "Their changes were left on the server. Nothing here has been sent or \
-                         changed. Sync again when you are ready to take them."
-                            .into(),
-                    );
-                },
-                "Keep mine for now"
-            }
-            button {
-                class: "btn primary",
-                onclick: move |_| {
-                    let (differences, changes) = for_accept.clone();
-                    crate::collaborate::accept_incoming(
-                        state, head, differences, changes, replayed, asked,
-                    );
-                },
-                "Take theirs and put mine on top"
-            }
+        D::AssignmentChanged { resource_name, before_units, after_units, .. } => {
+            format!("{resource_name} from {:.0}% to {:.0}%", before_units * 100.0, after_units * 100.0)
         }
     }
 }
 
-/// This copy's cursor is past the server's, so it is not the plan it thinks.
-///
-/// Refused rather than reconciled. Pushing would interleave two histories that
-/// only look alike, and there is no answer to offer here that is not a guess
-/// about which of two plans somebody meant.
-#[component]
-fn SyncAhead(head: i64, cursor: i64) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    rsx! {
-        Head { title: "This is not the plan the server holds".to_string() }
-        div { class: "dlg-body", style: "min-width: 560px;",
-            div { style: "display: flex; gap: 14px; align-items: flex-start;",
-                span { style: "color: var(--danger); flex: none;", {icon("warning", 28)} }
-                div { style: "line-height: 1.6;",
-                    p {
-                        "This copy has read up to change {cursor}, but the server's log only \
-                         reaches {head}. A copy cannot have read further than there is to read, \
-                         so these are two different logs that share an address."
+// ---------------------------------------------------------- the old sheet
+
+/// `.dlg-tabs`: the strip of page tabs under the title.
+fn tab_strip<L: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
+    id: &'static str,
+    labels: &[&'static str],
+    active: usize,
+    mut listener: impl FnMut(usize) -> L,
+    c: Colours,
+) -> Div {
+    div()
+        .flex()
+        .gap(px(3.0))
+        .px(px(14.0))
+        .pt(px(9.0))
+        .bg(c.surface_2)
+        .border_b_1()
+        .border_color(c.line)
+        .children(labels.iter().enumerate().map(|(index, label)| {
+            let on = index == active;
+            div()
+                .id((id, index))
+                .px(px(14.0))
+                .py(px(5.0))
+                .rounded_t(px(4.0))
+                .border_1()
+                .border_b_0()
+                .text_size(px(text::BODY))
+                .map(|t| {
+                    if on {
+                        t.bg(c.surface).border_color(c.line).text_color(c.accent_bright).mb(px(-1.0))
+                    } else {
+                        t.border_color(gpui::transparent_black())
+                            .text_color(c.ink_soft)
+                            .hover(move |s| s.bg(c.hover).text_color(c.ink))
                     }
-                    p { style: "margin-top: 10px;",
-                        "Nothing has been sent. Pushing would lay this plan's history into \
-                         somebody else's and leave both wrong."
-                    }
-                    p { style: "margin-top: 10px;",
-                        "This usually means the project on the server was rebuilt, or this file \
-                         was linked to a different project of the same name. Unlink it and put \
-                         it on the server again, or take a fresh copy of the plan the server \
-                         does hold."
-                    }
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "Close" }
-        }
-    }
+                })
+                .on_click(listener(index))
+                .child(*label)
+        }))
 }
 
-/// A link somebody opened, and what opening it would do.
-///
-/// The server is the first thing on the page and the largest, because it is
-/// the part that is not this planner's choice. A link is an instruction from
-/// whoever sent it to go and talk to a host they picked, and the difference
-/// between opening a plan and being pointed at somebody else's server is
-/// whether that host was shown before the request went.
-///
-/// It is also honest about what a link is and is not. It admits nobody by
-/// itself: it says where a plan is, and the server says who may have it. What
-/// lets somebody in is an invitation the owner sent to their email address,
-/// which opening the link claims on their behalf. Saying that here is better
-/// than a refusal from the server that reads like the plan is missing.
-#[component]
-fn OpenLink(share: crate::cloud::share::Share) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let (waiting, dirty, configured) = {
-        let s = state.read();
-        (
-            s.working.is_some(),
-            s.dirty,
-            s.collaborate_server.trim().to_string(),
+/// A second label inside a row, `label { style: "width: auto; margin-left: 12px" }`.
+fn inline_label(label: &'static str, c: Colours) -> Div {
+    div().ml(px(12.0)).flex_none().text_color(c.ink_soft).child(label)
+}
+
+/// A value shown in the shape of an input that cannot be edited: a read-only
+/// field, or one the old form disabled.
+fn shown(value: impl Into<SharedString>, c: Colours) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(25.0))
+        .flex()
+        .items_center()
+        .px(px(6.0))
+        .bg(c.surface_2)
+        .border_1()
+        .border_color(c.line)
+        .rounded(px(crate::theme::metrics::RADIUS))
+        .text_color(c.ink_soft)
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .child(value.into())
+}
+
+/// `.unit`: the trailing unit beside a number box.
+fn unit(value: String, c: Colours) -> Div {
+    div().text_size(px(11.0)).text_color(c.ink_soft).child(value)
+}
+
+/// `.sep`.
+fn sep(c: Colours) -> Div {
+    div().h(px(1.0)).my(px(14.0)).bg(c.grid_line)
+}
+
+/// `.dlg-sub`.
+fn sub(value: &'static str, c: Colours) -> Div {
+    div().mb(px(8.0)).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(c.ink).child(value)
+}
+
+/// The section headings the old dialogs wrote as `h3`.
+fn heading(value: &'static str, c: Colours) -> Div {
+    div().mt(px(18.0)).mb(px(8.0)).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(c.ink).child(value)
+}
+
+/// `.bs-field`: a small label above its control.
+fn labelled(label: &'static str, control: impl IntoElement, c: Colours) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .mb(px(12.0))
+        .child(div().text_size(px(11.0)).text_color(c.ink_soft).child(label))
+        .child(control)
+}
+
+/// `.info-grid`: a key column 180 wide and the values beside it.
+fn info_grid(pairs: Vec<(&'static str, String)>, c: Colours) -> Div {
+    div().flex().flex_col().gap(px(9.0)).text_size(px(12.0)).children(pairs.into_iter().map(|(key, value)| {
+        div()
+            .flex()
+            .gap(px(18.0))
+            .child(div().w(px(180.0)).flex_none().text_color(c.ink_soft).child(key))
+            .child(div().flex_1().min_w_0().child(value))
+    }))
+}
+
+/// `.info-alert`: something to read before going on, with a warning mark.
+fn alert(value: impl Into<SharedString>, c: Colours, cx: &App) -> Div {
+    div()
+        .flex()
+        .gap(px(12.0))
+        .items_start()
+        .px(px(14.0))
+        .py(px(11.0))
+        .mt(px(10.0))
+        .rounded(px(5.0))
+        .bg(c.surface_2)
+        .border_1()
+        .border_color(c.line)
+        .child(crate::icons::icon("warning", 18.0, cx).text_color(c.danger).flex_none())
+        .child(div().flex_1().min_w_0().line_height(px(18.0)).child(value.into()))
+}
+
+/// `.sync-drift`: a warning inside a collaborating dialog.
+fn drift(value: impl Into<SharedString>, c: Colours, cx: &App) -> Div {
+    div()
+        .flex()
+        .gap(px(10.0))
+        .items_start()
+        .mt(px(12.0))
+        .px(px(12.0))
+        .py(px(9.0))
+        .rounded(px(5.0))
+        .bg(c.surface_3)
+        .border_1()
+        .border_color(c.warn)
+        .text_size(px(12.0))
+        .child(crate::icons::icon("warning", 16.0, cx).text_color(c.warn).flex_none())
+        .child(div().flex_1().min_w_0().line_height(px(18.0)).child(value.into()))
+}
+
+/// A radio button row: the round mark of a choice of one, as Project's
+/// dialogs use for "Entire project" and "Selected tasks".
+fn radio(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    pick: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    let c = *cx.colours();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .py(px(3.0))
+        .cursor_pointer()
+        .on_click(move |_, window, cx| pick(window, cx))
+        .child(
+            div()
+                .size(px(12.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(if on { c.accent } else { c.ink_faint })
+                .when(on, |d| d.child(div().size(px(6.0)).rounded_full().bg(c.accent))),
         )
-    };
-    // Named only when it differs, since agreeing with the setting is the
-    // ordinary case and saying so every time would bury the case that matters.
-    let elsewhere = (!configured.is_empty() && configured != share.server).then_some(configured);
-    let asked = share.clone();
+        .child(div().min_w_0().text_size(px(text::BODY)).child(label.into()))
+}
 
-    rsx! {
-        Head { title: "Open a plan from a link".to_string() }
-        div { class: "dlg-body", style: "min-width: 600px;",
-            div { class: "sync-row",
-                span { class: "sync-key", "This link points at" }
-                span { class: "sync-value mono", "{share.server}" }
-            }
-            div { class: "sync-row",
-                span { class: "sync-key", "and asks for the plan" }
-                span { class: "sync-value mono", "{share.project}" }
-            }
-            p { style: "margin-top: 12px; line-height: 1.6;",
-                "Opening it asks that server for the plan and shows what comes back.                  If you are not in this plan yet, it also presents this account, in case                  whoever owns the plan has invited the address you sign in with. The link                  by itself grants nothing: without an invitation the server will say the                  plan is not yours to open."
-            }
-            if let Some(configured) = elsewhere {
-                div { class: "sync-drift",
-                    span { {icon("warning", 16)} }
-                    div {
-                        "This is not the server this copy is set to, which is "
-                        b { "{configured}" }
-                        ". Opening the link will use the address in the link for this plan                          from now on. Only carry on if you know that server."
-                    }
-                }
-            }
-            if dirty {
-                div { class: "sync-drift",
-                    span { {icon("warning", 16)} }
-                    div {
-                        "The plan on screen has changes that are not saved, and opening this                          one replaces it. Save it first if you want to keep them."
-                    }
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().dialog = None, "Cancel" }
-            if waiting {
-                button { class: "btn primary", disabled: true, "Fetching..." }
-            } else {
-                button {
-                    class: "btn primary",
-                    onclick: move |_| crate::collaborate::open_link(state, asked.clone()),
-                    "Open the plan"
-                }
-            }
-        }
+/// `.dlg-list`: a short bordered list, alternate rows shaded.
+fn list_box(rows: Vec<Div>, c: Colours) -> gpui::Stateful<Div> {
+    div()
+        .id("dlg-list")
+        .mt(px(8.0))
+        .max_h(px(150.0))
+        .overflow_y_scroll()
+        .border_1()
+        .border_color(c.grid_line)
+        .rounded(px(3.0))
+        .children(rows.into_iter().enumerate().map(|(index, row)| {
+            row.flex()
+                .items_center()
+                .gap(px(10.0))
+                .px(px(9.0))
+                .py(px(4.0))
+                .text_size(px(12.0))
+                .when(index % 2 == 1, |r| r.bg(c.hover))
+        }))
+}
+
+/// `.recent-row`: a glyph and a name, the rows of the Open page.
+fn recent_row(id: impl Into<gpui::ElementId>, glyph: &'static str, name: String, c: Colours, cx: &App) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .h(px(36.0))
+        .px(px(10.0))
+        .rounded(px(4.0))
+        .hover(move |s| s.bg(c.hover))
+        .child(crate::icons::icon(glyph, 20.0, cx).text_color(c.accent).flex_none())
+        .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(13.0)).child(name))
+}
+
+/// One cell of an `.assign-table`, a fixed width or a share of the rest.
+fn cell(width: Option<f32>, c: Colours) -> Div {
+    let cell = div().px(px(7.0)).py(px(4.0)).border_r_1().border_b_1().border_color(c.grid_line).overflow_hidden();
+    match width {
+        Some(width) => cell.w(px(width)).flex_none(),
+        None => cell.flex_1().min_w_0(),
     }
 }
 
-/// Replaying is no longer possible, so only a whole plan will do.
-///
-/// The offer is deliberate rather than automatic: fetching replaces everything
-/// on screen, and doing that without asking is how a planner loses an
-/// afternoon to a button they pressed for a different reason.
-#[component]
-fn FreshCopy(why: String) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let waiting = state.read().working.is_some();
-
-    rsx! {
-        Head { title: "This copy needs a fresh plan".to_string() }
-        div { class: "dlg-body", style: "min-width: 600px;",
-            div { style: "display: flex; gap: 14px; align-items: flex-start;",
-                span { style: "color: var(--warn); flex: none;", {icon("warning", 28)} }
-                div { style: "line-height: 1.6;",
-                    p { "{why}" }
-                    p { style: "margin-top: 10px;",
-                        "Fetching one replaces what is on screen with the server's copy. The \
-                         plan as it stands now is kept first, and is in History and Sync if you \
-                         want it back."
-                    }
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().dialog = None, "Not now" }
-            if waiting {
-                button { class: "btn primary", disabled: true, "Fetching..." }
-            } else {
-                button {
-                    class: "btn primary",
-                    onclick: move |_| crate::collaborate::fresh_copy(state),
-                    "Fetch a fresh copy"
-                }
-            }
-        }
-    }
+/// `.assign-table`: a heading row, then the rows given, each a flex of cells
+/// made with the same widths.
+fn table(columns: &[(&'static str, Option<f32>)], rows: Vec<AnyElement>, c: Colours) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .border_t_1()
+        .border_l_1()
+        .border_color(c.grid_line)
+        .text_size(px(12.0))
+        .child(
+            div()
+                .flex()
+                .bg(c.grid_header)
+                .text_color(c.ink_soft)
+                .children(columns.iter().map(|(label, width)| cell(*width, c).child(*label))),
+        )
+        .children(rows)
 }
 
-/// Put the plan back to one of its versions.
-///
-/// Named for what it does and confirmed on its own, because it is the one
-/// action in History and Sync that changes the plan. A restore that happened
-/// on a single click of a row would be a list somebody could not browse.
-#[component]
-fn RestoreVersion(index: usize) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-
-    let found = {
-        let s = state.read();
-        s.versions.get(index).map(|snapshot| {
-            (
-                snapshot.at.format("%Y-%m-%d %H:%M").to_string(),
-                snapshot.author.clone(),
-                snapshot.taken.label(),
-                snapshot.plan.tasks.len(),
-            )
+/// Rows of plain text for `table`.
+fn plain_rows<const N: usize>(rows: Vec<[String; N]>, columns: &[(&'static str, Option<f32>); N], c: Colours) -> Vec<AnyElement> {
+    rows.into_iter()
+        .map(|row| {
+            div()
+                .flex()
+                .children(row.into_iter().zip(columns.iter()).map(|(value, (_, width))| cell(*width, c).child(value)))
+                .into_any_element()
         })
-    };
-    let Some((when, author, label, tasks)) = found else {
-        return rsx! {
-            MessageBox {
-                title: "Go back to a version".to_string(),
-                body: "That version is no longer kept.".to_string(),
-            }
-        };
-    };
-
-    let sentence = {
-        let s = state.read();
-        aop_core::compare::summarise(&s.versions.changed_after(index, &s.project)).sentence()
-    };
-    let against = state.read().versions.compared_with(index);
-    let shared = state.read().link.is_some();
-
-    rsx! {
-        Head { title: "Go back to a version".to_string() }
-        div { class: "dlg-body", style: "min-width: 560px;",
-            p { style: "line-height: 1.6;",
-                "This replaces the plan on screen with the one kept at {when} by {author} \
-                 ({label}), which has {tasks} task(s)."
-            }
-            div { class: "ver-diff", style: "margin-top: 12px;",
-                div { class: "ver-diff-head",
-                    {icon("compare", 15)}
-                    span { "Compared with {against}" }
-                }
-                p { "{sentence}" }
-            }
-            p { class: "hint",
-                "The change log is kept as it is. Going back is one more thing that was done, \
-                 not a reason to forget the record of the rest, and it can be undone."
-            }
-            if shared {
-                p { class: "hint",
-                    "This plan is on a server. Going back cannot be sent as a command, so the \
-                     server is not told: sync afterwards to see what it makes of it."
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            button { class: "btn", onclick: move |_| state.write().dialog = None, "Cancel" }
-            button {
-                class: "btn danger",
-                onclick: move |_| state.write().restore_version(index),
-                "Go back to this version"
-            }
-        }
-    }
-}
-
-/// What the health check found, one question at a time.
-///
-/// A list with a result each rather than one verdict, because which question
-/// failed is the diagnosis: "server reachable, identity provider unreachable"
-/// points at a name or a firewall, and "could not connect" points at nothing.
-#[component]
-fn HealthCheck() -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let (checks, running) = {
-        let s = state.read();
-        (s.health.clone(), s.working.is_some())
-    };
-
-    rsx! {
-        Head { title: "Check Collaborate".to_string() }
-        div { class: "dlg-body", style: "min-width: 640px;",
-            p { class: "hint", style: "margin-top: 0;",
-                "Each question is asked and answered on its own. The server's own check needs \
-                 no sign in, so it still answers when signing in is the thing that is broken."
-            }
-
-            if running && checks.is_empty() {
-                p { style: "margin-top: 14px;", "Asking..." }
-            } else if checks.is_empty() {
-                p { style: "margin-top: 14px;", "Nothing has been checked yet." }
-            } else {
-                div { class: "health-list",
-                    for check in checks.iter() {
-                        div { key: "{check.asked}", class: "health-row",
-                            span { class: "health-badge {health_class(check.outcome)}",
-                                "{check.outcome.label()}"
-                            }
-                            div { class: "health-text",
-                                div { class: "health-asked", "{check.asked}" }
-                                div { class: "health-detail", "{check.detail}" }
-                            }
-                        }
-                    }
-                }
-                p { class: "hint",
-                    "Worth quoting in a bug report: the server's name and version above, and \
-                     which of these lines failed. No part of any sign in token is shown here, \
-                     or written anywhere this application logs."
-                }
-            }
-        }
-        div { class: "dlg-foot",
-            if running {
-                button { class: "btn", disabled: true, "Checking..." }
-            } else {
-                button {
-                    class: "btn",
-                    onclick: move |_| crate::collaborate::health(state),
-                    "Check again"
-                }
-            }
-            button { class: "btn primary", onclick: move |_| state.write().dialog = None, "Close" }
-        }
-    }
-}
-
-/// Which colour a result gets. Not checked is its own thing rather than a
-/// pale pass: a check that did not run has not said anything.
-fn health_class(outcome: crate::cloud::health::Outcome) -> &'static str {
-    use crate::cloud::health::Outcome;
-    match outcome {
-        Outcome::Good => "good",
-        Outcome::Warning => "warn",
-        Outcome::Bad => "bad",
-        Outcome::NotChecked => "idle",
-    }
-}
-
-/// Saving would write over a file that is already there.
-///
-/// Three answers rather than two. Replacing is what somebody usually means
-/// when they type a name that already exists, but not always, and the way
-/// out has to be as easy as the way through or people stop reading the
-/// question. The suggested name is worked out before the question is asked,
-/// so the button can say exactly what it will do rather than promising to
-/// pick something.
-#[component]
-fn ConfirmOverwrite(path: std::path::PathBuf, beside: std::path::PathBuf) -> Element {
-    let mut state = use_context::<Signal<AppState>>();
-    let existing = path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| path.display().to_string());
-    let suggested = beside
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| beside.display().to_string());
-    let folder = path
-        .parent()
-        .map(|dir| dir.display().to_string())
-        .unwrap_or_default();
-    // Only offered when a free name was actually found. A folder holding
-    // every numbered name up to the bound is stranger than the question
-    // itself, and a button that might not work is worse than one fewer.
-    let can_keep_both = beside != path;
-
-    rsx! {
-        div { class: "dialog", style: "width: 460px;",
-            div { class: "dialog-head", "{existing} already exists" }
-            div { class: "dialog-body",
-                p { class: "opt-aside", "In {folder}." }
-                p {
-                    "Replacing it cannot be undone: the file on disk is gone, whatever \
-                     is in this plan."
-                }
-                if can_keep_both {
-                    p { class: "opt-aside", "Keeping both saves as {suggested}." }
-                }
-            }
-            div { class: "dialog-foot",
-                button {
-                    class: "btn",
-                    onclick: move |_| state.write().dialog = None,
-                    "Cancel"
-                }
-                div { class: "grow" }
-                if can_keep_both {
-                    button {
-                        class: "btn",
-                        onclick: {
-                            let beside = beside.clone();
-                            move |_| {
-                                let mut writer = state.write();
-                                writer.dialog = None;
-                                writer.save_to(beside.clone());
-                            }
-                        },
-                        "Save as {suggested}"
-                    }
-                }
-                button {
-                    class: "btn danger",
-                    onclick: {
-                        let path = path.clone();
-                        move |_| {
-                            let mut writer = state.write();
-                            writer.dialog = None;
-                            writer.save_to(path.clone());
-                        }
-                    },
-                    "Replace"
-                }
-            }
-        }
-    }
+        .collect()
 }

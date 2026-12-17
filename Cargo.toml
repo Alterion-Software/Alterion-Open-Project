@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/aop-core", "crates/aop-app", "crates/aop-procname", "crates/aop-collaborate"]
+members = ["crates/aop-core", "crates/aop-app", "crates/aop-collaborate", "crates/aop-launcher", "crates/aop-core-wasm"]
 
 [workspace.package]
 version = "1.0.8-beta"
@@ -9,7 +9,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 # Lives beside the other Alterion crates, published separately.
-alterion-mpp-parser = { version = "0.1.0" }
+alterion-mpp-parser = { version = "0.2.0" }
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -39,3 +39,24 @@ opt-level = 0
 # a file and a line, which is what the applog and a panic actually want, and
 # a good deal less for the linker to chew through than the default of 2.
 debug = 1
+
+# The browser build of aop-core (crates/aop-core-wasm), sized for a web page:
+# `cargo build -p aop-core-wasm --target wasm32-unknown-unknown --profile wasm`.
+# Its own profile, so nothing about the native release build changes.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# gpui 0.3.0 needs nightly: `str::trim_prefix` in gpui-macros and `mem::DropGuard`
+# in gpui, both unstable on stable rustc (rust-lang/rust#142312, #144426). The
+# patched copies live once, in the shell every Alterion application is built
+# on, beside this repository. Drop this when a release stops needing it.
+[patch.crates-io]
+alterion-mpp-parser = { path = "../crates/alterion-mpp-parser" }
+gpui-macros = { path = "../alterion-open-app-shell/vendor/gpui-macros" }
+gpui = { path = "../alterion-open-app-shell/vendor/gpui" }
+gpui_platform_linux = { path = "../alterion-open-app-shell/vendor/gpui_platform_linux" }

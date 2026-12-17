@@ -886,3 +886,272 @@ fn a_streamed_refusal_says_the_same_four_things_a_rest_refusal_does() {
         assert!(value["head"].as_i64().is_some(), "every refusal names the head");
     }
 }
+
+// ── A host that supplies identity and roles ─────────────────────────────────
+
+/// The handlers mounted the way an embedding application mounts them: no
+/// identity provider, a [`crate::host::Host`] answering who is asking and what
+/// they hold, and a mock connection standing in for Postgres. Each request
+/// below is refused or answered before the database is asked anything it was
+/// not primed for, which is the point: the gate is in front of the log.
+mod host_gating {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use actix_web::{App, HttpRequest, test, web};
+    use async_trait::async_trait;
+    use chrono::Utc;
+    use sea_orm::{DatabaseBackend, DatabaseConnection, MockDatabase, MockExecResult};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use crate::auth::{Authenticated, bearer};
+    use crate::entity::{changes, projects, role};
+    use crate::error::SyncError;
+    use crate::host::Host;
+    use crate::live::Hub;
+    use crate::state::AppState;
+
+    /// Three accounts, by token, and what each holds on every project.
+    struct Desk {
+        appended: AtomicI64,
+    }
+
+    fn held(subject: &str) -> Option<&'static str> {
+        match subject {
+            "pm" => Some(role::OWNER),
+            "member" => Some(role::EDITOR),
+            "viewer" => Some(role::VIEWER),
+            _ => None,
+        }
+    }
+
+    #[async_trait(?Send)]
+    impl Host for Desk {
+        async fn authenticate(&self, req: &HttpRequest, _socket: bool) -> Result<Authenticated, SyncError> {
+            let token = bearer(req).ok_or(SyncError::Unauthenticated)?;
+            let subject = token.strip_prefix("token-").ok_or(SyncError::Unauthenticated)?;
+            let mut who = Authenticated::new(subject.to_string(), "pm".into());
+            who.name = Some(format!("{subject} by name"));
+            who.context = Some(Arc::new(subject.to_uppercase()));
+            Ok(who)
+        }
+
+        async fn role(
+            &self,
+            _db: &DatabaseConnection,
+            _project: Uuid,
+            who: &Authenticated,
+        ) -> Result<Option<String>, SyncError> {
+            // The context authentication left is what the role is read from,
+            // which is how a host avoids looking its caller up twice.
+            let context = who
+                .context
+                .as_ref()
+                .and_then(|c| c.downcast_ref::<String>())
+                .expect("the context authentication set");
+            assert_eq!(context, &who.subject.to_uppercase());
+            Ok(held(&who.subject).map(str::to_string))
+        }
+
+        fn appended(&self, _project: Uuid, head: i64) {
+            self.appended.store(head, Ordering::SeqCst);
+        }
+
+        fn describe(&self) -> serde_json::Value {
+            json!({ "host": "test-desk" })
+        }
+    }
+
+    fn project(id: Uuid, head: i64) -> projects::Model {
+        let now = Utc::now().fixed_offset();
+        projects::Model {
+            id,
+            name: "Bridge".into(),
+            owner_subject: "pm".into(),
+            head_seq: head,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn change(id: Uuid, seq: i64, script: &str) -> changes::Model {
+        changes::Model {
+            project_id: id,
+            seq,
+            at: Utc::now().fixed_offset(),
+            author_subject: "member".into(),
+            author_name: "member by name".into(),
+            script: script.into(),
+            summary: "Changed the plan".into(),
+        }
+    }
+
+    fn state(db: DatabaseConnection, desk: Arc<Desk>) -> web::Data<AppState> {
+        web::Data::new(AppState {
+            db,
+            idp: None,
+            host: desk,
+            hub: Arc::new(Hub::new()),
+            config: Arc::new(crate::Config::embedded()),
+        })
+    }
+
+    fn desk() -> Arc<Desk> {
+        Arc::new(Desk { appended: AtomicI64::new(-1) })
+    }
+
+    fn nothing() -> DatabaseConnection {
+        MockDatabase::new(DatabaseBackend::Postgres).into_connection()
+    }
+
+    fn push_body() -> serde_json::Value {
+        json!({ "after": 1, "changes": [
+            { "id": 7, "at": "2026-12-17T09:00:00", "author": "ignored", "script": "indent();", "summary": "Indented" }
+        ]})
+    }
+
+    #[actix_web::test]
+    async fn nobody_is_let_in_without_what_the_host_accepts() {
+        let app = test::init_service(App::new().app_data(state(nothing(), desk())).configure(crate::handlers::sync_routes)).await;
+        let id = Uuid::new_v4();
+        let anonymous = test::TestRequest::get().uri(&format!("/api/projects/{id}/changes")).to_request();
+        assert_eq!(test::call_service(&app, anonymous).await.status(), 401);
+        let forged = test::TestRequest::get()
+            .uri(&format!("/api/projects/{id}/changes"))
+            .insert_header(("Authorization", "Bearer forged"))
+            .to_request();
+        assert_eq!(test::call_service(&app, forged).await.status(), 401);
+    }
+
+    #[actix_web::test]
+    async fn somebody_with_no_role_is_told_the_plan_is_not_there() {
+        let app = test::init_service(App::new().app_data(state(nothing(), desk())).configure(crate::handlers::sync_routes)).await;
+        let id = Uuid::new_v4();
+        for request in [
+            test::TestRequest::get().uri(&format!("/api/projects/{id}/changes")),
+            test::TestRequest::post().uri(&format!("/api/projects/{id}/changes")).set_json(push_body()),
+        ] {
+            let request = request.insert_header(("Authorization", "Bearer token-stranger")).to_request();
+            assert_eq!(test::call_service(&app, request).await.status(), 404);
+        }
+    }
+
+    #[actix_web::test]
+    async fn a_viewer_may_pull_and_may_not_push() {
+        let id = Uuid::new_v4();
+        let db = MockDatabase::new(DatabaseBackend::Postgres)
+            .append_query_results([vec![project(id, 2)]])
+            .append_query_results([vec![change(id, 1, "indent();")]])
+            .append_query_results([vec![change(id, 1, "indent();"), change(id, 2, "outdent();")]])
+            .into_connection();
+        let desk = desk();
+        let app = test::init_service(App::new().app_data(state(db, desk.clone())).configure(crate::handlers::sync_routes)).await;
+
+        let pull = test::TestRequest::get()
+            .uri(&format!("/api/projects/{id}/changes?after=0"))
+            .insert_header(("Authorization", "Bearer token-viewer"))
+            .to_request();
+        let answer: serde_json::Value = test::call_and_read_body_json(&app, pull).await;
+        assert_eq!(answer["head"], 2);
+        assert_eq!(answer["changes"].as_array().map(Vec::len), Some(2));
+
+        let push = test::TestRequest::post()
+            .uri(&format!("/api/projects/{id}/changes"))
+            .insert_header(("Authorization", "Bearer token-viewer"))
+            .set_json(push_body())
+            .to_request();
+        assert_eq!(test::call_service(&app, push).await.status(), 403);
+        assert_eq!(desk.appended.load(Ordering::SeqCst), -1, "nothing was appended");
+    }
+
+    #[actix_web::test]
+    async fn a_member_pushes_and_the_host_hears_of_it_after_the_commit() {
+        let id = Uuid::new_v4();
+        let db = MockDatabase::new(DatabaseBackend::Postgres)
+            // The locked project row, then the oldest kept entry.
+            .append_query_results([vec![project(id, 1)]])
+            .append_query_results([vec![change(id, 1, "indent();")]])
+            // The inserted entry comes back from RETURNING.
+            .append_query_results([vec![change(id, 2, "indent();")]])
+            // The project row with its new head.
+            .append_query_results([vec![project(id, 2)]])
+            // The newest snapshot, for the snapshot_wanted answer.
+            .append_query_results([Vec::<crate::entity::snapshots::Model>::new()])
+            .append_exec_results([MockExecResult { last_insert_id: 0, rows_affected: 1 }])
+            .into_connection();
+        let desk = desk();
+        let app = test::init_service(App::new().app_data(state(db, desk.clone())).configure(crate::handlers::sync_routes)).await;
+
+        let push = test::TestRequest::post()
+            .uri(&format!("/api/projects/{id}/changes"))
+            .insert_header(("Authorization", "Bearer token-member"))
+            .set_json(push_body())
+            .to_request();
+        let response = test::call_service(&app, push).await;
+        assert_eq!(response.status(), 200);
+        let answer: serde_json::Value = test::read_body_json(response).await;
+        assert_eq!(answer["status"], "applied");
+        assert_eq!(answer["applied"][0]["seq"], 2);
+        assert_eq!(desk.appended.load(Ordering::SeqCst), 2);
+    }
+
+    #[actix_web::test]
+    async fn the_health_answer_says_which_host_is_serving() {
+        let db = MockDatabase::new(DatabaseBackend::Postgres).into_connection();
+        let app = test::init_service(App::new().app_data(state(db, desk())).configure(crate::handlers::sync_routes)).await;
+        let request = test::TestRequest::get().uri("/api/health").to_request();
+        let response = test::call_service(&app, request).await;
+        let answer: serde_json::Value = test::read_body_json(response).await;
+        assert_eq!(answer["host"], "test-desk");
+        assert!(answer["issuer"].is_null(), "an embedded server has no identity provider of its own");
+    }
+}
+
+// ── Offline work, replayed on reconnect ─────────────────────────────────────
+
+/// A client works offline against cursor N while the log moves on. Its push
+/// is answered "behind" with what it missed, it replays its own commands on
+/// top, and the second push is appended. Every copy that then replays the log
+/// from the start, the server's own headless replay included, ends with the
+/// plan the client ended with.
+#[test]
+fn offline_work_is_rebased_on_reconnect_and_every_copy_converges() {
+    use aop_core::command::replay::replay_entries;
+
+    let start = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap().and_hms_opt(8, 0, 0).unwrap();
+    let mut base = aop_core::Project::blank(start);
+    for name in ["Design", "Build", "Test"] {
+        base.push_task(name, aop_core::MINUTES_PER_DAY);
+    }
+
+    // The log both started from, then what somebody else pushed meanwhile.
+    let mut log: Vec<String> = vec!["select_rows(1, 3);\nlink();".into()];
+    let theirs = ["set_field(2, Duration, \"4 days\");".to_string()];
+    // What this client did offline, against cursor 1.
+    let mine = vec!["set_field(3, Name, \"Test on site\");".to_string(), "append_task(\"Handover\");".to_string()];
+
+    let cursor = log.len() as i64;
+    log.extend(theirs.iter().cloned());
+    let decision = decide(LogRange { head: log.len() as i64, oldest: Some(1) }, Some(cursor));
+    assert_eq!(decision, PushDecision::Behind { head: 2, missed_after: 1 });
+
+    // The client replays what it missed, then its own work on top.
+    let mut client = base.clone();
+    replay_entries(&mut client, log[..cursor as usize].iter().map(String::as_str));
+    replay_entries(&mut client, theirs.iter().chain(&mine).map(String::as_str));
+
+    // And pushes again, at the new head, which is appended.
+    let decision = decide(LogRange { head: log.len() as i64, oldest: Some(1) }, Some(log.len() as i64));
+    assert_eq!(decision, PushDecision::Append { first_seq: 3 });
+    log.extend(mine.iter().cloned());
+
+    let mut server = base.clone();
+    let (done, error) = replay_entries(&mut server, log.iter().map(String::as_str));
+    assert_eq!((done, error), (log.len(), None));
+    assert_eq!(server.tasks, client.tasks);
+    assert_eq!(server.links, client.links);
+    assert!(server.tasks.iter().any(|t| t.name == "Test on site"));
+    assert!(server.tasks.iter().any(|t| t.name == "Handover"));
+    assert_eq!(server.tasks[1].duration_minutes, 4 * aop_core::MINUTES_PER_DAY);
+}

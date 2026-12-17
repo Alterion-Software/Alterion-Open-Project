@@ -36,6 +36,7 @@
 use std::cmp::Ordering;
 
 use chrono::NaiveDateTime;
+use serde::{Deserialize, Serialize};
 
 use crate::fields::Field;
 use crate::model::{Assignment, Project, Task};
@@ -47,7 +48,7 @@ pub const NO_VALUE: &str = "No value";
 pub const LABEL_DATE_FORMAT: &str = "%d/%m/%y";
 
 /// What to group by, and in which direction.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupBy {
     pub field: Field,
     pub ascending: bool,
@@ -68,7 +69,7 @@ impl GroupBy {
 }
 
 /// One row of a grouped view, in the order it should be drawn.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum GroupRow {
     /// A banner over the tasks that share a value, carrying their totals.
     Band {
@@ -205,7 +206,7 @@ fn sort_key(project: &Project, index: usize, field: Field, text: &str) -> SortKe
         Field::Work => number(task.scheduled.work_minutes),
         Field::Cost => SortKey::Number(task.scheduled.cost),
         Field::FixedCost => SortKey::Number(task.fixed_cost),
-        Field::BaselineDuration => match task.baseline {
+        Field::BaselineDuration => match task.baselines[0] {
             Some(baseline) => number(baseline.duration_minutes),
             None => words(),
         },
@@ -231,11 +232,65 @@ fn sort_key(project: &Project, index: usize, field: Field, text: &str) -> SortKe
         Field::LateFinish => SortKey::Date(task.scheduled.late_finish),
         Field::ConstraintDate => optional(task.constraint_date),
         Field::Deadline => optional(task.deadline),
-        Field::BaselineStart => optional(task.baseline.map(|baseline| baseline.start)),
-        Field::BaselineFinish => optional(task.baseline.map(|baseline| baseline.finish)),
+        Field::BaselineStart => optional(task.baselines[0].map(|baseline| baseline.start)),
+        Field::BaselineFinish => optional(task.baselines[0].map(|baseline| baseline.finish)),
+        Field::UniqueId => number(i64::from(task.id)),
+        Field::TaskPriority => number(i64::from(task.priority)),
+        Field::EarlyStart => SortKey::Date(task.scheduled.start),
+        Field::EarlyFinish => SortKey::Date(task.scheduled.finish),
+        Field::StartSlack => number(crate::fields::slack_between(
+            project,
+            index,
+            task.scheduled.start,
+            task.scheduled.late_start,
+        )),
+        Field::FinishSlack => number(crate::fields::slack_between(
+            project,
+            index,
+            task.scheduled.finish,
+            task.scheduled.late_finish,
+        )),
+        Field::RemainingCost => SortKey::Number(crate::fields::remaining_cost(task)),
+        Field::OvertimeWork => number(crate::fields::overtime_work(task)),
+        Field::ActualOvertimeWork => number(crate::fields::actual_overtime_work(task)),
+        Field::OvertimeCost => SortKey::Number(crate::fields::overtime_cost(project, index)),
+        Field::ActualStart => optional(task.actual_start),
+        Field::ActualFinish => optional(task.actual_finish),
+        Field::Created => optional(task.created),
+        // Project orders Status by how far along a task is, not by its name.
+        Field::Status => number(match crate::fields::task_status(project, index) {
+            crate::fields::TaskStatus::Complete => 0,
+            crate::fields::TaskStatus::OnSchedule => 1,
+            crate::fields::TaskStatus::Late => 2,
+            crate::fields::TaskStatus::FutureTask => 3,
+        }),
         // WBS, names, resources, flags and free text all sort as what they read
         // as, which is what a planner scanning the bands is comparing anyway.
         _ => words(),
+    }
+}
+
+/// Order two rows by one field the way Sort By orders them: by the value's
+/// own kind (dates as dates, durations and money as numbers, text ignoring
+/// case), with rows that have nothing in the field after every row that has
+/// something, whichever way the sort runs.
+pub fn compare_rows(project: &Project, a: usize, b: usize, field: Field, descending: bool) -> Ordering {
+    let key = |index: usize| {
+        let text = field.value(project, index, LABEL_DATE_FORMAT);
+        if text.trim().is_empty() || text == "NA" {
+            SortKey::Absent
+        } else {
+            sort_key(project, index, field, &text)
+        }
+    };
+    match (key(a), key(b)) {
+        (SortKey::Absent, SortKey::Absent) => Ordering::Equal,
+        (SortKey::Absent, _) => Ordering::Greater,
+        (_, SortKey::Absent) => Ordering::Less,
+        (left, right) => {
+            let order = compare(&left, &right);
+            if descending { order.reverse() } else { order }
+        }
     }
 }
 
@@ -403,6 +458,18 @@ mod tests {
 
     fn blank() -> Project {
         Project::blank(moment(2026, 8, 17))
+    }
+
+    #[test]
+    fn rows_compare_by_value_with_blanks_last_either_way() {
+        let mut project = blank();
+        let cheap = leaf(&mut project, "Cheap", 1, 8, 100.0);
+        let dear = leaf(&mut project, "Dear", 1, 8, 900.0);
+        assert_eq!(compare_rows(&project, cheap, dear, Field::Cost, false), Ordering::Less);
+        assert_eq!(compare_rows(&project, cheap, dear, Field::Cost, true), Ordering::Greater);
+        project.tasks[dear].contact = "Ada".into();
+        assert_eq!(compare_rows(&project, cheap, dear, Field::Contact, false), Ordering::Greater, "a blank sorts last");
+        assert_eq!(compare_rows(&project, cheap, dear, Field::Contact, true), Ordering::Greater, "and last going down too");
     }
 
     /// Add a leaf row and give it the figures a scheduled plan would carry.
