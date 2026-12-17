@@ -90,6 +90,10 @@ pub struct DialogHost {
     focus: FocusHandle,
     /// The dialog the form below was built for, and the form.
     open: Option<(Dialog, Form)>,
+    /// A count of dialogs opened, carried in the modal's id. gpui keeps a
+    /// scroll offset per element id, so with one id for every dialog a new
+    /// one opened scrolled to where the last was left, its top cut off.
+    opened: usize,
     /// The form's text inputs and borrowed views, dropped with it.
     subscriptions: Vec<Subscription>,
     /// Tab or Shift+Tab pressed in one of the form's fields, waiting for the
@@ -277,7 +281,7 @@ impl DialogHost {
             cx.notify();
         })
         .detach();
-        Self { shared: shared.clone(), focus: cx.focus_handle(), open: None, subscriptions: Vec::new(), tab_pending: None }
+        Self { shared: shared.clone(), focus: cx.focus_handle(), open: None, opened: 0, subscriptions: Vec::new(), tab_pending: None }
     }
 
     fn state(&self) -> Entity<AppState> {
@@ -1134,6 +1138,7 @@ impl Render for DialogHost {
             self.open = None;
             let form = self.build(&dialog, window, cx);
             self.open = Some((dialog.clone(), form));
+            self.opened = self.opened.wrapping_add(1);
             // The first field takes the keyboard, or the dialog itself when
             // it has none, so Enter and Escape answer it straight away.
             let first = self.tab_order().into_iter().next().map(|input| input.focus_handle(cx));
@@ -1199,7 +1204,7 @@ impl Render for DialogHost {
             });
         let state = self.state();
         crate::floating::modal(
-            "dialog",
+            ("dialog", self.opened),
             title,
             width,
             content,
