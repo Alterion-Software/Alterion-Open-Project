@@ -12,7 +12,10 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-2024-orange?style=flat&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Dioxus](https://img.shields.io/badge/Dioxus-0.7-blueviolet?style=flat)](https://dioxuslabs.com/)
+[![GPUI](https://img.shields.io/badge/UI-GPUI-blueviolet?style=flat)](https://www.gpui.rs/)
+[![Release](https://img.shields.io/github/v/release/Alterion-Software/Alterion-Open-Project?include_prereleases&sort=semver&label=release)](https://github.com/Alterion-Software/Alterion-Open-Project/releases/latest)
+[![CI](https://github.com/Alterion-Software/Alterion-Open-Project/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Alterion-Software/Alterion-Open-Project/actions/workflows/ci.yml)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey)](#download)
 [![Status](https://img.shields.io/badge/status-Open--Beta-cyan)](#not-implemented)
 
 _A better free project scheduler. A real critical path engine behind a Microsoft Project style ribbon, reading Project's own files._
@@ -152,7 +155,7 @@ still provisional.
 | Gantt bar | Double-click for Task Information, right-click for the full menu |
 | Pane tab | Maximize the table or the chart, then restore |
 | Pane tab button | Shows the layout it produces: fill with this pane, or restore the split |
-| Anywhere | Right-click for a context menu; the webview's own menu never appears |
+| Anywhere | Right-click for a context menu |
 
 Keyboard: 43 commands, every one rebindable from Options > Keyboard and saved
 to `config.cfg`. Taking a key press that is already in use removes it from
