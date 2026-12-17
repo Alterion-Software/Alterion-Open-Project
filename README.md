@@ -70,10 +70,9 @@ crates/aop-core     the plan and the maths, no UI, fully unit tested
   mspdi.rs          Microsoft Project XML (MSPDI) import
   mpp.rs            maps a parsed .mpp onto the plan
 
-crates/aop-app      the desktop shell
-  theme.rs          the whole stylesheet, inline (no asset pipeline needed)
-  brand.rs          the Alterion wordmark, inlined as SVG
-  ribbon.rs         custom title bar, QAT, tab strip, seven ribbon tabs
+crates/aop-app      the scheduler on top of the shared app shell
+  identity.rs       who the application is, as the shell needs to know
+  ribbon.rs         the seven ribbon tabs and the Quick Access Toolbar
   backstage.rs      File menu: dashboard, templates, browser, print, export,
                     reports, About, and a Project-style Options screen
   grid.rs           the Entry table, editable, drag to reorder
@@ -84,15 +83,16 @@ crates/aop-app      the desktop shell
                     assign resources, customize Quick Access Toolbar
   contextmenu.rs    right-click menus
   popups.rs         predecessor and resource pickers
-  controls.rs       themed Dropdown, ComboBox and ribbon MenuBtn
   preview.rs        the mini Gantt used by thumbnails and previews
   viewport.rs       the row window both panes scroll through
-  spooler.rs        printers, page ranges and the paged preview
   keymap.rs         the rebindable commands
-  recovery.rs       the thirty second snapshot, and offering it back
-  settings.rs       config.cfg, read and written by hand
+  recovery.rs       the thirty second snapshot of a plan
+  settings.rs       the scheduler's own sections of config.cfg
   macros/           recording, replaying and reading a macro as script
-  cloud/            signing in, device bound tokens, sync and live collaborate
+  cloud/            sync and live collaborate, over the shell's sign in
+
+crates/aop-launcher the splash the menu entry starts, named and drawn here,
+                    run by the shell
 
 crates/aop-collaborate   the sync server (Linux)
   sync.rs           the push decision: applied, behind, ahead, or gap
@@ -100,7 +100,11 @@ crates/aop-collaborate   the sync server (Linux)
   auth.rs           validating a token against the identity provider
   entity/ schema/   Postgres tables and their migrations
 
-crates/aop-procname      one process name in the task manager, not two
+../alterion-open-app-shell   the shell every Alterion application shares:
+                    window chrome, theme, controls, the ribbon and File menu
+                    frames, the account, updates, handoff, recovery, settings,
+                    the launcher, the print spooler, and the alterion-mcp
+                    bridge an AI assistant starts. Beside this repository.
 ```
 
 ## The scheduling engine
@@ -163,6 +167,38 @@ Bar colours live on the plan, so a recoloured chart travels with the file. Six
 palettes sit in the Gantt Chart Style gallery, and Bar Colors opens a picker for
 each element. The critical path is off by default; switch it on from Format.
 
+## Download
+
+Every release on the [releases page](https://github.com/Alterion-Software/Alterion-Open-Project/releases/latest)
+carries a build for each platform, with a `SHA256SUMS` file to check them against
+(and its signature, `SHA256SUMS.asc`):
+
+| Platform | File |
+| --- | --- |
+| Linux, any distribution | `alterion-open-project-<version>-x86_64-linux.tar.gz`, or the `.AppImage` |
+| Debian, Ubuntu | `alterion-open-project-<version>-x86_64-linux.deb` |
+| Fedora, openSUSE | `alterion-open-project-<version>-x86_64-linux.rpm` |
+| Older Linux (glibc 2.35, Ubuntu 22.04) | the same files, named `...-x86_64-linux-compat.*` |
+| Windows x64 | `AlterionOpenProject-<version>-setup.exe` |
+| macOS 10.15 and later, Apple silicon and Intel | `AlterionOpenProject-<version>.dmg` |
+
+The macOS disk image is not notarised yet, so the first launch needs a right
+click on the app and Open, once.
+
+## Building
+
+Open Project builds against two sibling repositories, checked out next to it:
+
+```
+alterion-open-project/        this repository
+alterion-open-app-shell/      the shared desktop shell and its vendored gpui
+                              https://github.com/Alterion-Software/alterion-open-app-shell
+crates/alterion-mpp-parser/   the Microsoft Project file reader
+                              https://gitlab.com/alterion-software/alterion-mpp-parser
+```
+
+Then `cargo build --release -p aop-app` from this repository.
+
 ## Packaging
 
 `packaging/` holds every route.
@@ -171,9 +207,16 @@ each element. The critical path is off by default; switch it on from Format.
 ./install.sh                             # Linux, current user
 ./install.sh --system                    # Linux, everyone (asks for root once)
 cd packaging/aur && makepkg -si          # Arch, so pacman owns the files
+packaging/linux/package.sh               # Linux tar.gz, .deb, .rpm and .AppImage
 packaging/windows/build-installer.sh     # Windows setup.exe, cross-built from Linux
 packaging/macos/build-dmg.sh             # macOS universal .app and .dmg
 ```
+
+Releases are built by GitHub Actions. Pushing a `v<version>` tag runs
+`.github/workflows/release.yml`, which builds every file in the table above on
+Linux, Windows (cross-built) and macOS runners, signs the checksums, and opens a
+draft release with the changelog section as its notes. `packaging/release.sh`
+drives it; see `packaging/README.md`.
 
 On Arch, `install.sh` offers to build the package instead of dropping loose
 files, because a package manager that owns the files can also remove them.
@@ -321,3 +364,25 @@ the same problem can find them. For anything that should not be public, email
 ## License
 
 [Apache-2.0](LICENSE).
+
+---
+
+<div align="center">
+
+In partnership with CoralDune Partners
+
+<br>
+
+<picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/coraldune-mono-white.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/coraldune-mono-black.png">
+    <img alt="CoralDune" src="assets/coraldune-mono-black.png" height="48">
+</picture>
+&nbsp;&nbsp;&nbsp;&nbsp;
+<picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/dunespan-mono-white.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/dunespan-mono-black.png">
+    <img alt="DuneSpan" src="assets/dunespan-mono-black.png" height="36">
+</picture>
+
+</div>
