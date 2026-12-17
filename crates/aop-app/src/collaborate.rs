@@ -26,9 +26,9 @@ pub fn sign_in(state: &Entity<AppState>, cx: &mut App) {
         return;
     };
     let state = state.clone();
-    cloud::off_thread(
+    cloud::off_thread_async(
         cx,
-        move || cloud::sign_in(&issuer, &client_id),
+        move || cloud::sign_in_async(issuer, client_id),
         move |outcome, cx| match outcome {
             Some(outcome) => state.edit(cx, |s| s.sign_in_landed(outcome)),
             None => state.edit(cx, |s| s.worker_lost("Signing in")),

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Signing in</title>
+<style>body { font: 15px system-ui, sans-serif; margin: 3em; color: #333; }</style>
+</head>
+<body>
+<p id="said">Finishing signing in...</p>
+<!--
+  Where the identity provider sends the sign in popup back to. It hands the
+  query string (code and state, or error) to the page that opened it, on this
+  same origin only, and closes. Register this page's address as a redirect
+  URI for the application's client at the provider.
+-->
+<script>
+  if (window.opener && window.opener !== window) {
+    window.opener.postMessage({ alterionSignIn: location.search }, location.origin);
+    window.close();
+  } else {
+    document.getElementById("said").textContent =
+      "This page finishes signing in for Alterion Open Project. You can close it.";
+  }
+</script>
+</body>
+</html>
