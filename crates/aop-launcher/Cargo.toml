@@ -12,5 +12,5 @@ path = "src/main.rs"
 [dependencies]
 # The launcher itself lives in the shell; this binary names the application
 # and hands it its drawing.
-alterion-open-app-shell = { path = "../../../alterion-open-app-shell/crates/alterion-open-app-shell", default-features = false }
+alterion-open-app-shell = { path = "../../../shell-web/crates/alterion-open-app-shell", default-features = false }
 gpui = "0.3.0"

@@ -17,7 +17,7 @@ aop-core = { version = "1.0.9-beta", path = "../aop-core" }
 # the ribbon and File menu frames, the account, updates, handoff, recovery,
 # settings and the launcher. Beside this repository, by path. `collab` for the
 # collaboration bookkeeping in the log, `mcp` for the assistant's endpoint.
-alterion-open-app-shell = { path = "../../../alterion-open-app-shell/crates/alterion-open-app-shell", features = ["collab", "mcp"] }
+alterion-open-app-shell = { path = "../../../shell-web/crates/alterion-open-app-shell", features = ["collab", "mcp"] }
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
