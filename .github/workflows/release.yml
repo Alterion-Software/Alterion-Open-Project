@@ -193,10 +193,14 @@ jobs:
         run: cargo check --release -p gpui_renderer_d3d11
       - name: Collect
         run: |
+          # Wherever cargo put them: ask it for the target directory rather
+          # than assuming ./target, and take the build script's own output.
           mkdir -p dist/shaders
-          out="$(ls -d target/release/build/gpui_renderer_d3d11-*/out | head -1)"
-          cp "$out"/*.cso dist/shaders/
+          target="$(cargo metadata --format-version 1 --no-deps | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          echo "target directory: $target"
+          find "$target" -path '*gpui_renderer_d3d11-*' -name '*.cso' -exec cp {} dist/shaders/ \;
           ls dist/shaders
+          [ -n "$(ls dist/shaders)" ] || { echo "::error::no .cso files under $target"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-shaders
