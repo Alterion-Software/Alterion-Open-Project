@@ -177,6 +177,9 @@ def scenarios(page):
 
     def macro():
         fresh(page)
+        # Record New Macro in the command sweep left a recording running,
+        # and while one runs the menu offers Stop Recording in its place.
+        run(page, "View", "view-macros:stop")
         if not run(page, "View", "view-macros:record"):
             return False, "Record New Macro not drawn"
         run(page, "Task", "task-milestone")
