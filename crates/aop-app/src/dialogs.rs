@@ -1181,16 +1181,21 @@ impl Render for DialogHost {
             // edge to edge as `.dlg-tabs` and `.dlg-foot` did, so the padding
             // is taken back here and given to the body alone.
             .m(px(-16.0))
+            // Shrinks to the panel, so only the body scrolls: the tab strip
+            // and the button row stay put however far the body is scrolled.
+            .min_h_0()
+            .flex_shrink_1()
             .flex()
             .flex_col()
             .text_size(px(text::BODY))
             .text_color(c.ink)
-            .children(tabs)
-            .child(div().p(px(16.0)).child(body))
+            .children(tabs.map(|t| div().flex_none().child(t)))
+            .child(div().id(("dialog-body", self.opened)).flex_1().min_h_0().overflow_y_scroll().p(px(16.0)).child(body))
             .when(!foot.is_empty(), |d| {
                 d.child(
                     div()
                         .flex()
+                        .flex_none()
                         .items_center()
                         .justify_end()
                         .gap(px(8.0))
