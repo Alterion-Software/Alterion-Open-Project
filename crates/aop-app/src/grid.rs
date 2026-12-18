@@ -480,6 +480,12 @@ impl TaskGrid {
 
     // ---- hit testing --------------------------------------------------------
 
+    /// How wide the locked first column is while the table is scrolled
+    /// sideways; nothing when it is not locked or not scrolled.
+    fn frozen(&self, s: &AppState) -> f64 {
+        if s.lock_first_column && self.shift > 0.5 { s.columns.first().map_or(0.0, |c| c.width) } else { 0.0 }
+    }
+
     fn columns_x(s: &AppState) -> Vec<f64> {
         let mut edge = 0.0;
         s.columns
@@ -498,7 +504,10 @@ impl TaskGrid {
             return None;
         }
         let top = self.shared.grid_scroll.0.read(cx).top;
-        let x = f64::from(f32::from(at.x - body.origin.x)) + self.shift;
+        let along = f64::from(f32::from(at.x - body.origin.x));
+        let s = self.state().read(cx);
+        // Over a locked first column the table has not moved.
+        let x = if along < self.frozen(s) { along } else { along + self.shift };
         let y = f64::from(f32::from(at.y - body.origin.y)) + top;
         if y < 0.0 {
             return None;
@@ -874,6 +883,7 @@ impl TaskGrid {
             .filter_map(|column| column.field())
             .filter(|field| !s.autofilter_ticked(*field).is_empty())
             .collect();
+        let frozen = self.frozen(s);
         let titles = columns.iter().zip(looks).enumerate().map(|(index, (column, look))| {
             let field = column.field();
             let state = self.state().clone();
@@ -1014,6 +1024,8 @@ impl TaskGrid {
                 })
         });
 
+        let mut titles: Vec<AnyElement> = titles.map(|title| title.into_any_element()).collect();
+        let first_title = (frozen > 0.0 && !titles.is_empty()).then(|| titles.remove(0));
         div()
             .flex_none()
             .h(px(header_h as f32))
@@ -1032,9 +1044,24 @@ impl TaskGrid {
                     .h_full()
                     .w(px(table_width as f32))
                     .flex()
+                    .when(frozen > 0.0, |row| row.child(div().flex_none().w(px(frozen as f32))))
                     .children(titles)
                     .children(grips),
             )
+            // Lock First Column: the first title stays put while the rest
+            // scroll under it.
+            .children(first_title.map(|first| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .w(px(frozen as f32))
+                    .overflow_hidden()
+                    .bg(c.grid_header)
+                    .shadow_sm()
+                    .child(first)
+            }))
     }
 
     fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1089,6 +1116,7 @@ impl TaskGrid {
         // The blank line at the bottom is a line like any other for deciding
         // what is on screen.
         let lines = viewport::lines_in_view(scroll.top, scroll.height, rows.len() + 1);
+        let frozen = self.frozen(s);
         let look = Look::of(s, c, hovered);
         let mut drawn: Vec<AnyElement> = Vec::with_capacity(lines.len());
         for line in lines {
@@ -1110,6 +1138,32 @@ impl TaskGrid {
                     .child(row)
                     .into_any_element(),
             );
+            // Lock First Column: the row's first cell again, unmoved, over the
+            // scrolled row. Drawn under its own id so its cells do not share
+            // the moving row's.
+            if frozen > 0.0 {
+                let copy = match rows.get(line) {
+                    Some(GroupRow::Band { label, count, work_minutes, cost, depth }) => {
+                        band(&look, label, *count, *work_minutes, *cost, *depth, table_width)
+                    }
+                    Some(GroupRow::Task(index)) => self.task_row(s, &look, &starts, *index, cx),
+                    None => self.add_row(s, &look, cx),
+                };
+                drawn.push(
+                    div()
+                        .id(("frozen-row", line))
+                        .absolute()
+                        .top(px(y as f32))
+                        .left_0()
+                        .w(px(frozen as f32))
+                        .h(px(ROW_H as f32))
+                        .overflow_hidden()
+                        .bg(c.surface)
+                        .shadow_sm()
+                        .child(div().w(px(table_width as f32)).h_full().child(copy))
+                        .into_any_element(),
+                );
+            }
         }
 
         // Other people's pointers, in the rows' own coordinates and moved by

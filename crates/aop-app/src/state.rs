@@ -1690,6 +1690,9 @@ pub struct AppState {
     /// How much of the table is on show. Narrower than the columns need simply
     /// scrolls; it never squashes them.
     pub table_pane_width: f64,
+    /// The table's Lock First Column: the first column stays in place while
+    /// the table scrolls sideways. On by default, as in Project.
+    pub lock_first_column: bool,
     pub pane_focus: PaneFocus,
 
     pub recent: Vec<RecentEntry>,
@@ -1867,6 +1870,7 @@ impl AppState {
             gantt_style: 0,
             columns: default_columns(),
             table_pane_width: DEFAULT_COLUMNS_WIDTH,
+            lock_first_column: true,
             pane_focus: PaneFocus::Both,
             recent: load_recent(),
             qat: load_qat(),

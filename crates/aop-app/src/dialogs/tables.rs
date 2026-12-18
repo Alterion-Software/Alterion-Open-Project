@@ -197,6 +197,7 @@ impl AppState {
         }
         self.columns = columns;
         self.table_pane_width = self.grid_width();
+        self.lock_first_column = table.lock_first_column;
         self.status = format!("Table: {}", table.name);
     }
 
@@ -218,7 +219,12 @@ impl AppState {
         if let Some(old) = original.filter(|old| !old.eq_ignore_ascii_case(&name)) {
             self.project.tables.delete_table(old, table.for_resources);
         }
+        let locked = table.lock_first_column;
+        let showing = !table.for_resources && self.current_table().is_some_and(|shown| shown.eq_ignore_ascii_case(&name));
         self.project.tables.save_table(table);
+        if showing {
+            self.lock_first_column = locked;
+        }
         self.status = format!("Table \"{name}\" saved");
     }
 
@@ -1310,6 +1316,20 @@ impl Render for ViewDefinitionDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_first_column_follows_the_table_on_screen() {
+        let mut state = AppState::new();
+        assert!(state.lock_first_column, "locked by default, as in Project");
+        let mut table = state.project.tables.table("Cost", false).expect("the Cost table");
+        table.lock_first_column = false;
+        state.project.tables.save_table(table.clone());
+        state.apply_table("Cost");
+        assert!(!state.lock_first_column);
+        table.lock_first_column = true;
+        state.save_table_definition(table, Some("Cost"));
+        assert!(state.lock_first_column, "saving the table on screen applies it");
+    }
 
     #[test]
     fn every_built_in_task_table_resolves_every_column() {
