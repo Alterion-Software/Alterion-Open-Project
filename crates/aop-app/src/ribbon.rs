@@ -1749,7 +1749,7 @@ fn view_tab(k: &Kit<Ribbon>, cx: &mut App) -> Vec<AnyElement> {
             k.menu(
                 ("view-window", "switch-windows"), "Window", SMALL,
                 crate::workspace::windows::window_menu(),
-                |state, value, _, cx| crate::workspace::windows::pick_window(state, value, cx),
+                |state, value, window, cx| crate::workspace::windows::pick_window(state, value, window, cx),
                 cx,
             ),
             k.menu(

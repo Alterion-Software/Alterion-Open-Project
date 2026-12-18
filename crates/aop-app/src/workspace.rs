@@ -759,7 +759,16 @@ impl Render for Workspace {
                             .flex()
                             .bg(c.bg)
                             .child(view_bar(view.label(), cx))
-                            .child(div().flex_1().min_w_0().flex().child(self.panes.clone())),
+                            .child({
+                                let own = div().flex_1().min_w_0().flex().child(self.panes.clone());
+                                #[cfg(target_family = "wasm")]
+                                let own = windows::tabs::around(
+                                    own.into_any_element(),
+                                    self.state().read(cx).project.name.clone().into(),
+                                    cx,
+                                );
+                                own
+                            }),
                     )
                     .child(self.status_bar(cx))
             })

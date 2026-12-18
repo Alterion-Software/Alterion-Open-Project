@@ -11,11 +11,19 @@
 //! both, and scrolls on its own, which is what a second window is for. It
 //! has no ribbon of its own: the commands stay on the main window, as one
 //! ribbon serving every window of a plan does in Project.
+//!
+//! In the browser there is one window, the page's canvas, so the same plan
+//! windows are tabs inside it instead: a strip over the panes names the plan
+//! and each extra window, Switch Windows walks the tabs, Arrange All lays
+//! them side by side, and Hide and Unhide take a tab off the strip and put it
+//! back.
 
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, Entity, Global, TitlebarOptions, Window, WindowBounds,
     WindowDecorations, WindowOptions, div, prelude::*, px, size,
 };
+#[cfg(target_family = "wasm")]
+use gpui::{AnyElement, SharedString};
 
 use crate::controls::MenuOption;
 use crate::keymap::Action;
@@ -44,7 +52,20 @@ pub fn window_menu() -> Vec<MenuOption> {
 
 /// Act on a row of the Window menu. Table only and Chart only are toggles,
 /// as the panes' own maximise buttons are.
-pub fn pick_window(state: &Entity<AppState>, value: &str, cx: &mut App) {
+pub fn pick_window(state: &Entity<AppState>, value: &str, window: &mut Window, cx: &mut App) {
+    #[cfg(target_family = "wasm")]
+    {
+        match value {
+            "new" => return tabs::open(state, window, cx),
+            "switch" => return tabs::switch(cx),
+            "arrange" => return tabs::arrange(cx),
+            "hide" => return tabs::hide(state, cx),
+            "unhide" => return tabs::unhide(state, cx),
+            _ => {}
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    let _ = window;
     match value {
         "new" => open_plan_window(state, cx),
         "switch" => switch_windows(cx),
@@ -213,11 +234,199 @@ impl Render for PlanWindow {
         if let Some((_, number)) = self.title.rsplit_once(':') {
             let wanted = format!("{name}:{number}");
             if wanted != self.title {
+                // In the browser the window is the page, whose title is the
+                // host's; the tab strip reads the name from here instead.
+                #[cfg(not(target_family = "wasm"))]
                 window.set_window_title(&wanted);
                 self.title = wanted;
             }
         }
+        #[cfg(target_family = "wasm")]
+        let _ = window;
         div().size_full().flex().flex_col().bg(c.bg).text_color(c.ink).font_family(font).child(self.panes.clone())
+    }
+}
+
+/// Plan windows as tabs inside the page, for the browser build.
+#[cfg(target_family = "wasm")]
+pub mod tabs {
+    use super::*;
+
+    /// The tabs past the plan's own, and which one is showing.
+    #[derive(Default)]
+    struct Tabs {
+        open: Vec<Tab>,
+        /// The tab on show: `None` is the plan's own view, with the ribbon's
+        /// panes; `Some(n)` is `open[n]`.
+        shown: Option<usize>,
+        /// Arrange All: every tab not hidden, side by side.
+        side_by_side: bool,
+        /// For the `:2` in a tab's name; not reused, as on the desktop.
+        numbered: usize,
+    }
+
+    struct Tab {
+        view: Entity<PlanWindow>,
+        hidden: bool,
+    }
+
+    impl Global for Tabs {}
+
+    fn tabs(cx: &mut App) -> &mut Tabs {
+        cx.default_global::<Tabs>()
+    }
+
+    /// New Window: another tab onto this plan, brought forward.
+    pub(super) fn open(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
+        let number = {
+            let registry = tabs(cx);
+            registry.numbered += 1;
+            registry.numbered + 1
+        };
+        let title = format!("{}:{number}", state.read(cx).project.name);
+        let plan = state.clone();
+        let view = cx.new(|cx| PlanWindow::new(plan, title, window, cx));
+        let registry = tabs(cx);
+        registry.open.push(Tab { view, hidden: false });
+        registry.shown = Some(registry.open.len() - 1);
+        cx.refresh_windows();
+    }
+
+    /// Switch Windows: the next tab on the strip, round to the plan's own.
+    pub(super) fn switch(cx: &mut App) {
+        let registry = tabs(cx);
+        let visible: Vec<Option<usize>> = std::iter::once(None)
+            .chain(registry.open.iter().enumerate().filter(|(_, tab)| !tab.hidden).map(|(n, _)| Some(n)))
+            .collect();
+        let at = visible.iter().position(|tab| *tab == registry.shown).unwrap_or(0);
+        registry.shown = visible[(at + 1) % visible.len()];
+        registry.side_by_side = false;
+        cx.refresh_windows();
+    }
+
+    /// Arrange All: every tab side by side, or back to one at a time.
+    pub(super) fn arrange(cx: &mut App) {
+        let registry = tabs(cx);
+        registry.side_by_side = !registry.side_by_side;
+        cx.refresh_windows();
+    }
+
+    /// Hide: take the tab on show off the strip. The plan's own view stays,
+    /// as the main window does on the desktop.
+    pub(super) fn hide(state: &Entity<AppState>, cx: &mut App) {
+        let registry = tabs(cx);
+        match registry.shown {
+            Some(at) => {
+                registry.open[at].hidden = true;
+                registry.shown = None;
+                cx.refresh_windows();
+            }
+            None => state.edit(cx, |s| s.note("The plan's own tab cannot be hidden.")),
+        }
+    }
+
+    /// Unhide: put back every tab Hide took off the strip.
+    pub(super) fn unhide(state: &Entity<AppState>, cx: &mut App) {
+        let registry = tabs(cx);
+        if !registry.open.iter().any(|tab| tab.hidden) {
+            state.edit(cx, |s| s.note("No window is hidden."));
+            return;
+        }
+        registry.open.iter_mut().for_each(|tab| tab.hidden = false);
+        cx.refresh_windows();
+    }
+
+    fn show(at: Option<usize>, cx: &mut App) {
+        let registry = tabs(cx);
+        registry.shown = at;
+        registry.side_by_side = false;
+        cx.refresh_windows();
+    }
+
+    fn close(at: usize, cx: &mut App) {
+        let registry = tabs(cx);
+        registry.open.remove(at);
+        registry.shown = match registry.shown {
+            Some(shown) if shown == at => None,
+            Some(shown) if shown > at => Some(shown - 1),
+            other => other,
+        };
+        cx.refresh_windows();
+    }
+
+    /// The panes area with the tab strip over it, or the plan's own panes
+    /// alone while no other tab is open.
+    pub fn around(own: AnyElement, name: SharedString, cx: &mut App) -> AnyElement {
+        let c = *cx.colours();
+        let registry = cx.default_global::<Tabs>();
+        let visible: Vec<(usize, Entity<PlanWindow>)> = registry
+            .open
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| !tab.hidden)
+            .map(|(n, tab)| (n, tab.view.clone()))
+            .collect();
+        if visible.is_empty() {
+            return own;
+        }
+        let (shown, side_by_side) = (registry.shown, registry.side_by_side);
+        let tab = |id: usize, label: SharedString, on: bool, closes: Option<usize>| {
+            div()
+                .id(("plan-tab", id))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(24.0))
+                .px(px(10.0))
+                .border_r_1()
+                .border_color(c.line)
+                .text_size(px(12.0))
+                .when(on, |t| t.bg(c.bg).text_color(c.ink))
+                .when(!on, |t| t.text_color(c.ink_soft).hover(move |s| s.bg(c.hover)))
+                .on_click(move |_, _, cx| show(if id == 0 { None } else { Some(id - 1) }, cx))
+                .child(label)
+                .children(closes.map(|at| {
+                    div()
+                        .id(("plan-tab-close", at))
+                        .px(px(3.0))
+                        .rounded(px(3.0))
+                        .text_color(c.ink_faint)
+                        .hover(move |s| s.bg(c.hover).text_color(c.ink))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            close(at, cx);
+                        })
+                        .child("x")
+                }))
+        };
+        let strip = div()
+            .flex()
+            .flex_none()
+            .bg(c.surface_2)
+            .border_b_1()
+            .border_color(c.line)
+            .child(tab(0, name, shown.is_none() || side_by_side, None))
+            .children(visible.iter().map(|(n, view)| {
+                let label = SharedString::from(view.read(cx).title.clone());
+                tab(n + 1, label, side_by_side || shown == Some(*n), Some(*n))
+            }));
+        let body = if side_by_side {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(div().flex_1().min_w_0().flex().border_r_1().border_color(c.line).child(own))
+                .children(visible.into_iter().map(|(_, view)| {
+                    div().flex_1().min_w_0().flex().border_r_1().border_color(c.line).child(view)
+                }))
+                .into_any_element()
+        } else {
+            match shown.and_then(|at| visible.iter().find(|(n, _)| *n == at)) {
+                Some((_, view)) => div().flex_1().min_h_0().flex().child(view.clone()).into_any_element(),
+                None => div().flex_1().min_h_0().flex().child(own).into_any_element(),
+            }
+        };
+        div().flex_1().min_w_0().flex().flex_col().child(strip).child(body).into_any_element()
     }
 }
 
