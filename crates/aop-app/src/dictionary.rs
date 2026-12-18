@@ -42,7 +42,7 @@ fn sources() -> Vec<PathBuf> {
     ]
     .iter()
     .map(PathBuf::from)
-    .filter(|path| alterion_fs::path_exists(&path))
+    .filter(|path| alterion_fs::path_exists(path))
     .collect();
 
     // Hunspell and myspell ship `.dic` files, which are a word list with
@@ -298,7 +298,7 @@ fn downloaded() -> Vec<PathBuf> {
     CATALOGUE
         .iter()
         .filter_map(|entry| entry.local_path())
-        .filter(|path| alterion_fs::path_exists(&path))
+        .filter(|path| alterion_fs::path_exists(path))
         .collect()
 }
 
@@ -450,7 +450,7 @@ mod download_tests {
     fn fetches_a_real_dictionary_and_verifies_it() {
         let entry = CATALOGUE.iter().find(|e| e.code == "en_ZA").unwrap();
         remove(entry);
-        let bytes = download(entry).expect("download");
+        let bytes = alterion_shell::background::block_on(download(entry)).expect("download");
         assert_eq!(bytes, entry.bytes, "exactly what the catalogue promised");
         assert!(entry.is_installed());
 
@@ -473,7 +473,7 @@ mod download_tests {
         let mut tampered = *CATALOGUE.iter().find(|e| e.code == "en_US").unwrap();
         tampered.sha256 = "0000000000000000000000000000000000000000000000000000000000000000";
         remove(&tampered);
-        let outcome = download(&tampered);
+        let outcome = alterion_shell::background::block_on(download(&tampered));
         assert!(outcome.is_err(), "it should have been refused");
         assert!(!tampered.is_installed(), "and nothing written");
     }

@@ -8238,7 +8238,7 @@ fn load_recent() -> Vec<RecentEntry> {
     paths
         .into_iter()
         .map(PathBuf::from)
-        .filter(|p| alterion_fs::path_exists(&p))
+        .filter(|p| alterion_fs::path_exists(p))
         .map(|path| RecentEntry {
             name: path
                 .file_stem()
@@ -8310,7 +8310,7 @@ fn save_qat(commands: &[QatCommand]) {
 /// stranger situation than one more overwrite prompt, and an unbounded loop
 /// on a filesystem that answers slowly is a hang.
 pub fn free_name_beside(path: &std::path::Path) -> Option<PathBuf> {
-    if !alterion_fs::path_exists(&path) {
+    if !alterion_fs::path_exists(path) {
         return Some(path.to_path_buf());
     }
     let parent = path.parent().unwrap_or(std::path::Path::new("."));

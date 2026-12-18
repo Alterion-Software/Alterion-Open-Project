@@ -396,7 +396,7 @@ mod tests {
         crate::named();
         // One combined verdict is the thing this exists instead of: which
         // check failed is the diagnosis.
-        let checks = run("", "");
+        let checks = alterion_shell::background::block_on(run("", ""));
         assert_eq!(checks.len(), 5);
         assert!(checks.iter().all(|check| !check.detail.is_empty()));
     }
@@ -405,7 +405,7 @@ mod tests {
     fn with_no_address_the_server_checks_say_they_did_not_run() {
         crate::named();
         // Rather than passing, or failing for a reason that is not the reason.
-        let checks = run("", "");
+        let checks = alterion_shell::background::block_on(run("", ""));
         assert_eq!(checks[0].outcome, Outcome::Bad, "no address is the fault");
         assert_eq!(checks[1].outcome, Outcome::NotChecked);
         assert_eq!(checks[2].outcome, Outcome::NotChecked);
@@ -488,7 +488,7 @@ mod tests {
         crate::named();
         // Not the token, not a piece of it, and not its length: a length says
         // which of two providers issued it.
-        let checks = run("", "");
+        let checks = alterion_shell::background::block_on(run("", ""));
         for check in checks {
             assert!(!check.detail.contains("Bearer"), "got {}", check.detail);
             assert!(!check.detail.contains("access_token"), "got {}", check.detail);
