@@ -20,3 +20,8 @@ serde_json.workspace = true
 # std::time::Instant and SystemTime on the desktop (re-exported, the same
 # types); the browser's clock in a wasm build, where std's panics.
 web-time = "1.1"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# The workbook writer stamps its document properties with the time, which
+# std cannot tell in a browser; its wasm feature asks JavaScript instead.
+rust_xlsxwriter = { version = "0.102", features = ["wasm"] }
