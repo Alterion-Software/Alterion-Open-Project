@@ -2566,6 +2566,21 @@ fn export(
     }
 }
 
+/// Export in the format with this extension, through the Export page's own
+/// writer, for the browser build's tests. False for an extension it lacks.
+#[cfg(target_family = "wasm")]
+pub fn export_for_tests(state: &Entity<AppState>, extension: &str, path: PathBuf, cx: &mut App) -> bool {
+    let Some(format) = Format::GROUPS
+        .iter()
+        .flat_map(|(_, formats)| formats.iter().copied())
+        .find(|format| format.extension() == extension)
+    else {
+        return false;
+    };
+    export(state, format, path, PrintOptions::default(), TemplateScrub::default(), cx);
+    true
+}
+
 /// A format on the Export page: its glyph, its name, what it is for in a
 /// line, and the extension it is written with.
 fn format_card(format: Format, picked: bool, this: WeakEntity<Backstage>, cx: &App) -> Stateful<Div> {

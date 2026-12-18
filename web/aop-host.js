@@ -120,6 +120,8 @@ export async function boot(options = {}) {
     api.openPlan(name, new Uint8Array(await response.arrayBuffer()));
   }
   window.aop = api;
+  // The test hooks web/qa.py drives, only when asked for (index.html?qa).
+  if (options.qa) window.wasmQa = wasm;
   return api;
 }
 

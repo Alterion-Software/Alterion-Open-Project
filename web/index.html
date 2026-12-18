@@ -21,6 +21,7 @@
     planUrl: query.get("plan"),
     backend: query.get("backend") || "best",
     bridge: origin ? { origin } : undefined,
+    qa: query.has("qa"),
   });
 </script>
 </body>

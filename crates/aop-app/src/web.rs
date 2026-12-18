@@ -569,3 +569,125 @@ pub fn templates() -> String {
 pub fn new_from_template(id: String) -> Result<(), JsValue> {
     with_state(move |s| s.new_from_template(&id))
 }
+
+// ------------------------------------------------------------ for the tests
+//
+// What `web/qa.py` drives the application through: the ribbon's commands by
+// id, the tab, and a summary of what is on screen. Not part of the host API.
+
+fn qa_tab(label: &str) -> Option<crate::state::RibbonTab> {
+    use crate::state::RibbonTab;
+    let mut all = ribbon_tabs().to_vec();
+    all.push(RibbonTab::Format);
+    all.into_iter().find(|tab| match tab {
+        RibbonTab::Host => host_tab_label() == label,
+        other => other.label() == label,
+    })
+}
+
+/// Show a ribbon tab by its label, and forget the commands drawn before.
+#[wasm_bindgen(js_name = __qaSetTab)]
+pub fn qa_set_tab(label: String) -> Result<bool, JsValue> {
+    let Some(tab) = qa_tab(&label) else { return Ok(false) };
+    alterion_shell::ribbon::probe::clear();
+    with_state(move |s| {
+        s.backstage = None;
+        // Collapse Ribbon is one of the commands a run goes through, and a
+        // collapsed ribbon draws no buttons to find.
+        s.ribbon_collapsed = false;
+        s.tab = tab;
+    })?;
+    Ok(true)
+}
+
+/// The commands the visible tab drew: `[[id, caption, enabled], ...]`.
+#[wasm_bindgen(js_name = __qaCommands)]
+pub fn qa_commands() -> String {
+    serde_json::to_string(&alterion_shell::ribbon::probe::commands()).unwrap_or_else(|_| "[]".into())
+}
+
+/// Run one of them, as a click would. False when it was not drawn.
+#[wasm_bindgen(js_name = __qaRun)]
+pub fn qa_run(id: String) -> Result<bool, JsValue> {
+    let Some(run) = alterion_shell::ribbon::probe::find(&id) else { return Ok(false) };
+    let app = HOST.with(|host| host.borrow().app.clone()).ok_or("the application has not started")?;
+    app.update(|cx| {
+        let Some(window) = cx.windows().first().copied() else { return Ok(false) };
+        window
+            .update(cx, |_, window, cx| run(window, cx))
+            .map(|_| true)
+            .map_err(|why| JsValue::from_str(&why.to_string()))
+    })
+}
+
+/// What is on screen, as JSON: tab, view, dialog, backstage page, status.
+#[wasm_bindgen(js_name = __qaState)]
+pub fn qa_state() -> Result<String, JsValue> {
+    with_state(|s| {
+        serde_json::json!({
+            "tab": format!("{:?}", s.tab),
+            "view": format!("{:?}", s.view),
+            "dialog": s.dialog.as_ref().map(|d| format!("{d:?}")),
+            "backstage": s.backstage.as_ref().map(|b| format!("{b:?}")),
+            "status": s.status,
+            "message": s.cloud_message.clone().or_else(|| s.backstage_message.clone()),
+            "tasks": s.project.tasks.len(),
+            "dirty": s.dirty,
+        })
+        .to_string()
+    })
+}
+
+/// Close whatever dialog or backstage page is open.
+#[wasm_bindgen(js_name = __qaClose)]
+pub fn qa_close() -> Result<(), JsValue> {
+    with_state(|s| {
+        s.dialog = None;
+        s.backstage = None;
+    })
+}
+
+/// Select these rows, as clicking them would.
+#[wasm_bindgen(js_name = __qaSelect)]
+pub fn qa_select(rows: Vec<u32>) -> Result<(), JsValue> {
+    with_state(move |s| s.selection = rows.into_iter().map(|row| row as usize).collect())
+}
+
+/// Export the open plan as `name` (its extension picks the format) into the
+/// page's Documents folder, through the Export page's writer. Returns the
+/// path written to; the host's onSave hears of it as for any export.
+#[wasm_bindgen(js_name = __qaExport)]
+pub fn qa_export(name: String) -> Result<String, JsValue> {
+    let path = std::path::PathBuf::from(alterion_fs::WEB_HOME).join("Documents").join(&name);
+    let extension = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let (app, state) = HOST.with(|host| {
+        let host = host.borrow();
+        (host.app.clone(), host.state.clone())
+    });
+    let (Some(app), Some(state)) = (app, state.and_then(|s| s.upgrade())) else {
+        return Err("the application has not started".into());
+    };
+    let target = path.clone();
+    let known = app.update(|cx| crate::backstage::export_for_tests(&state, &extension, target, cx));
+    if !known {
+        return Err(JsValue::from_str(&format!("no export writes .{extension}")));
+    }
+    Ok(path.display().to_string())
+}
+
+/// A file on the page's disk, for a test to read back what an export wrote.
+#[wasm_bindgen(js_name = __qaRead)]
+pub fn qa_read(path: String) -> Result<Vec<u8>, JsValue> {
+    alterion_fs::read(&path).map_err(|why| JsValue::from_str(&why.to_string()))
+}
+
+/// Download one of the spelling dictionaries (`en_GB`, `fr_FR`, ...) the way
+/// Options does, checksum and all, and resolve to the bytes kept.
+#[wasm_bindgen(js_name = __qaDictionary)]
+pub async fn qa_dictionary(code: String) -> Result<usize, JsValue> {
+    let entry = crate::dictionary::CATALOGUE
+        .iter()
+        .find(|entry| entry.code == code)
+        .ok_or_else(|| JsValue::from_str("no such dictionary"))?;
+    crate::dictionary::download(entry).await.map_err(|why| JsValue::from_str(&why))
+}
