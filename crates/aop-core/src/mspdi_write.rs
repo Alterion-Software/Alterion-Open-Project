@@ -414,6 +414,7 @@ fn write_header(
     text(w, "Name", &project.name)?;
     text(w, "Title", &project.name)?;
     text_if(w, "Subject", &project.subject)?;
+    text_if(w, "Category", &project.category)?;
     text_if(w, "Company", &project.company)?;
     text_if(w, "Manager", &project.manager)?;
     text_if(w, "Author", &project.author)?;
@@ -2552,8 +2553,8 @@ mod tests {
         "Baseline", "OutlineCode", "TimephasedData", "Manual", "Active", "DisplayOnTimeline",
     ];
 
-    const PROJECT_ORDER: [&str; 52] = [
-        "SaveVersion", "Name", "Title", "Subject", "Company", "Manager", "Author",
+    const PROJECT_ORDER: [&str; 53] = [
+        "SaveVersion", "Name", "Title", "Subject", "Category", "Company", "Manager", "Author",
         "ScheduleFromStart", "StartDate", "FinishDate", "FYStartDate", "CriticalSlackLimit",
         "CurrencyDigits", "CurrencySymbol", "CurrencyCode", "CurrencySymbolPosition", "CalendarUID",
         "DefaultStartTime", "DefaultFinishTime", "MinutesPerDay", "MinutesPerWeek", "DaysPerMonth",

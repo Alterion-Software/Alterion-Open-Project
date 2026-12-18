@@ -986,6 +986,7 @@ pub fn from_xml(text: &str) -> Result<Project, ImportError> {
     let mut company = String::new();
     let mut currency = String::new();
     let mut subject = String::new();
+    let mut category = String::new();
     let mut manager = String::new();
     // MSPDI leaves out an option at its default, and a file that says nothing
     // has to read as this model's defaults, which are what the engine does.
@@ -1189,6 +1190,7 @@ pub fn from_xml(text: &str) -> Result<Project, ImportError> {
                     ("Project", "Company") => company = value,
                     ("Project", "CurrencySymbol") => currency = value,
                     ("Project", "Subject") => subject = value,
+                    ("Project", "Category") => category = value,
                     ("Project", "Manager") => manager = value,
                     ("Project", "FYStartDate") => {
                         if let Ok(month) = value.trim().parse::<u8>() {
@@ -1707,6 +1709,7 @@ pub fn from_xml(text: &str) -> Result<Project, ImportError> {
             company,
             currency,
             subject,
+            category,
             manager,
             options,
         },
@@ -1745,6 +1748,7 @@ struct Header {
     company: String,
     currency: String,
     subject: String,
+    category: String,
     manager: String,
     options: ProjectOptions,
 }
@@ -1771,6 +1775,7 @@ fn assemble(
         company,
         currency,
         subject,
+        category,
         manager,
         options,
     } = header;
@@ -1810,6 +1815,7 @@ fn assemble(
     project.critical_slack_minutes = critical_slack_days.max(0) * MINUTES_PER_DAY;
     project.move_remaining_to_status_date = move_remaining_forward;
     project.subject = subject;
+    project.category = category;
     project.manager = manager;
     project.options = options;
     // The project's own priority is the priority of its summary row, UID 0.

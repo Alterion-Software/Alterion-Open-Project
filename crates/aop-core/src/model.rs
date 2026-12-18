@@ -1109,6 +1109,13 @@ pub struct Project {
     pub manager: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub keywords: String,
+    /// Advanced Properties: Category, Comments and Hyperlink base.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comments: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hyperlink_base: String,
     /// Project Information's Priority: how this plan ranks against others
     /// sharing its resources, 0 to 1000.
     #[serde(default = "crate::parity::default_priority", skip_serializing_if = "crate::parity::is_default_priority")]
@@ -1191,6 +1198,9 @@ impl Project {
             subject: String::new(),
             manager: String::new(),
             keywords: String::new(),
+            category: String::new(),
+            comments: String::new(),
+            hyperlink_base: String::new(),
             priority: DEFAULT_PRIORITY,
             options: crate::parity::ProjectOptions::default(),
             tables: Default::default(),
