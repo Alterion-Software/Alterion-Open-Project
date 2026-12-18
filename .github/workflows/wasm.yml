@@ -1,0 +1,77 @@
+name: Web build
+
+# The browser build (crates/aop-app for wasm32, see web/build.sh): built in the
+# size-optimised `wasm` profile and reported by size, so a change that breaks
+# the web build or makes the download much larger is seen on the pull request
+# that made it. Nothing is deployed; the built page is kept as an artifact for
+# a week so a reviewer can serve it with web/serve.py.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: wasm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Over this many gzipped bytes the job warns. Raise it on purpose, in the
+  # same pull request as whatever needed the room.
+  GZIP_BUDGET: 6500000
+
+jobs:
+  web:
+    name: wasm build and size
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sibling repositories
+        env:
+          ALTERION_SHELL_REPO: ${{ vars.ALTERION_SHELL_REPO }}
+          ALTERION_SHELL_REF: ${{ vars.ALTERION_SHELL_REF }}
+          ALTERION_MPP_PARSER_REPO: ${{ vars.ALTERION_MPP_PARSER_REPO }}
+          ALTERION_MPP_PARSER_REF: ${{ vars.ALTERION_MPP_PARSER_REF }}
+          SIBLINGS_TOKEN: ${{ secrets.SIBLINGS_TOKEN }}
+        run: .github/scripts/siblings.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm
+      - name: wasm-bindgen and wasm-opt
+        # The CLI has to be the version of the wasm-bindgen crate in
+        # Cargo.lock, or the glue it writes does not match the module.
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binaryen brotli
+      - name: Build
+        run: JOBS=2 web/build.sh --release
+      - name: Size
+        run: |
+          wasm=web/dist/aop_bg.wasm
+          raw=$(stat -c %s "$wasm")
+          gz=$(gzip -9 -c "$wasm" | wc -c)
+          br=$(brotli -q 11 -c "$wasm" | wc -c)
+          js=$(stat -c %s web/dist/aop.js)
+          {
+            echo "### Web build size"
+            echo
+            echo "| file | raw | gzip -9 | brotli -q 11 |"
+            echo "|---|---:|---:|---:|"
+            echo "| aop_bg.wasm | $raw | $gz | $br |"
+            echo "| aop.js | $js | | |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "aop_bg.wasm: $raw raw, $gz gzip, $br brotli"
+          if [ "$gz" -gt "$GZIP_BUDGET" ]; then
+            echo "::warning::aop_bg.wasm is $gz bytes gzipped, over the $GZIP_BUDGET budget"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 7
