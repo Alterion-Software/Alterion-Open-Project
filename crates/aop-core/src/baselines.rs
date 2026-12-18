@@ -537,4 +537,47 @@ mod tests {
         assert!(after.percent_complete > 0 && after.percent_complete < 100);
         assert_eq!(after.actual.1, None, "not finished");
     }
+
+    #[test]
+    fn baselines_four_to_nine_each_hold_their_own_snapshot() {
+        let mut project = plan();
+        // Each slot saved after the plan has slipped one more day, so every
+        // slot holds a different finish and every variance differs.
+        for slot in 4..=9 {
+            set_baseline(&mut project, slot, Scope::EntireProject, RollUp::default());
+            project.tasks[3].duration_minutes += 480;
+            schedule(&mut project).unwrap();
+        }
+        for slot in 4..=9 {
+            let saved = project.tasks[3].baselines[slot].expect("the slot was set");
+            assert_eq!(saved.duration_minutes, (1 + (slot as i64 - 4)) * 480, "slot {slot}");
+            let v = variances(&project, 3, slot).expect("a variance against it");
+            assert_eq!(v.duration_minutes, (10 - slot as i64) * 480, "slot {slot}");
+        }
+        for slot in [0, 1, 2, 3, 10] {
+            assert!(project.tasks[3].baselines[slot].is_none(), "slot {slot} untouched");
+            assert!(variances(&project, 3, slot).is_none(), "no variance without a baseline");
+        }
+        clear_baseline(&mut project, 6, Scope::EntireProject);
+        assert!(project.tasks.iter().all(|t| t.baselines[6].is_none()));
+        assert!(project.tasks.iter().all(|t| t.baselines[5].is_some() && t.baselines[7].is_some()));
+    }
+
+    #[test]
+    fn baselines_four_to_nine_survive_mspdi() {
+        let mut project = plan();
+        for slot in 4..=9 {
+            project.tasks[3].duration_minutes = 480 * (slot as i64 - 3);
+            schedule(&mut project).unwrap();
+            set_baseline(&mut project, slot, Scope::EntireProject, RollUp::default());
+        }
+        let xml = crate::mspdi_write::to_xml(&project).expect("writes");
+        let back = crate::mspdi::from_xml(&xml).expect("reads");
+        let c = back.tasks.iter().find(|t| t.name == "C").expect("C");
+        for slot in 4..=9 {
+            let saved = c.baselines[slot].expect("kept");
+            assert_eq!(saved.duration_minutes, 480 * (slot as i64 - 3), "slot {slot}");
+            assert_eq!(saved, project.tasks[3].baselines[slot].unwrap(), "slot {slot}");
+        }
+    }
 }
