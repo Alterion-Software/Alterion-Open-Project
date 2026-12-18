@@ -96,10 +96,10 @@ pub fn pick_custom(state: &Entity<AppState>, value: &str, cx: &mut App) {
 /// report reads at the grain the planner is already looking at.
 pub fn period_for(zoom: Zoom) -> Period {
     match zoom {
-        Zoom::Days => Period::Day,
-        Zoom::Weeks => Period::Week,
+        Zoom::Hours | Zoom::Days => Period::Day,
+        Zoom::Weeks | Zoom::ThirdsOfMonths => Period::Week,
         Zoom::Months => Period::Month,
-        Zoom::Quarters => Period::Quarter,
+        Zoom::Quarters | Zoom::HalfYears | Zoom::Years => Period::Quarter,
     }
 }
 

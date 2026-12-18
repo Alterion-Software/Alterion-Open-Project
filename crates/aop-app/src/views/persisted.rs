@@ -29,6 +29,9 @@ const NETWORK: &str = "network_diagram";
 const CALENDAR: &str = "calendar";
 const PREVENT_OVERALLOCATIONS: &str = "team_planner.prevent_overallocations";
 const RESOURCE_TABLE: &str = "resource_sheet.table";
+/// Format > Text Styles, kept with the plan as Project keeps them with
+/// the view.
+const TEXT_STYLES: &str = "text_styles";
 /// Page Setup is kept per view, under this prefix and the view's name.
 const PAGE_SETUP: &str = "page_setup:";
 
@@ -75,6 +78,16 @@ pub fn store(project: &mut Project) {
     }
 }
 
+/// The Text Styles a plan carries, or none.
+pub fn text_styles(project: &Project) -> aop_core::textstyle::TextStyles {
+    read(&project.view_settings, TEXT_STYLES)
+}
+
+/// Keep the Text Styles with the plan, ready to be saved.
+pub fn store_text_styles(project: &mut Project, styles: &aop_core::textstyle::TextStyles) {
+    write(&mut project.view_settings, TEXT_STYLES, styles);
+}
+
 /// The setting under `key`, or its default when there is none or it cannot
 /// be read.
 fn read<T: DeserializeOwned + Default>(settings: &BTreeMap<String, String>, key: &str) -> T {
@@ -105,6 +118,20 @@ mod tests {
     /// thread that has drawn nothing yet.
     fn reset() {
         restore(&Project::default());
+    }
+
+    #[test]
+    fn text_styles_ride_with_the_plan() {
+        use aop_core::textstyle::{StyleTarget, TextStyles};
+        let mut project = Project::default();
+        let mut styles = TextStyles::new();
+        let mut critical = styles.style_of(StyleTarget::Critical);
+        critical.bold = true;
+        styles.set(StyleTarget::Critical, critical);
+        store_text_styles(&mut project, &styles);
+        assert_eq!(text_styles(&project), styles);
+        store_text_styles(&mut project, &TextStyles::new());
+        assert!(!project.view_settings.contains_key(TEXT_STYLES), "nothing kept at the default");
     }
 
     #[test]

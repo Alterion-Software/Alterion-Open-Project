@@ -112,7 +112,7 @@ enum Form {
     Gone { title: &'static str, body: &'static str },
     Task(Box<TaskForm>),
     Resource(Box<ResourceForm>),
-    Project(ProjectForm),
+    Project(Box<ProjectForm>),
     Assign { new_name: Entity<TextInput> },
     Calendar(Box<CalendarForm>),
     Update(UpdateForm),
@@ -139,6 +139,14 @@ struct TaskForm {
     tab: usize,
     name: Entity<TextInput>,
     duration: Entity<TextInput>,
+    /// General's Estimated box, beside Duration.
+    estimated: bool,
+    /// General's Start and Finish, as the dialog opened on them, so OK only
+    /// pins a date that was actually typed over, as typing in the grid does.
+    start: Entity<TextInput>,
+    finish: Entity<TextInput>,
+    start_was: String,
+    finish_was: String,
     percent: Entity<TextInput>,
     notes: Entity<TextInput>,
     constraint: ConstraintType,
@@ -215,8 +223,19 @@ struct CustomRow {
 struct ProjectForm {
     name: Entity<TextInput>,
     start: Entity<TextInput>,
+    finish: Entity<TextInput>,
     schedule_from: ScheduleFrom,
+    current: Entity<TextInput>,
     status: Entity<TextInput>,
+    priority: Entity<TextInput>,
+    subject: Entity<TextInput>,
+    author: Entity<TextInput>,
+    manager: Entity<TextInput>,
+    company: Entity<TextInput>,
+    category: Entity<TextInput>,
+    keywords: Entity<TextInput>,
+    comments: Entity<TextInput>,
+    hyperlink_base: Entity<TextInput>,
 }
 
 struct UpdateForm {
@@ -349,21 +368,25 @@ impl DialogHost {
             Dialog::TaskInformation(row) => self.task_form(*row, window, cx),
             Dialog::ResourceInformation { row, tab } => self.resource_form(*row, *tab, cx),
             Dialog::ProjectInformation => {
-                let (name, start, from, status) = {
-                    let s = shared.state.read(cx);
-                    (
-                        s.project.name.clone(),
-                        s.project.start_date.format("%Y-%m-%d").to_string(),
-                        s.project.schedule_from,
-                        s.project.status_date.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
-                    )
-                };
-                Form::Project(ProjectForm {
-                    name: self.input("", name, cx),
-                    start: self.input("YYYY-MM-DD", start, cx),
-                    schedule_from: from,
-                    status: self.input("YYYY-MM-DD (optional)", status, cx),
-                })
+                let p = shared.state.read(cx).project.clone();
+                let day = |d: chrono::NaiveDateTime| d.format("%Y-%m-%d").to_string();
+                Form::Project(Box::new(ProjectForm {
+                    name: self.input("", p.name.clone(), cx),
+                    start: self.input("YYYY-MM-DD", day(p.start_date), cx),
+                    finish: self.input("YYYY-MM-DD", day(p.finish_date), cx),
+                    schedule_from: p.schedule_from,
+                    current: self.input("YYYY-MM-DD", day(p.current_date), cx),
+                    status: self.input("YYYY-MM-DD (optional)", p.status_date.map(day).unwrap_or_default(), cx),
+                    priority: self.input("0 to 1000", p.priority.to_string(), cx),
+                    subject: self.input("", p.subject.clone(), cx),
+                    author: self.input("", p.author.clone(), cx),
+                    manager: self.input("", p.manager.clone(), cx),
+                    company: self.input("", p.company.clone(), cx),
+                    category: self.input("", p.category.clone(), cx),
+                    keywords: self.input("", p.keywords.clone(), cx),
+                    comments: self.make_input("", p.comments.clone(), true, cx),
+                    hyperlink_base: self.input("", p.hyperlink_base.clone(), cx),
+                }))
             }
             Dialog::AssignResources => Form::Assign { new_name: self.input("Name", "", cx) },
             Dialog::ChangeWorkingTime => self.calendar_form(window, cx),
@@ -456,9 +479,17 @@ impl DialogHost {
         };
         let date = |d: Option<chrono::NaiveDateTime>| d.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default();
         let wbs_was = aop_core::outline_code::wbs_code(&shared.state.read(cx).project, row);
+        let tab = shared.state.update(cx, |s, _| s.task_info_tab.take()).unwrap_or(0);
+        let when = |d: chrono::NaiveDateTime| d.format("%Y-%m-%d %H:%M").to_string();
+        let (start_was, finish_was) = (when(task.scheduled.start), when(task.scheduled.finish));
         Form::Task(Box::new(TaskForm {
             row,
-            tab: 0,
+            tab,
+            estimated: task.estimated,
+            start: self.input("YYYY-MM-DD HH:MM", start_was.clone(), cx),
+            finish: self.input("YYYY-MM-DD HH:MM", finish_was.clone(), cx),
+            start_was,
+            finish_was,
             name: self.input("", task.name.clone(), cx),
             duration: self.input("", aop_core::format_duration_with(task.duration_minutes, false, shared.state.read(cx).project.duration_units()), cx),
             percent: self.input("", task.percent_complete.to_string(), cx),
@@ -565,6 +596,8 @@ impl DialogHost {
                     f.name.clone(),
                     f.duration.clone(),
                     f.percent.clone(),
+                    f.start.clone(),
+                    f.finish.clone(),
                     f.priority.clone(),
                     f.stop.clone(),
                     f.resume.clone(),
@@ -600,7 +633,22 @@ impl DialogHost {
                 2 => vec![f.notes.clone()],
                 _ => f.custom.iter().map(|row| row.value.clone()).collect(),
             },
-            Form::Project(f) => vec![f.name.clone(), f.start.clone(), f.status.clone()],
+            Form::Project(f) => vec![
+                f.name.clone(),
+                f.start.clone(),
+                f.finish.clone(),
+                f.current.clone(),
+                f.status.clone(),
+                f.priority.clone(),
+                f.subject.clone(),
+                f.author.clone(),
+                f.manager.clone(),
+                f.company.clone(),
+                f.category.clone(),
+                f.keywords.clone(),
+                f.comments.clone(),
+                f.hyperlink_base.clone(),
+            ],
             Form::Assign { new_name } => vec![new_name.clone()],
             Form::Calendar(f) => {
                 let mut order = vec![f.holiday_name.clone(), f.holiday_from.clone(), f.holiday_to.clone()];
@@ -865,6 +913,9 @@ impl DialogHost {
         let (new_active, new_hide_bar, new_rollup) = (f.active, f.hide_bar, f.rollup);
         let (new_milestone, new_ev_method) = (f.marked_milestone, f.earned_value_method);
         let new_custom = typed_custom(&f.custom, cx);
+        let new_estimated = f.estimated;
+        let typed_start = Some(f.start.read(cx).text().trim().to_string()).filter(|t| *t != f.start_was);
+        let typed_finish = Some(f.finish.read(cx).text().trim().to_string()).filter(|t| *t != f.finish_was);
         self.shared.state.edit(cx, |writer| {
             writer.checkpoint_unscripted();
             // Held to the plan's mask, so a code it refuses is said and left
@@ -881,7 +932,9 @@ impl DialogHost {
                     aop_core::parse_duration_with(&new_duration, aop_core::DurationUnit::Days, units)
                 {
                     target.duration_minutes = minutes;
-                    target.estimated = estimated;
+                    target.estimated = estimated || new_estimated;
+                } else {
+                    target.estimated = new_estimated;
                 }
                 if let Ok(value) = new_percent.trim_end_matches('%').trim().parse::<f64>() {
                     target.percent_complete = value.clamp(0.0, 100.0) as u8;
@@ -910,6 +963,31 @@ impl DialogHost {
                 target.rollup = new_rollup;
                 target.marked_milestone = new_milestone;
                 target.earned_value_method = new_ev_method;
+            }
+            // A Start or Finish typed here pins the task as typing it in the
+            // grid does: Start No Earlier Than or Finish No Earlier Than.
+            if let Some(text) = typed_start {
+                match aop_core::command::typed_start(&writer.project, &text) {
+                    Some(date) => {
+                        let target = &mut writer.project.tasks[row];
+                        target.constraint = ConstraintType::StartNoEarlierThan;
+                        target.constraint_date = Some(date);
+                        if target.mode == TaskMode::Manual {
+                            target.manual_start = Some(date);
+                        }
+                    }
+                    None => writer.note("Start not changed: that date could not be read."),
+                }
+            }
+            if let Some(text) = typed_finish {
+                match aop_core::command::typed_finish(&writer.project, row, &text) {
+                    Some(date) => {
+                        let target = &mut writer.project.tasks[row];
+                        target.constraint = ConstraintType::FinishNoEarlierThan;
+                        target.constraint_date = Some(date);
+                    }
+                    None => writer.note("Finish not changed: that date could not be read."),
+                }
             }
             // A value outside a field's lookup list is said and left out,
             // as a cell in the grid refuses it, and the rest still goes in.
@@ -1005,18 +1083,64 @@ impl DialogHost {
 
     fn apply_project(&mut self, cx: &mut Context<Self>) {
         let Some((_, Form::Project(f))) = &self.open else { return };
-        let new_name = f.name.read(cx).text().to_string();
-        let new_start = parse_date(f.start.read(cx).text());
+        let text = |input: &Entity<TextInput>| input.read(cx).text().trim().to_string();
+        let new_name = text(&f.name);
+        let new_start = parse_date(&text(&f.start));
+        let new_finish = parse_date(&text(&f.finish));
         let new_from = f.schedule_from;
-        let new_status = parse_date(f.status.read(cx).text());
+        let new_current = parse_date(&text(&f.current));
+        let new_status = parse_date(&text(&f.status));
+        let priority_text = text(&f.priority);
+        let new_priority = priority_text.parse::<u16>().ok().filter(|p| *p <= aop_core::parity::MAX_PRIORITY);
+        let properties = [
+            text(&f.subject),
+            text(&f.author),
+            text(&f.manager),
+            text(&f.company),
+            text(&f.category),
+            text(&f.keywords),
+            f.comments.read(cx).text().to_string(),
+            text(&f.hyperlink_base),
+        ];
+        if new_priority.is_none() {
+            self.state().edit(cx, |s| s.note("Priority must be a whole number from 0 to 1000."));
+            return;
+        }
+        let from_finish = new_from == ScheduleFrom::ProjectFinishDate;
+        if (from_finish && new_finish.is_none()) || (!from_finish && new_start.is_none()) {
+            self.state().edit(cx, |s| s.note("That date could not be read. Use YYYY-MM-DD."));
+            return;
+        }
         self.shared.state.edit(cx, |writer| {
             writer.checkpoint_unscripted();
-            writer.project.name = new_name;
-            if let Some(date) = new_start {
-                writer.project.start_date = date;
+            let p = &mut writer.project;
+            p.name = new_name;
+            let [subject, author, manager, company, category, keywords, comments, hyperlink_base] = properties;
+            p.subject = subject;
+            p.author = author;
+            p.manager = manager;
+            p.company = company;
+            p.category = category;
+            p.keywords = keywords;
+            p.comments = comments;
+            p.hyperlink_base = hyperlink_base;
+            if let Some(priority) = new_priority {
+                p.priority = priority;
             }
-            writer.project.schedule_from = new_from;
-            writer.project.status_date = new_status;
+            if let Some(date) = new_current {
+                p.current_date = date;
+            }
+            p.status_date = new_status;
+            if let (true, Some(finish)) = (from_finish, new_finish) {
+                let at_end = finish.date().and_time(writer.project.options.default_end_time);
+                let _ = aop_core::schedule::set_project_finish(&mut writer.project, at_end);
+            } else {
+                writer.project.schedule_from = new_from;
+                if let Some(date) = new_start {
+                    writer.project.start_date = date;
+                }
+            }
+            writer.dirty = true;
             writer.reschedule();
             writer.dialog = None;
         });
@@ -1231,6 +1355,7 @@ impl DialogHost {
             Dialog::TaskInformation(_) => self.task_information(form, cx),
             Dialog::ResourceInformation { .. } => self.resource_information(form, cx),
             Dialog::ProjectInformation => self.project_information(form, cx),
+            Dialog::ProjectStatistics => self.project_statistics(cx),
             Dialog::AssignResources => self.assign_resources(form, cx),
             Dialog::ChangeWorkingTime => self.change_working_time(form, cx),
             Dialog::UpdateProject => self.update_project(form, cx),
@@ -1306,7 +1431,8 @@ impl DialogHost {
             | Dialog::Hyperlink
             | Dialog::AutoCorrect
             | Dialog::PageSetup
-            | Dialog::MacroSecurity => self.message_box("", "", cx),
+            | Dialog::MacroSecurity
+            | Dialog::Macros => self.message_box("", "", cx),
             Dialog::RecurringTask(_) | Dialog::FieldSettings(_) => { let (title, width, body) = crate::taskdialogs::hosted(dialog, &self.shared, window, cx); Shape::new(title, width, body) }
         }
     }
@@ -1609,8 +1735,6 @@ impl DialogHost {
                 let mut grid = Vec::new();
                 if let Some(scheduled) = live {
                     grid = vec![
-                        ("Start", format_date(scheduled.start)),
-                        ("Finish", format_date(scheduled.finish)),
                         ("Total slack", format_duration(scheduled.total_slack_minutes.abs())),
                         ("Critical", if scheduled.critical { "Yes".into() } else { "No".into() }),
                         ("Work", format_work(scheduled.work_minutes)),
@@ -1622,9 +1746,31 @@ impl DialogHost {
                     .child(
                         form_row("Duration", c)
                             .child(div().w(px(150.0)).child(duration))
+                            .child(opt_check(
+                                "task-estimated",
+                                "Estimated",
+                                f.estimated,
+                                Self::on_toggle(cx, |form| {
+                                    if let Form::Task(f) = form {
+                                        f.estimated = !f.estimated;
+                                    }
+                                }),
+                                cx,
+                            ))
                             .child(inline_label("Percent complete", c))
                             .child(div().w(px(70.0)).child(f.percent.clone())),
                     )
+                    .child(if is_summary {
+                        form_row("Start", c)
+                            .child(shown(f.start_was.clone(), c))
+                            .child(inline_label("Finish", c))
+                            .child(shown(f.finish_was.clone(), c))
+                    } else {
+                        form_row("Start", c)
+                            .child(div().w(px(150.0)).child(f.start.clone()))
+                            .child(inline_label("Finish", c))
+                            .child(div().w(px(150.0)).child(f.finish.clone()))
+                    })
                     .child(
                         form_row("Priority", c)
                             .child(div().w(px(70.0)).child(f.priority.clone()))
@@ -2204,7 +2350,16 @@ impl DialogHost {
         }
         let body = div()
             .child(form_row("Project name", c).child(grow(f.name.clone())))
-            .child(form_row("Start date", c).child(grow(f.start.clone())))
+            .child(if f.schedule_from == ScheduleFrom::ProjectFinishDate {
+                form_row("Start date", c).child(shown(f.start.read(cx).text().to_string(), c))
+            } else {
+                form_row("Start date", c).child(grow(f.start.clone()))
+            })
+            .child(if f.schedule_from == ScheduleFrom::ProjectFinishDate {
+                form_row("Finish date", c).child(grow(f.finish.clone()))
+            } else {
+                form_row("Finish date", c).child(shown(f.finish.read(cx).text().to_string(), c))
+            })
             .child(
                 form_row("Schedule from", c).child(
                     Select::new(
@@ -2227,8 +2382,19 @@ impl DialogHost {
                     })),
                 ),
             )
+            .child(form_row("Current date", c).child(grow(f.current.clone())))
             .child(form_row("Status date", c).child(grow(f.status.clone())))
             .child(form_row("Calendar", c).child(shown(calendar, c)))
+            .child(form_row("Priority", c).child(grow(f.priority.clone())))
+            .child(heading("Advanced Properties", c))
+            .child(form_row("Subject", c).child(grow(f.subject.clone())))
+            .child(form_row("Author", c).child(grow(f.author.clone())))
+            .child(form_row("Manager", c).child(grow(f.manager.clone())))
+            .child(form_row("Company", c).child(grow(f.company.clone())))
+            .child(form_row("Category", c).child(grow(f.category.clone())))
+            .child(form_row("Keywords", c).child(grow(f.keywords.clone())))
+            .child(form_row("Comments", c).child(grow(f.comments.clone())))
+            .child(form_row("Hyperlink base", c).child(grow(f.hyperlink_base.clone())))
             .child(heading("Statistics", c))
             .child(match &report {
                 Ok(_) => info_grid(statistics, c).into_any_element(),
@@ -2240,11 +2406,81 @@ impl DialogHost {
                     .child(div().flex_1().text_color(c.bar_critical).child(message.clone()))
                     .into_any_element(),
             });
-        Shape::new("Project Information", 520.0, body).foot(self.cancel_button(cx)).foot(
+        Shape::new("Project Information", 520.0, body)
+            .foot(Button::new("project-statistics", "Statistics...").on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.shared.state.edit(cx, |s| s.dialog = Some(Dialog::ProjectStatistics))
+                },
+            )))
+            .foot(self.cancel_button(cx))
+            .foot(
             Button::new("project-ok", "OK")
                 .primary()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.apply_project(cx))),
         )
+    }
+
+    /// Project Statistics: start and finish as scheduled, baselined, actual
+    /// and their variance, then duration, work and cost by the same four
+    /// readings, as Project's dialog shows them.
+    fn project_statistics(&mut self, cx: &mut Context<Self>) -> Shape {
+        let c = *cx.colours();
+        let (stats, currency, name) = {
+            let s = self.shared.state.read(cx);
+            (aop_core::baselines::statistics(&s.project), s.project.currency_symbol.clone(), s.project.name.clone())
+        };
+        let na = || "NA".to_string();
+        let date = |d: Option<chrono::NaiveDateTime>| d.map(format_date).unwrap_or_else(na);
+        let days = |m: i64| format!("{}{}", if m < 0 { "-" } else { "" }, format_duration(m.abs()));
+        let cell = |text: String, head: bool| {
+            div()
+                .w(px(110.0))
+                .flex_none()
+                .text_color(if head { c.ink_soft } else { c.ink })
+                .child(text)
+        };
+        let row = |label: &str, cells: Vec<String>| {
+            div()
+                .flex()
+                .gap(px(8.0))
+                .child(cell(label.to_string(), true))
+                .children(cells.into_iter().map(|text| cell(text, false)))
+        };
+        let head = |labels: &[&str]| {
+            div().flex().gap(px(8.0)).child(cell(String::new(), true)).children(
+                labels.iter().map(|label| cell(label.to_string(), true).font_weight(FontWeight::SEMIBOLD)),
+            )
+        };
+        let (start_var, finish_var) = stats.variance.map_or((na(), na()), |(s, f)| (days(s), days(f)));
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .text_size(px(12.0))
+            .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).mb(px(6.0)).child(name))
+            .child(head(&["Start", "Finish"]))
+            .child(row("Current", vec![format_date(stats.current.0), format_date(stats.current.1)]))
+            .child(row("Baseline", vec![date(stats.baseline.map(|b| b.0)), date(stats.baseline.map(|b| b.1))]))
+            .child(row("Actual", vec![date(stats.actual.0), date(stats.actual.1)]))
+            .child(row("Variance", vec![start_var, finish_var]))
+            .child(div().h(px(8.0)))
+            .child(head(&["Duration", "Work", "Cost"]))
+            .children(["Current", "Baseline", "Actual", "Remaining"].into_iter().enumerate().map(|(i, label)| {
+                row(
+                    label,
+                    vec![
+                        days(stats.duration[i]),
+                        format_work(stats.work[i]),
+                        format!("{currency}{:.2}", stats.cost[i]),
+                    ],
+                )
+            }))
+            .child(div().h(px(8.0)))
+            .child(format!(
+                "Percent complete: Duration {}%, Work {}%",
+                stats.percent_complete, stats.work_complete
+            ));
+        Shape::new("Project Statistics", 520.0, body).foot(self.close_button("Close", cx))
     }
 
     // ------------------------------------------------- assign resources
@@ -2266,9 +2502,33 @@ impl DialogHost {
                 .collect();
             (task_name, resources, booked)
         };
+        // Units and cost of each booking on the task, as the dialog's own
+        // columns show them.
+        let (row, units_of, cost_of, names, currency) = {
+            let s = self.shared.state.read(cx);
+            let row = s.primary();
+            let task = row.and_then(|r| s.project.tasks.get(r));
+            let units_of: Vec<(u32, f64)> =
+                task.map(|t| t.assignments.iter().map(|a| (a.resource, a.units)).collect()).unwrap_or_default();
+            let sheet = aop_core::cost::CostSheet::build(&s.project);
+            let cost_of: Vec<(u32, f64)> = row
+                .and_then(|r| sheet.task(r))
+                .map(|p| p.assignments.iter().map(|a| (a.resource, a.cost.total())).collect())
+                .unwrap_or_default();
+            let names: Vec<String> = s.project.resources.iter().map(|r| r.name.clone()).collect();
+            (row, units_of, cost_of, names, s.project.currency_symbol.clone())
+        };
+        const UNITS: [&str; 8] = ["25%", "50%", "75%", "100%", "125%", "150%", "200%", "300%"];
 
-        let columns: [(&str, Option<f32>); 4] =
-            [("", Some(34.0)), ("Resource Name", None), ("Group", None), ("Std. Rate", None)];
+        let columns: [(&str, Option<f32>); 7] = [
+            ("", Some(34.0)),
+            ("Resource Name", None),
+            ("Group", Some(90.0)),
+            ("Std. Rate", Some(90.0)),
+            ("Units", Some(84.0)),
+            ("Cost", Some(80.0)),
+            ("Replace with", Some(130.0)),
+        ];
         let table: AnyElement = if resources.is_empty() {
             hint("There are no resources yet. Add one below.", c).into_any_element()
         } else {
@@ -2277,16 +2537,58 @@ impl DialogHost {
                 .map(|(index, id, name, group, rate)| {
                     let assigned = booked.contains(&id);
                     let state = self.state();
+                    let units = units_of.iter().find(|(r, _)| *r == id).map(|(_, u)| *u);
+                    let cost = cost_of.iter().filter(|(r, _)| *r == id).map(|(_, c)| *c).sum::<f64>();
+                    let units_cell = match (row, units) {
+                        (Some(row), Some(units)) => {
+                            let state = self.state();
+                            let person = name.clone();
+                            Select::new(
+                                ("assign-units", index),
+                                format!("{:.0}%", units * 100.0),
+                                UNITS.iter().map(|u| Choice::plain(*u)).collect(),
+                            )
+                            .on_change(move |picked, _, cx| {
+                                if let Ok(percent) = picked.trim_end_matches('%').parse::<f64>() {
+                                    state.edit(cx, |s| s.set_assignment_units(row, &person, percent / 100.0));
+                                }
+                            })
+                            .into_any_element()
+                        }
+                        _ => div().into_any_element(),
+                    };
+                    let replace_cell = match (row, assigned) {
+                        (Some(row), true) => {
+                            let state = self.state();
+                            let person = name.clone();
+                            let others: Vec<Choice> =
+                                names.iter().filter(|n| **n != name).map(|n| Choice::plain(n.clone())).collect();
+                            Select::new(("assign-replace", index), "Replace...", others)
+                                .on_change(move |picked, _, cx| {
+                                    state.edit(cx, |s| s.replace_assignment(row, &person, picked));
+                                })
+                                .into_any_element()
+                        }
+                        _ => div().into_any_element(),
+                    };
                     div()
                         .id(("assign-row", index))
                         .flex()
                         .when(assigned, |r| r.bg(c.selection))
                         .hover(move |s| s.bg(c.hover))
-                        .on_click(move |_, _, cx| state.edit(cx, |s| s.toggle_assignment(index)))
-                        .child(cell(columns[0].1, c).child(tick(assigned, c, cx)))
+                        .child(
+                            cell(columns[0].1, c)
+                                .id(("assign-tick", index))
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| state.edit(cx, |s| s.toggle_assignment(index)))
+                                .child(tick(assigned, c, cx)),
+                        )
                         .child(cell(columns[1].1, c).child(name))
                         .child(cell(columns[2].1, c).child(group))
                         .child(cell(columns[3].1, c).child(rate))
+                        .child(cell(columns[4].1, c).child(units_cell))
+                        .child(cell(columns[5].1, c).child(if assigned { format!("{currency}{cost:.2}") } else { String::new() }))
+                        .child(cell(columns[6].1, c).child(replace_cell))
                         .into_any_element()
                 })
                 .collect();
@@ -2307,8 +2609,8 @@ impl DialogHost {
                         }
                     }))),
             )
-            .child(hint("Click a row to book or unbook that resource against the selected task.", c));
-        Shape::new("Assign Resources", 560.0, body).foot(self.close_button("Close", cx))
+            .child(hint("Tick a resource to book or unbook it on the selected task. Units and Replace change a booking in place.", c));
+        Shape::new("Assign Resources", 760.0, body).foot(self.close_button("Close", cx))
     }
 
     // ---------------------------------------------------- update project

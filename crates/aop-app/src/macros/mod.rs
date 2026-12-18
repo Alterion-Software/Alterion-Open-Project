@@ -22,6 +22,7 @@
 pub mod cmd;
 pub mod script;
 // The Macro Security dialog, owned by the window and help work.
+pub(crate) mod manager;
 pub(crate) mod security;
 
 use cmd::{Apply, Cmd};

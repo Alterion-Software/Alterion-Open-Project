@@ -56,6 +56,7 @@ pub fn owns(dialog: &Dialog) -> bool {
             | Dialog::AutoCorrect
             | Dialog::PageSetup
             | Dialog::MacroSecurity
+            | Dialog::Macros
     )
 }
 
@@ -125,6 +126,7 @@ impl Render for Host {
                 Dialog::AutoCorrect => cx.new(|cx| autocorrect::AutoCorrectDialog::new(shared, window, cx)).into(),
                 Dialog::PageSetup => cx.new(|cx| page_setup::PageSetupDialog::new(shared, window, cx)).into(),
                 // `owns` lets nothing else through, so this is the last one.
+                Dialog::Macros => cx.new(|cx| crate::macros::manager::MacrosDialog::new(shared, window, cx)).into(),
                 _ => cx.new(|cx| crate::macros::security::MacroSecurityDialog::new(shared, window, cx)).into(),
             };
             self.open = Some((dialog, view));

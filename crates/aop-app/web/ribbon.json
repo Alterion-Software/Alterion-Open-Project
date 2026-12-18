@@ -611,7 +611,7 @@
                     },
                     {
                       "icon": "respect-links",
-                      "label": "As Soon As Possible",
+                      "label": "Clear Constraint (As Soon As Possible)",
                       "value": "asap"
                     }
                   ],
@@ -621,15 +621,12 @@
                         "state": "set_task_mode"
                       },
                       "asap": {
-                        "action": "RespectLinks"
+                        "state": "clear_constraints"
                       },
                       "_": {
                         "state": "set_task_mode"
                       }
-                    },
-                    "actions": [
-                      "RespectLinks"
-                    ]
+                    }
                   },
                   "label": "Mode"
                 }
@@ -769,7 +766,7 @@
                   "icon": "notes",
                   "enabled": "has_selection",
                   "command": {
-                    "action": "TaskInformation"
+                    "state": "open_task_notes"
                   },
                   "label": "Notes"
                 },
@@ -878,13 +875,18 @@
                   "options": [
                     {
                       "icon": "clear",
+                      "label": "Clear All",
+                      "value": "all"
+                    },
+                    {
+                      "icon": "clear",
                       "label": "Clear Formatting",
                       "value": "formats"
                     },
                     {
                       "icon": "clear",
-                      "label": "Clear All",
-                      "value": "all"
+                      "label": "Clear Contents",
+                      "value": "contents"
                     },
                     {
                       "icon": "notes",
@@ -1222,7 +1224,7 @@
                   "icon": "next-over",
                   "enabled": "overallocated",
                   "command": {
-                    "view": "ResourceSheet"
+                    "state": "next_overallocation"
                   },
                   "label": "Next Overallocation"
                 },
@@ -1378,7 +1380,7 @@
               "handler": {
                 "values": {
                   "info": {
-                    "state": "backstage"
+                    "dialog": "ProjectStatistics"
                   },
                   "other": {
                     "call": "pick_view"
@@ -2356,7 +2358,7 @@
                     },
                     {
                       "type": "custom",
-                      "expr": "Select::new( \"view-zoom\", zoom.label(), Zoom::ORDER.iter().map(|z| Choice::plain(z.label())).collect(), ) .width(98.0) .on_change(move |picked, _, cx| { let choice = match picked { \"Weeks\" => Zoom::Weeks, \"Months\" => Zoom::Months, \"Quarters\" => Zoom::Quarters, _ => Zoom::Days, }; state.edit(cx, |s| s.zoom = choice); })"
+                      "expr": "Select::new( \"view-zoom\", zoom.label(), Zoom::ORDER.iter().map(|z| Choice::plain(z.label())).collect(), ) .width(98.0) .on_change(move |picked, _, cx| { let choice = Zoom::from_label(picked).unwrap_or(Zoom::Days); state.edit(cx, |s| s.zoom = choice); })"
                     }
                   ]
                 },
@@ -2408,7 +2410,7 @@
                       "icon": "selected-tasks",
                       "enabled": "has_selection",
                       "command": {
-                        "action": "ScrollToTask"
+                        "state": "zoom_to_selection"
                       },
                       "label": "Selected Tasks"
                     },
@@ -2548,8 +2550,9 @@
                   "enabled": "true",
                   "options": [
                     {
-                      "type": "custom",
-                      "expr": "if s.is_recording() { MenuOption::new(\"clear\", \"Stop Recording\", \"stop\") } else { MenuOption::new(\"macros\", \"Record New Macro\", \"record\") }"
+                      "icon": "macros",
+                      "label": "View Macros...",
+                      "value": "view"
                     },
                     {
                       "separator": true
@@ -2567,6 +2570,12 @@
                       },
                       "stop": {
                         "state": "stop_recording"
+                      },
+                      "pause": {
+                        "state": "toggle_recording_pause"
+                      },
+                      "view": {
+                        "dialog": "Macros"
                       },
                       "security": {
                         "dialog": "MacroSecurity"

@@ -60,6 +60,7 @@ pub fn pick_sort(state: &Entity<AppState>, value: &str, cx: &mut App) {
 pub fn outline_menu() -> Vec<MenuOption> {
     let mut rows = vec![
         MenuOption::new("outline", "All Subtasks", "expand"),
+        MenuOption::new("outline", "Hide Subtasks", "hide"),
         MenuOption::new("outline", "Collapse all", "collapse"),
         MenuOption::separator(),
         MenuOption::new("outline", "Indent selection", "indent"),
@@ -80,6 +81,7 @@ pub fn pick_outline(state: &Entity<AppState>, value: &str, cx: &mut App) {
     }
     match value {
         "collapse" => run_action(state, Action::CollapseAll, cx),
+        "hide" => run_action(state, Action::HideSubtasks, cx),
         "indent" => run_action(state, Action::Indent, cx),
         "outdent" => run_action(state, Action::Outdent, cx),
         _ => run_action(state, Action::ExpandAll, cx),

@@ -29,7 +29,7 @@ use gpui::{
 };
 
 use crate::keymap::Action;
-use crate::state::{AppState, ContextMenu, Dialog, Edit, ViewKind, Zoom};
+use crate::state::{AppState, ContextMenu, Dialog, Edit, ViewKind};
 use crate::theme::{ActiveTheme, Colours};
 use crate::workspace::{Shared, run_action};
 
@@ -654,18 +654,7 @@ fn chart_menu(rows: &mut Rows, cx: &App) {
     rows.action("zoom-in", "Zoom In", Action::ZoomIn, true, cx);
     rows.action("zoom-out", "Zoom Out", Action::ZoomOut, true, cx);
     rows.item("entire-project", "Zoom to Entire Project", None, true, |state, cx| {
-        state.edit(cx, |s| {
-            let span = (s.project.finish_date - s.project.start_date).num_days();
-            s.zoom = if span > 720 {
-                Zoom::Quarters
-            } else if span > 200 {
-                Zoom::Months
-            } else if span > 60 {
-                Zoom::Weeks
-            } else {
-                Zoom::Days
-            };
-        })
+        state.edit(cx, |s| s.zoom_to_fit());
     }, cx);
 
     rows.separator();

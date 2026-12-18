@@ -58,10 +58,14 @@ pub enum ViewOption {
 }
 
 aop_core::enum_arg!(Zoom {
+    Hours,
     Days,
     Weeks,
+    ThirdsOfMonths,
     Months,
     Quarters,
+    HalfYears,
+    Years,
 });
 
 aop_core::enum_arg!(ViewKind {

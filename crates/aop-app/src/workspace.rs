@@ -237,6 +237,30 @@ impl Workspace {
             keymap::install(&keys, fixed_bindings, cx);
             self.installed_keys = keys;
         }
+        // View > Zoom > Entire Project / Selected Tasks need the chart's
+        // width, which only the window has.
+        if let Some(request) = self.state().read(cx).zoom_request {
+            let width = self.shared.chart_scroll.0.read(cx).width;
+            let state = self.state().clone();
+            let scroll = self.shared.chart_scroll.0.clone();
+            cx.defer(move |cx| {
+                let target = state.update(cx, |s, cx| {
+                    s.zoom_request = None;
+                    let target = s.fit_zoom(request, width);
+                    cx.notify();
+                    target.map(|date| {
+                        let (from, _) = aop_core::view::scale::chart_range(&s.project);
+                        ((date - from).num_days() as f64 * crate::gantt::px_per_day(s) - 12.0).max(0.0)
+                    })
+                });
+                if let Some(left) = target {
+                    scroll.update(cx, |pane, cx| {
+                        pane.left = left;
+                        cx.notify();
+                    });
+                }
+            });
+        }
         // Once the unsaved changes question has been answered, the window
         // closes for real.
         if self.state().read(cx).quit_requested {
@@ -277,6 +301,14 @@ impl Workspace {
         // plan matches its file.
         every(cx, Duration::from_secs(crate::recovery::INTERVAL_SECONDS), |this, cx| {
             this.state().read(cx).snapshot();
+        });
+
+        // Options > Save > Auto save. Checked often and written only when
+        // due, so the window is not redrawn on every tick.
+        every(cx, Duration::from_secs(20), |this, cx| {
+            if this.state().read(cx).autosave_due() {
+                this.state().edit(cx, |s| s.autosave());
+            }
         });
 
         // What arrives on the live socket. The socket runs on a thread of its

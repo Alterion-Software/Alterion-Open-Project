@@ -742,6 +742,8 @@ pub enum Dialog {
     /// Preview of a starter template before creating it.
     TemplatePreview(String),
     ProjectInformation,
+    /// Project Information > Statistics.
+    ProjectStatistics,
     AssignResources,
     ChangeWorkingTime,
     CustomizeQat,
@@ -889,6 +891,8 @@ pub enum Dialog {
     PageSetup,
     /// Macro security: which macros may run.
     MacroSecurity,
+    /// View > Macros > View Macros.
+    Macros,
 }
 
 /// What the user was doing when unsaved work got in the way.
@@ -926,50 +930,69 @@ impl PendingAction {
     }
 }
 
+/// What View > Zoom asked the chart to fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoomRequest {
+    EntireProject,
+    SelectedTasks,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Zoom {
+    Hours,
     Days,
     Weeks,
+    ThirdsOfMonths,
     Months,
     Quarters,
+    HalfYears,
+    Years,
 }
 
 impl Zoom {
-    pub const ORDER: [Zoom; 4] = [Zoom::Days, Zoom::Weeks, Zoom::Months, Zoom::Quarters];
+    /// Finest first, the order of View > Timescale.
+    pub const ORDER: [Zoom; 8] = [
+        Zoom::Hours,
+        Zoom::Days,
+        Zoom::Weeks,
+        Zoom::ThirdsOfMonths,
+        Zoom::Months,
+        Zoom::Quarters,
+        Zoom::HalfYears,
+        Zoom::Years,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
+            Zoom::Hours => "Hours",
             Zoom::Days => "Days",
             Zoom::Weeks => "Weeks",
+            Zoom::ThirdsOfMonths => "Thirds of Months",
             Zoom::Months => "Months",
             Zoom::Quarters => "Quarters",
+            Zoom::HalfYears => "Half Years",
+            Zoom::Years => "Years",
         }
     }
 
-    /// Horizontal pixels per calendar day at this zoom level.
+    pub fn from_label(label: &str) -> Option<Zoom> {
+        Zoom::ORDER.into_iter().find(|z| z.label() == label)
+    }
+
+    /// Horizontal pixels per calendar day at this zoom level: the preset
+    /// timescale's own figure.
     pub fn px_per_day(self) -> f64 {
-        match self {
-            Zoom::Days => 26.0,
-            Zoom::Weeks => 9.0,
-            Zoom::Months => 3.4,
-            Zoom::Quarters => 1.3,
-        }
+        aop_core::barstyle::Timescale::preset(self.label()).px_per_day()
     }
 
     pub fn zoom_in(self) -> Zoom {
-        match self {
-            Zoom::Quarters => Zoom::Months,
-            Zoom::Months => Zoom::Weeks,
-            _ => Zoom::Days,
-        }
+        let at = Zoom::ORDER.iter().position(|&z| z == self).unwrap_or(1);
+        Zoom::ORDER[at.saturating_sub(1)]
     }
 
     pub fn zoom_out(self) -> Zoom {
-        match self {
-            Zoom::Days => Zoom::Weeks,
-            Zoom::Weeks => Zoom::Months,
-            _ => Zoom::Quarters,
-        }
+        let at = Zoom::ORDER.iter().position(|&z| z == self).unwrap_or(1);
+        Zoom::ORDER[(at + 1).min(Zoom::ORDER.len() - 1)]
     }
 }
 
@@ -1300,6 +1323,16 @@ pub struct AppState {
     /// The column the cursor last sat in. Fill Down works down a column, so it
     /// has to know which one without the grid holding a full cell cursor.
     pub fill_field: Option<Field>,
+    /// The Task Information tab the next opening starts on, when a command
+    /// asks for one (Task > Notes opens it on Notes). Taken when read.
+    pub task_info_tab: Option<usize>,
+    /// Options > Save > Auto save every N minutes; zero is off.
+    pub autosave_minutes: u32,
+    /// When auto-save last wrote, or when it was last armed.
+    pub autosaved_at: Option<web_time::Instant>,
+    /// View > Zoom > Entire Project or Selected Tasks, waiting for the
+    /// window, which knows how wide the chart is, to carry it out.
+    pub zoom_request: Option<ZoomRequest>,
     /// How deep inside a running macro we are.
     ///
     /// Every mutating method snapshots the plan and reschedules. That is right
@@ -1331,6 +1364,9 @@ pub struct AppState {
     unscripted_before: Option<Project>,
     /// The commands taken note of since Record Macro, while it is on.
     recording: Option<Vec<Cmd>>,
+    /// Pause Recording: commands go on being carried out but are not kept
+    /// for the macro until recording resumes.
+    pub recording_paused: bool,
     /// How the rows are banded, when the planner has asked for that.
     pub group_by: Option<aop_core::grouping::GroupBy>,
     /// The look each category of row gets, before any row's own formatting.
@@ -1709,12 +1745,17 @@ impl AppState {
             cell_draft: String::new(),
             picker_edits: 0,
             fill_field: None,
+            task_info_tab: None,
+            autosave_minutes: 0,
+            autosaved_at: None,
+            zoom_request: None,
             macro_depth: 0,
             reschedule_owed: false,
             pending: Vec::new(),
             replaying: false,
             unscripted_before: None,
             recording: None,
+            recording_paused: false,
             group_by: None,
             text_styles: aop_core::textstyle::TextStyles::new(),
             painter: None,
@@ -2056,7 +2097,7 @@ impl AppState {
     /// been asked for. Nobody asked for an undo, so this is neither written in
     /// the log nor announced in the status bar; the command that called it
     /// says what happened instead.
-    fn roll_back(&mut self) {
+    pub(crate) fn roll_back(&mut self) {
         let Some(previous) = self.undo.pop() else {
             return;
         };
@@ -2110,7 +2151,9 @@ impl AppState {
         {
             self.pending.pop();
         }
-        if let Some(recording) = &mut self.recording {
+        if let Some(recording) = &mut self.recording
+            && !self.recording_paused
+        {
             recording.push(cmd.clone());
         }
         self.pending.push((cmd, summary));
@@ -2382,6 +2425,7 @@ impl AppState {
         // The views show this plan as it was last set out, or as Project
         // sets them out by default.
         crate::views::persisted::restore(&self.project);
+        self.text_styles = crate::views::persisted::text_styles(&self.project);
         // The local copy belongs to whichever plan was on screen, not to this
         // one. Let go of it rather than delete it: that plan is still shared,
         // still on the server, and its copy is still its home.
@@ -2472,6 +2516,7 @@ impl AppState {
                 self.push_recent(&path);
                 self.backstage = None;
                 crate::views::persisted::restore(&self.project);
+                self.text_styles = crate::views::persisted::text_styles(&self.project);
                 self.calculate_project();
                 let tasks = self.project.tasks.len();
                 self.status = format!(
@@ -2592,6 +2637,7 @@ impl AppState {
                 self.push_recent(&path);
                 self.backstage = None;
                 crate::views::persisted::restore(&self.project);
+                self.text_styles = crate::views::persisted::text_styles(&self.project);
                 self.calculate_project();
                 let tasks = self.project.tasks.len();
                 self.status = format!(
@@ -2654,6 +2700,7 @@ impl AppState {
         self.ai_access = settings.ai_access;
         self.ai_always_allow = settings.ai_always_allow;
         self.keys = settings.keys;
+        self.autosave_minutes = settings.autosave_minutes;
     }
 
     /// What to remember for next time.
@@ -2692,6 +2739,7 @@ impl AppState {
             ai_access: self.ai_access,
             ai_always_allow: self.ai_always_allow,
             keys: self.keys.clone(),
+            autosave_minutes: self.autosave_minutes,
         }
     }
 
@@ -5333,6 +5381,39 @@ impl AppState {
         }
     }
 
+    /// Whether auto-save has a plan to write now: it is on, the plan has a
+    /// file of its own and unsaved changes, and the interval has passed since
+    /// the last write. Nothing is asked of the planner mid-dialog.
+    pub fn autosave_due(&self) -> bool {
+        self.autosave_minutes > 0
+            && self.dirty
+            && self.dialog.is_none()
+            && self.backstage.is_none()
+            && self.file_path.as_deref().is_some_and(|p| {
+                p.extension().is_some_and(|e| e.eq_ignore_ascii_case(persist::FILE_EXTENSION))
+            })
+            && self.autosaved_at.is_none_or(|at| {
+                at.elapsed() >= std::time::Duration::from_secs(u64::from(self.autosave_minutes) * 60)
+            })
+    }
+
+    /// Auto-save: write the plan over its own file.
+    pub fn autosave(&mut self) {
+        if !self.autosave_due() {
+            return;
+        }
+        // The first time it falls due the clock is only started, so a plan
+        // is not saved the moment it is first changed.
+        if self.autosaved_at.is_none() {
+            self.autosaved_at = Some(web_time::Instant::now());
+            return;
+        }
+        self.autosaved_at = Some(web_time::Instant::now());
+        if self.save() {
+            self.status = format!("Auto-saved at {}", chrono::Local::now().format("%H:%M"));
+        }
+    }
+
     /// Take back work from a session that never finished.
     ///
     /// The plan comes back unsaved and pointed at wherever it came from, so the
@@ -5466,11 +5547,13 @@ impl AppState {
         // The views' settings ride in the plan, as Project keeps a view's
         // settings in the file.
         crate::views::persisted::store(&mut self.project);
+        crate::views::persisted::store_text_styles(&mut self.project, &self.text_styles);
         match persist::save(&path, &self.project) {
             Ok(written) => {
                 self.status = format!("Saved to {}", written.display());
                 self.backstage_message = Some(format!("Saved {}", written.display()));
                 self.dirty = false;
+                self.autosaved_at = Some(web_time::Instant::now());
                 self.push_recent(&written);
                 let first_save = self.file_path.as_ref() != Some(&written);
                 // Save As (or a first save) closes the File menu, and the
@@ -6026,36 +6109,45 @@ impl AppState {
         self.dirty = true;
     }
 
-    /// Put the selection back under the scheduler's control: auto scheduled,
-    /// As Soon As Possible, with any pinned date removed.
+    /// Task > Respect Links: move the selected manually scheduled tasks to
+    /// where their links allow. They stay manual, as in Project.
     pub fn respect_links(&mut self) {
         if self.selection.is_empty() {
             return;
         }
         self.record(Cmd::RespectLinks {});
         self.checkpoint();
-        let mut released = 0;
-        for row in self.ordered_selection() {
-            if let Some(task) = self.project.tasks.get_mut(row) {
-                if task.constraint != ConstraintType::AsSoonAsPossible
-                    || task.constraint_date.is_some()
-                    || task.manual_start.is_some()
-                    || task.mode == TaskMode::Manual
-                {
-                    released += 1;
-                }
-                task.mode = TaskMode::Auto;
-                task.constraint = ConstraintType::AsSoonAsPossible;
-                task.constraint_date = None;
-                task.manual_start = None;
-            }
-        }
+        let rows = self.ordered_selection();
+        let moved = aop_core::schedule::respect_links(&mut self.project, &rows);
+        self.dirty = true;
         self.reschedule();
-        self.status = if released == 0 {
+        self.status = if moved == 0 {
             "Selection was already following its links".into()
         } else {
-            format!("{released} task(s) released back to auto scheduling")
+            format!("{moved} task(s) moved to follow their links")
         };
+    }
+
+    /// Set the selection back to As Soon As Possible, removing any date
+    /// constraint, without changing how the tasks are scheduled.
+    pub fn clear_constraints(&mut self) {
+        if self.selection.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        let mut cleared = 0;
+        for row in self.ordered_selection() {
+            if let Some(task) = self.project.tasks.get_mut(row)
+                && (task.constraint != ConstraintType::AsSoonAsPossible || task.constraint_date.is_some())
+            {
+                task.constraint = ConstraintType::AsSoonAsPossible;
+                task.constraint_date = None;
+                cleared += 1;
+            }
+        }
+        self.dirty = true;
+        self.reschedule();
+        self.status = format!("Constraint cleared on {cleared} task(s)");
     }
 
     /// Whether any selected task is pinned by a constraint or a manual date.
@@ -6235,7 +6327,7 @@ impl AppState {
                     }
             }
             Column::Start => {
-                if let Some(date) = parse_date(&value) {
+                if let Some(date) = aop_core::command::typed_start(&self.project, &value) {
                     let task_mode = self.project.tasks[row].mode;
                     if let Some(task) = self.project.tasks.get_mut(row) {
                         // Typing a start date pins the task, exactly as Project does.
@@ -6248,22 +6340,9 @@ impl AppState {
                 }
             }
             Column::Finish => {
-                if let Some(date) = parse_date(&value) {
-                    let milestone = self
-                        .project
-                        .tasks
-                        .get(row)
-                        .is_some_and(|t| t.is_milestone());
-                    // A task finishes at the end of its last day, but a
-                    // milestone simply happens on its date, so pin it to the
-                    // start of that day rather than to knocking-off time.
-                    let pinned = if milestone {
-                        self.project
-                            .calendar
-                            .next_working_instant(date.date().and_hms_opt(0, 0, 0).unwrap_or(date))
-                    } else {
-                        date.date().and_hms_opt(17, 0, 0).unwrap_or(date)
-                    };
+                // A task finishes at the end of its last day (the default end
+                // time), but a milestone simply happens on its date.
+                if let Some(pinned) = aop_core::command::typed_finish(&self.project, row, &value) {
                     if let Some(task) = self.project.tasks.get_mut(row) {
                         task.constraint = ConstraintType::FinishNoEarlierThan;
                         task.constraint_date = Some(pinned);
@@ -6574,6 +6653,40 @@ impl AppState {
         self.dirty = true;
     }
 
+    /// Assign Resources > Replace: put `to` on the task in place of `from`,
+    /// keeping the units, as one edit.
+    pub fn replace_assignment(&mut self, row: usize, from: &str, to: &str) {
+        let (Some(old), Some(new)) = (self.resource_id_by_name(from), self.resource_id_by_name(to)) else {
+            return;
+        };
+        if old == new {
+            return;
+        }
+        let Some(units) = self
+            .project
+            .tasks
+            .get(row)
+            .and_then(|t| t.assignments.iter().find(|a| a.resource == old))
+            .map(|a| a.units)
+        else {
+            return;
+        };
+        let at = Row(row as u32 + 1);
+        self.record(Cmd::UnassignResource { row: at, name: from.to_string() });
+        self.record(Cmd::AssignResource { row: at, name: to.to_string(), units_percent: units * 100.0 });
+        self.checkpoint();
+        if let Some(task) = self.project.tasks.get_mut(row) {
+            task.assignments.retain(|a| a.resource != old);
+            match task.assignments.iter_mut().find(|a| a.resource == new) {
+                Some(existing) => existing.units = units,
+                None => task.assignments.push(aop_core::Assignment { resource: new, units, ..Default::default() }),
+            }
+        }
+        self.reschedule();
+        self.dirty = true;
+        self.status = format!("Replaced {from} with {to}");
+    }
+
     /// Take a person off a task.
     pub fn unassign_resource(&mut self, row: usize, name: &str) {
         let Some(resource) = self.resource_id_by_name(name) else {
@@ -6614,6 +6727,32 @@ impl AppState {
         self.checkpoint();
         self.project.start_date = date;
         self.reschedule();
+    }
+
+    /// Task > Notes: Task Information, open on its Notes tab.
+    pub fn open_task_notes(&mut self) {
+        if let Some(row) = self.primary() {
+            self.task_info_tab = Some(5);
+            self.dialog = Some(Dialog::TaskInformation(row));
+        }
+    }
+
+    /// Resource > Next Overallocation: select the next task, after the one
+    /// selected, whose resources are booked past what they offer while it
+    /// runs. Shown on a Gantt view, as Project does from a task view.
+    pub fn next_overallocation(&mut self) {
+        let after = self.primary();
+        match aop_core::availability::next_overallocated_row(&self.project, after, self.leveling.basis) {
+            Some(row) => {
+                if !self.view.has_chart() {
+                    self.view = ViewKind::GanttChart;
+                }
+                self.select(row);
+                let name = self.project.tasks[row].name.clone();
+                self.status = format!("Overallocation at row {}: {name}", row + 1);
+            }
+            None => self.note("There are no more overallocations."),
+        }
     }
 
     /// Jump the timescale so the given row is in view. The chart scrolls itself,
@@ -6978,7 +7117,41 @@ impl AppState {
         } else {
             Zoom::Days
         };
+        self.zoom_request = Some(ZoomRequest::EntireProject);
         self.status = format!("Zoomed to {}", self.zoom.label());
+    }
+
+    /// View > Zoom > Selected Tasks: fit the selected tasks' dates to the
+    /// chart and scroll to them.
+    pub fn zoom_to_selection(&mut self) {
+        if self.selection.is_empty() {
+            return;
+        }
+        if !self.view.has_chart() {
+            self.view = ViewKind::GanttChart;
+        }
+        self.zoom_request = Some(ZoomRequest::SelectedTasks);
+    }
+
+    /// The finest zoom that shows `days` calendar days in `width` pixels,
+    /// and the dates the request covers. Called by the window, which knows
+    /// the width.
+    pub fn fit_zoom(&mut self, request: ZoomRequest, width: f64) -> Option<chrono::NaiveDate> {
+        let (from, to) = match request {
+            ZoomRequest::EntireProject => aop_core::view::scale::chart_range(&self.project),
+            ZoomRequest::SelectedTasks => {
+                let tasks: Vec<&aop_core::Task> = self.selection.iter().filter_map(|&r| self.project.tasks.get(r)).collect();
+                let from = tasks.iter().map(|t| t.scheduled.start.date()).min()?;
+                let to = tasks.iter().map(|t| t.scheduled.finish.date()).max()?;
+                (from, to + chrono::Duration::days(1))
+            }
+        };
+        let days = (to - from).num_days().max(1) as f64;
+        let usable = (width - 24.0).max(100.0);
+        let fits = |zoom: Zoom| aop_core::view::gantt::timescale_for(&self.project, zoom.label()).px_per_day() * days <= usable;
+        self.zoom = Zoom::ORDER.into_iter().find(|&z| fits(z)).unwrap_or(Zoom::Quarters);
+        self.status = format!("Zoomed to {}", self.zoom.label());
+        Some(from)
     }
 
     // ---- gantt bar dragging ---------------------------------------------
@@ -7748,6 +7921,7 @@ impl AppState {
     /// log takes note of is kept for the macro as well.
     pub fn start_recording(&mut self) {
         self.recording = Some(Vec::new());
+        self.recording_paused = false;
         self.status = "Recording a macro; stop it from View > Macros".into();
     }
 
@@ -7757,6 +7931,7 @@ impl AppState {
         let Some(commands) = self.recording.take() else {
             return;
         };
+        self.recording_paused = false;
         if commands.is_empty() {
             self.status = "Nothing was recorded".into();
             return;
@@ -7771,6 +7946,32 @@ impl AppState {
         self.checkpoint_unscripted();
         self.project.macros.push(script);
         self.status = format!("Recorded {name}: {} command(s)", commands.len());
+    }
+
+    /// Pause or resume the recorder.
+    pub fn toggle_recording_pause(&mut self) {
+        if self.recording.is_some() {
+            self.recording_paused = !self.recording_paused;
+            self.status = if self.recording_paused { "Macro recording paused" } else { "Macro recording resumed" }.into();
+        }
+    }
+
+    /// Macros > Delete.
+    pub fn delete_macro(&mut self, index: usize) {
+        if index < self.project.macros.len() {
+            self.checkpoint_unscripted();
+            self.project.macros.remove(index);
+            self.dirty = true;
+        }
+    }
+
+    /// Macros > Edit > Save: the macro's script replaced by what was typed.
+    pub fn replace_macro(&mut self, index: usize, script: String) {
+        if self.project.macros.get(index).is_some_and(|held| *held != script) {
+            self.checkpoint_unscripted();
+            self.project.macros[index] = script;
+            self.dirty = true;
+        }
     }
 
     /// The name each of the plan's macros has in its header, in order.

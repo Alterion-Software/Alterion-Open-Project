@@ -2551,7 +2551,8 @@ mod tests {
         for zoom in Zoom::ORDER {
             state.zoom = zoom;
             assert_eq!(px_per_day(&state), zoom.px_per_day());
-            assert_eq!(timescale_of(&state).shown().len(), 2);
+            // Years is a single tier, as in Project; every other zoom two.
+            assert_eq!(timescale_of(&state).shown().len(), if zoom == Zoom::Years { 1 } else { 2 });
         }
         state.zoom = Zoom::Days;
         let layout = build_layout(&state, chart_rows(&state, None), None);

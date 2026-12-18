@@ -174,11 +174,17 @@ fn task_view_options() -> Vec<MenuOption> {
 /// View > Macros: start or stop the recorder, then the plan's macros, each
 /// run by picking it, as Project's Macros list runs the one picked.
 fn macro_options(s: &AppState) -> Vec<MenuOption> {
-    let mut options = vec![if s.is_recording() {
-        MenuOption::new("clear", "Stop Recording", "stop")
+    let mut options = vec![MenuOption::new("macros", "View Macros...", "view")];
+    if s.is_recording() {
+        options.push(MenuOption::new("clear", "Stop Recording", "stop"));
+        options.push(if s.recording_paused {
+            MenuOption::new("macros", "Resume Recording", "pause")
+        } else {
+            MenuOption::new("macros", "Pause Recording", "pause")
+        });
     } else {
-        MenuOption::new("macros", "Record New Macro", "record")
-    }];
+        options.push(MenuOption::new("macros", "Record New Macro", "record"));
+    }
     let names = s.macro_names();
     if !names.is_empty() {
         options.push(MenuOption::separator());
@@ -630,11 +636,11 @@ impl Ribbon {
                             MenuOption::new("auto-schedule", "Auto Scheduled", "auto"),
                             MenuOption::new("manual-schedule", "Manually Scheduled", "manual"),
                             MenuOption::separator(),
-                            MenuOption::new("respect-links", "As Soon As Possible", "asap"),
+                            MenuOption::new("respect-links", "Clear Constraint (As Soon As Possible)", "asap"),
                         ],
                         |state, value, _, cx| match value {
                             "manual" => state.edit(cx, |s| s.set_task_mode(TaskMode::Manual)),
-                            "asap" => run_action(state, Action::RespectLinks, cx),
+                            "asap" => state.edit(cx, |s| s.clear_constraints()),
                             _ => state.edit(cx, |s| s.set_task_mode(TaskMode::Auto)),
                         },
                         cx,
@@ -674,7 +680,7 @@ impl Ribbon {
                     run(Action::TaskInformation), cx),
                 col(vec![
                     k.small("task-notes", "notes", "Notes", has_selection,
-                        run(Action::TaskInformation), cx),
+                        act(|s| s.open_task_notes()), cx),
                     k.small("task-details", "details", "Details", true,
                         act(|s| s.toggle_details(false)), cx),
                     k.small("task-timeline", "add-to-timeline", timeline_caption, has_selection,
@@ -1302,22 +1308,7 @@ fn resource_tab(k: &Kit<Ribbon>, cx: &mut App) -> Vec<AnyElement> {
                 k.small("res-clear-leveling", "clear", "Clear Leveling", true,
                     act(|s| s.dialog = Some(Dialog::ClearLeveling)), cx),
                 k.small("res-next-over", "next-over", "Next Overallocation", overallocated,
-                    act(|s| {
-                        let message = s.report.as_ref().ok().and_then(|r| {
-                            r.overallocations.first().map(|o| {
-                                format!(
-                                    "{} is booked at {:.0}% on {}",
-                                    o.resource_name,
-                                    o.peak_units * 100.0,
-                                    o.first_date
-                                )
-                            })
-                        });
-                        if let Some(message) = message {
-                            s.note(message);
-                            s.view = ViewKind::ResourceSheet;
-                        }
-                    }),
+                    act(|s| s.next_overallocation()),
                     cx),
                 k.small("res-level-selection", "selected-tasks", "Level Selection", has_selection,
                     act(|s| {
@@ -1384,7 +1375,7 @@ fn report_tab(k: &Kit<Ribbon>, cx: &mut App) -> Vec<AnyElement> {
                     MenuOption::new("project-info", "Project statistics", "info"),
                 ],
                 |state, value, _, cx| match value {
-                    "info" => state.edit(cx, |s| s.backstage = Some(BackstagePage::Info)),
+                    "info" => state.edit(cx, |s| s.dialog = Some(Dialog::ProjectStatistics)),
                     other => pick_view(state, other, cx),
                 },
                 cx,
@@ -1554,12 +1545,7 @@ fn view_tab(k: &Kit<Ribbon>, cx: &mut App) -> Vec<AnyElement> {
         )
         .width(98.0)
         .on_change(move |picked, _, cx| {
-            let choice = match picked {
-                "Weeks" => Zoom::Weeks,
-                "Months" => Zoom::Months,
-                "Quarters" => Zoom::Quarters,
-                _ => Zoom::Days,
-            };
+            let choice = Zoom::from_label(picked).unwrap_or(Zoom::Days);
             state.edit(cx, |s| s.zoom = choice);
         })
     };
@@ -1670,7 +1656,7 @@ fn view_tab(k: &Kit<Ribbon>, cx: &mut App) -> Vec<AnyElement> {
                 k.small("view-entire", "entire-project", "Entire Project", true,
                     act(|s| s.zoom_to_fit()), cx),
                 k.small("view-selected", "selected-tasks", "Selected Tasks", has_selection,
-                    run(Action::ScrollToTask), cx),
+                    act(|s| s.zoom_to_selection()), cx),
                 k.small("view-timescale", "timescale", "Timescale", true,
                     act(|s| s.dialog = Some(Dialog::Timescale)), cx),
             ]),
@@ -1758,6 +1744,8 @@ fn view_tab(k: &Kit<Ribbon>, cx: &mut App) -> Vec<AnyElement> {
                 |state, value, _, cx| state.edit(cx, |s| match value {
                     "record" => s.start_recording(),
                     "stop" => s.stop_recording(),
+                    "pause" => s.toggle_recording_pause(),
+                    "view" => s.dialog = Some(Dialog::Macros),
                     "security" => s.dialog = Some(Dialog::MacroSecurity),
                     other => {
                         if let Ok(index) = other.parse::<usize>() {

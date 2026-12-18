@@ -852,7 +852,7 @@ impl Backstage {
         // The timescale prints at the width the view shows it, as Project's
         // does, so a long plan runs across pages rather than being squeezed.
         let day_width = Some(view_day_width(self.state().read(cx)));
-        self.print.options = PrintOptions { show_critical, day_width, ..PrintOptions::default() };
+        self.print.options = for_view(self.state().read(cx), PrintOptions { show_critical, day_width, ..PrintOptions::default() });
         self.print.chosen = None;
         self.print.copies = 1;
         self.print.document = None;
@@ -892,7 +892,7 @@ impl Backstage {
         // the screen shows it, as the Print page does.
         let show_critical = self.state().read(cx).show_critical;
         let day_width = Some(view_day_width(self.state().read(cx)));
-        self.export_pdf = PrintOptions { show_critical, day_width, ..PrintOptions::default() };
+        self.export_pdf = for_view(self.state().read(cx), PrintOptions { show_critical, day_width, ..PrintOptions::default() });
         self.export_format = Format::Pdf;
         // Appended rather than set with `with_extension`, so a plan named
         // "Phase 1.2" does not lose the ".2".
@@ -1548,10 +1548,23 @@ impl Backstage {
             Paperwork::Print => "print-include",
             Paperwork::Export => "export-include",
         };
-        let rows: [(&'static str, bool, Flip); 4] = [
+        let usage = options.usage;
+        let rows: [(&'static str, bool, Flip); 6] = [
             ("Gantt chart", options.include_chart, |o| o.include_chart = !o.include_chart),
             ("Task table", options.include_table, |o| o.include_table = !o.include_table),
             ("Resource sheet", options.include_resources, |o| o.include_resources = !o.include_resources),
+            ("Task usage", usage.is_some_and(|u| !u.resources), |o| {
+                o.usage = match o.usage {
+                    Some(u) if !u.resources => None,
+                    _ => Some(aop_core::pdf::UsagePrint { resources: false, period: aop_core::earned_value::Period::Week }),
+                }
+            }),
+            ("Resource usage", usage.is_some_and(|u| u.resources), |o| {
+                o.usage = match o.usage {
+                    Some(u) if u.resources => None,
+                    _ => Some(aop_core::pdf::UsagePrint { resources: true, period: aop_core::earned_value::Period::Week }),
+                }
+            }),
             ("Mark the critical path", options.show_critical, |o| o.show_critical = !o.show_critical),
         ];
         let mut list = div().flex().flex_col();
@@ -1567,7 +1580,7 @@ impl Backstage {
                 cx,
             ));
         }
-        let empty = !(options.include_chart || options.include_table || options.include_resources);
+        let empty = !(options.include_chart || options.include_table || options.include_resources || options.usage.is_some());
         list.when(empty, |list| {
             list.child(
                 div()
@@ -1879,6 +1892,8 @@ impl Backstage {
             (options.include_chart, "chart"),
             (options.include_table, "table"),
             (options.include_resources, "resources"),
+            (options.usage.is_some_and(|u| !u.resources), "task usage"),
+            (options.usage.is_some_and(|u| u.resources), "resource usage"),
         ]
         .into_iter()
         .filter_map(|(on, part)| on.then_some(part))
@@ -2522,6 +2537,35 @@ fn view_day_width(state: &AppState) -> f32 {
 /// The print or export settings with what they do not hold themselves: Page
 /// Setup's header, footer, legend, margins and scaling, and what the codes in
 /// them stand for (the file, the view, the moment of printing).
+/// What Print starts out printing: the view on screen, as Project prints
+/// the current view. A usage view prints its timephased work at the
+/// chart's timescale, a resource view the resource sheet, anything else the
+/// chart and the task table.
+fn for_view(state: &AppState, options: PrintOptions) -> PrintOptions {
+    use crate::state::ViewKind;
+    let period = crate::reporting::period_for(state.zoom);
+    match state.view {
+        ViewKind::TaskUsage => PrintOptions {
+            include_chart: false,
+            include_resources: false,
+            usage: Some(aop_core::pdf::UsagePrint { resources: false, period }),
+            ..options
+        },
+        ViewKind::ResourceUsage | ViewKind::ResourceGraph | ViewKind::ResourceAllocation => PrintOptions {
+            include_chart: false,
+            include_table: false,
+            include_resources: false,
+            usage: Some(aop_core::pdf::UsagePrint { resources: true, period }),
+            ..options
+        },
+        ViewKind::ResourceSheet | ViewKind::ResourceForm | ViewKind::TeamPlanner => {
+            PrintOptions { include_chart: false, include_table: false, include_resources: true, ..options }
+        }
+        ViewKind::TaskSheet => PrintOptions { include_chart: false, include_resources: false, ..options },
+        _ => options,
+    }
+}
+
 fn dressed(state: &AppState, options: &PrintOptions, cx: &App) -> PrintOptions {
     let mut options = options.clone();
     options.setup = crate::dialogs::page_setup::current(cx);
@@ -3936,11 +3980,29 @@ impl Backstage {
                 self.fields.default_folder.clone(),
                 cx,
             ))
-            .child(hint(
-                "There is no auto-save in this build. The title bar shows an asterisk while a plan has unsaved changes.",
+            .child(setting(
+                "Auto save every",
+                "Saves a plan that already has a file while it has unsaved changes. Untitled plans are kept by crash recovery.",
+                self.autosave_select(cx).into_any_element(),
                 cx,
             ))
             .into_any_element()
+    }
+
+    fn autosave_select(&self, cx: &mut Context<Self>) -> Select {
+        const CHOICES: [(u32, &str); 7] =
+            [(0, "Off"), (1, "1 minute"), (5, "5 minutes"), (10, "10 minutes"), (15, "15 minutes"), (20, "20 minutes"), (30, "30 minutes")];
+        let now = self.state().read(cx).autosave_minutes;
+        let label = CHOICES.iter().find(|(m, _)| *m == now).map_or("Off", |(_, l)| l);
+        let state = self.state().clone();
+        Select::new("opt-autosave", label, CHOICES.iter().map(|(_, l)| Choice::plain(*l)).collect())
+            .on_change(move |picked, _, cx| {
+                let minutes = CHOICES.iter().find(|(_, l)| *l == picked).map_or(0, |(m, _)| *m);
+                state.edit(cx, |s| {
+                    s.autosave_minutes = minutes;
+                    s.autosaved_at = None;
+                });
+            })
     }
 
     fn opt_advanced(&self, cx: &mut Context<Self>) -> AnyElement {

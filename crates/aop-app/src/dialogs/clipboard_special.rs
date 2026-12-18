@@ -48,8 +48,9 @@ pub fn pick_paste(state: &Entity<AppState>, value: &str, cx: &mut App) {
 /// clearing commands this menu always had.
 pub fn clear_menu() -> Vec<MenuOption> {
     vec![
-        MenuOption::new("clear", "Clear Formatting", "formats"),
         MenuOption::new("clear", "Clear All", "all"),
+        MenuOption::new("clear", "Clear Formatting", "formats"),
+        MenuOption::new("clear", "Clear Contents", "contents"),
         MenuOption::new("notes", "Clear Notes", "notes"),
         MenuOption::new("unlink", "Clear Hyperlinks", "hyperlinks"),
         MenuOption::new("clear", "Clear Entire Row", "row"),
@@ -64,12 +65,18 @@ pub fn clear_menu() -> Vec<MenuOption> {
 pub fn pick_clear(state: &Entity<AppState>, value: &str, cx: &mut App) {
     match value {
         "formats" => state.edit(cx, |s| s.clear_selected(Clear { formats: true, notes: false, hyperlinks: false })),
-        "all" => state.edit(cx, |s| s.clear_selected(Clear { formats: true, notes: true, hyperlinks: true })),
+        "all" => state.edit(cx, |s| {
+            if s.fill_field.is_some() {
+                s.clear_contents();
+            }
+            s.clear_selected(Clear { formats: true, notes: true, hyperlinks: true });
+        }),
+        "contents" => state.edit(cx, |s| s.clear_contents()),
         "notes" => state.edit(cx, |s| s.clear_selected(Clear { formats: false, notes: true, hyperlinks: false })),
         "hyperlinks" => state.edit(cx, |s| s.clear_selected(Clear { formats: false, notes: false, hyperlinks: true })),
         "links" => run_action(state, Action::Unlink, cx),
         "progress" => state.edit(cx, |s| s.set_percent_complete(0)),
-        "constraint" => run_action(state, Action::RespectLinks, cx),
+        "constraint" => state.edit(cx, |s| s.clear_constraints()),
         // Clearing a whole row in Project takes the task with it.
         _ => run_action(state, Action::Delete, cx),
     }
@@ -84,6 +91,29 @@ pub struct Clear {
 }
 
 impl AppState {
+    /// Clear Contents: blank the column last clicked, on every selected row.
+    pub fn clear_contents(&mut self) {
+        let Some(field) = self.fill_field else {
+            self.note("Click a cell first so Clear Contents knows which column to clear.");
+            return;
+        };
+        let rows: Vec<usize> = self.selection.clone();
+        let day = aop_core::duration::DurationUnits::of(&self.project.options).minutes_per_day;
+        self.checkpoint_unscripted();
+        match aop_core::grouping::clear_contents(&mut self.project, field, &rows, day) {
+            None => {
+                self.roll_back();
+                self.note(format!("{} cannot be cleared.", field.label()));
+            }
+            Some(0) => self.roll_back(),
+            Some(n) => {
+                self.dirty = true;
+                self.reschedule();
+                self.status = format!("Cleared {} on {n} task(s)", field.label());
+            }
+        }
+    }
+
     /// Take formatting, notes or hyperlinks off every selected task, as one
     /// edit.
     pub fn clear_selected(&mut self, what: Clear) {

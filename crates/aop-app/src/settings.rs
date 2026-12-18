@@ -56,6 +56,9 @@ pub struct Settings {
     /// Only the bindings the user has changed. Defaults are left out so a later
     /// release can improve one and have it reach anyone who never touched it.
     pub keys: crate::keymap::Keymap,
+    /// Options > Save: save a plan that has a file every this many minutes
+    /// while it has unsaved changes. Zero is off, as Project ships.
+    pub autosave_minutes: u32,
 }
 
 impl Default for Settings {
@@ -82,6 +85,7 @@ impl Default for Settings {
             ai_access: true,
             ai_always_allow: false,
             keys: crate::keymap::Keymap::default(),
+            autosave_minutes: 0,
         }
     }
 }
@@ -135,7 +139,12 @@ impl Settings {
              ai_access = {}\n\
              # Let it in without asking. Set by choosing Always allow; set it\n\
              # back to false, or press Forget in Options, to be asked again.\n\
-             ai_always_allow = {}\n",
+             ai_always_allow = {}\n\
+             \n\
+             [save]\n\
+             # Save a plan that has a file every this many minutes while it has\n\
+             # unsaved changes. 0 turns auto-save off.\n\
+             autosave_minutes = {}\n",
             self.date_format,
             self.show_timeline,
             self.show_outline_number,
@@ -150,6 +159,7 @@ impl Settings {
             self.collaborate_server,
             self.ai_access,
             self.ai_always_allow,
+            self.autosave_minutes,
         );
         self.core.to_text(&own, &self.keyboard_section())
     }
@@ -211,6 +221,9 @@ impl Settings {
         }
         settings.ai_access = values.flag("ai_access", settings.ai_access);
         settings.ai_always_allow = values.flag("ai_always_allow", settings.ai_always_allow);
+        if let Some(value) = values.text("autosave_minutes").and_then(|v| v.trim().parse().ok()) {
+            settings.autosave_minutes = value;
+        }
         settings
     }
 
@@ -288,6 +301,7 @@ mod tests {
                 keys.clear(crate::keymap::Action::Print);
                 keys
             },
+            autosave_minutes: 10,
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }
