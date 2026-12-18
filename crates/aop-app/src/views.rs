@@ -120,6 +120,8 @@ pub struct ViewHost {
     relationship: Entity<relationship::RelationshipView>,
     /// Which detail rows the usage views show under each line.
     details: Rc<Vec<Detail>>,
+    /// The Add Details panel, when open, and the detail picked in it.
+    add_details: Option<Option<Detail>>,
     /// The usage views' sideways scroll, read to draw only the timescale
     /// columns in sight.
     usage_x: ScrollHandle,
@@ -150,6 +152,7 @@ impl ViewHost {
             resource_graph: cx.new(|cx| resource_graph::ResourceGraphView::new(shared, window, cx)),
             relationship: cx.new(|cx| relationship::RelationshipView::new(shared, window, cx)),
             details: Rc::new(vec![Detail::Work]),
+            add_details: None,
             usage_x: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
@@ -1163,6 +1166,7 @@ impl ViewHost {
             .flex_col()
             .bg(c.surface)
             .child(self.detail_strip(budget, c, cx))
+            .children(self.add_details_panel(c, cx))
             .child(div().flex_1().min_h_0().child(table))
             .into_any_element()
     }
@@ -1205,14 +1209,12 @@ impl ViewHost {
                         let host = host.clone();
                         move |on, _, cx| {
                             let _ = host.update(cx, |this, cx| {
-                                let mut details: Vec<Detail> = Detail::ALL
-                                    .iter()
-                                    .copied()
-                                    .filter(|d| if *d == detail { on } else { this.details.contains(d) })
-                                    .collect();
-                                // A line with no detail under it would be a row of nothing.
-                                if details.is_empty() {
-                                    details.push(Detail::Work);
+                                // Kept in the order they were shown, as Add Details orders them.
+                                let mut details: Vec<Detail> = this.details.as_ref().clone();
+                                if on {
+                                    aop_core::view::usage::show_detail(&mut details, detail);
+                                } else {
+                                    aop_core::view::usage::hide_detail(&mut details, detail);
                                 }
                                 this.details = Rc::new(details);
                                 cx.notify();
@@ -1220,8 +1222,91 @@ impl ViewHost {
                         }
                     })
             }))
+            .child(Button::new("usage-add-details", "Add Details...").on_click(cx.listener(|this, _, _, cx| {
+                this.add_details = if this.add_details.is_some() { None } else { Some(None) };
+                cx.notify();
+            })))
             .child(div().text_color(c.ink_faint).child("Double-click a Work cell to type hours into it."))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(note))
+    }
+}
+
+impl ViewHost {
+    /// Project's Add Details dialog, as a panel under the strip: the details
+    /// not shown, the ones shown in their order, and Show, Hide and Move.
+    fn add_details_panel(&self, c: Colours, cx: &mut Context<Self>) -> Option<Div> {
+        let picked = self.add_details?;
+        let shown = self.details.clone();
+        let item = |detail: Detail, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(format!("add-detail-{}", detail.label())))
+                .px(px(6.0))
+                .py(px(2.0))
+                .cursor_pointer()
+                .when(picked == Some(detail), |row| row.bg(c.selection))
+                .hover(move |row| row.bg(c.hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.add_details = Some(Some(detail));
+                    cx.notify();
+                }))
+                .child(detail.label())
+        };
+        let list = |title: &'static str, items: Vec<AnyElement>| {
+            div()
+                .flex()
+                .flex_col()
+                .w(px(200.0))
+                .child(div().text_color(c.ink_soft).mb(px(4.0)).child(title))
+                .child(div().flex().flex_col().h(px(150.0)).overflow_hidden().border_1().border_color(c.line).children(items))
+        };
+        let available: Vec<AnyElement> =
+            Detail::ALL.iter().filter(|d| !shown.contains(d)).map(|d| item(*d, cx).into_any_element()).collect();
+        let showing: Vec<AnyElement> = shown.iter().map(|d| item(*d, cx).into_any_element()).collect();
+        let act = |id: &'static str, label: &'static str, change: fn(&mut Vec<Detail>, Detail), cx: &mut Context<Self>| {
+            Button::new(id, label).disabled(picked.is_none()).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Some(detail)) = this.add_details {
+                    let mut details = this.details.as_ref().clone();
+                    change(&mut details, detail);
+                    this.details = Rc::new(details);
+                    cx.notify();
+                }
+            }))
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(12.0))
+                .px(px(10.0))
+                .py(px(8.0))
+                .border_b_1()
+                .border_color(c.line)
+                .text_size(px(11.0))
+                .child(list("Available fields", available))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .pt(px(18.0))
+                        .child(act("add-detail-show", "Show >>", aop_core::view::usage::show_detail, cx))
+                        .child(act("add-detail-hide", "<< Hide", aop_core::view::usage::hide_detail, cx)),
+                )
+                .child(list("Show these fields", showing))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .pt(px(18.0))
+                        .child(act("add-detail-up", "Move Up", |d, x| aop_core::view::usage::move_detail(d, x, true), cx))
+                        .child(act("add-detail-down", "Move Down", |d, x| aop_core::view::usage::move_detail(d, x, false), cx))
+                        .child(Button::new("add-detail-close", "Close").on_click(cx.listener(|this, _, _, cx| {
+                            this.add_details = None;
+                            cx.notify();
+                        }))),
+                ),
+        )
     }
 }
 
@@ -1533,6 +1618,7 @@ impl ViewHost {
             .flex_col()
             .bg(c.surface)
             .child(strip)
+            .children(self.add_details_panel(c, cx))
             .child(div().flex_1().min_h_0().child(table));
         if empty {
             let rows = count.min(12) as f32;

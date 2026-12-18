@@ -479,6 +479,30 @@ pub fn cell_text(detail: Detail, value: f64, units: bool, currency: &str) -> Str
     }
 }
 
+/// Add Details > Show: the detail goes to the end of the shown list.
+pub fn show_detail(shown: &mut Vec<Detail>, detail: Detail) {
+    if !shown.contains(&detail) {
+        shown.push(detail);
+    }
+}
+
+/// Add Details > Hide. The last one stays: a line with no detail under it
+/// would be a row of nothing.
+pub fn hide_detail(shown: &mut Vec<Detail>, detail: Detail) {
+    if shown.len() > 1 {
+        shown.retain(|d| *d != detail);
+    }
+}
+
+/// Add Details > Move up or down, one place.
+pub fn move_detail(shown: &mut [Detail], detail: Detail, up: bool) {
+    let Some(at) = shown.iter().position(|d| *d == detail) else { return };
+    let to = if up { at.checked_sub(1) } else { Some(at + 1).filter(|to| *to < shown.len()) };
+    if let Some(to) = to {
+        shown.swap(at, to);
+    }
+}
+
 /// The name Project's Resource Leveling dialog gives each basis.
 pub fn basis_label(basis: LevelBasis) -> &'static str {
     match basis {
@@ -786,5 +810,23 @@ mod tests {
         assert!(matches!(lines[1], ResourceLine::Booking { resource: 0, task: 0, .. }));
         assert_eq!(lines[2], ResourceLine::UnassignedHead);
         assert_eq!(lines[3], ResourceLine::Unassigned { task: 1 });
+    }
+
+    #[test]
+    fn add_details_shows_hides_and_orders_the_rows() {
+        let mut shown = vec![Detail::Work];
+        show_detail(&mut shown, Detail::Cost);
+        show_detail(&mut shown, Detail::ActualWork);
+        show_detail(&mut shown, Detail::Cost);
+        assert_eq!(shown, [Detail::Work, Detail::Cost, Detail::ActualWork], "in the order shown, once each");
+        move_detail(&mut shown, Detail::ActualWork, true);
+        assert_eq!(shown, [Detail::Work, Detail::ActualWork, Detail::Cost]);
+        move_detail(&mut shown, Detail::Work, true);
+        move_detail(&mut shown, Detail::Cost, false);
+        assert_eq!(shown, [Detail::Work, Detail::ActualWork, Detail::Cost], "the ends stay put");
+        hide_detail(&mut shown, Detail::Work);
+        hide_detail(&mut shown, Detail::Cost);
+        hide_detail(&mut shown, Detail::ActualWork);
+        assert_eq!(shown, [Detail::ActualWork], "the last one stays");
     }
 }
