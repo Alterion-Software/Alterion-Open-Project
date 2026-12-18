@@ -305,6 +305,35 @@ impl ScriptArg for NaiveDateTime {
     }
 }
 
+/// A date typed into a Start cell: the time typed with it, or Options >
+/// Schedule's default start time when there is none, as Project does.
+pub fn typed_start(project: &crate::model::Project, input: &str) -> Option<NaiveDateTime> {
+    parse_date_at(input, project.options.default_start_time)
+}
+
+/// A date typed into a Finish cell for `row`: a milestone happens at the
+/// first working moment of its day, anything else ends at the time typed or
+/// at the default end time.
+pub fn typed_finish(project: &crate::model::Project, row: usize, input: &str) -> Option<NaiveDateTime> {
+    let date = parse_date_at(input, project.options.default_end_time)?;
+    if project.tasks.get(row).is_some_and(|t| t.is_milestone()) {
+        Some(project.calendar.next_working_instant(date.date().and_hms_opt(0, 0, 0).unwrap_or(date)))
+    } else {
+        Some(date)
+    }
+}
+
+/// `parse_date`, with `time` for a date typed without one.
+pub fn parse_date_at(input: &str, time: chrono::NaiveTime) -> Option<NaiveDateTime> {
+    let text = input.trim();
+    for format in ["%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M", "%m/%d/%Y %H:%M"] {
+        if let Ok(value) = NaiveDateTime::parse_from_str(text, format) {
+            return Some(value);
+        }
+    }
+    parse_date(text).map(|at| at.date().and_time(time))
+}
+
 /// Accepts `2026-08-17`, `17/08/2026` and `08/17/2026`, with optional time.
 ///
 /// Here rather than in the application because a command that carries a date
@@ -326,4 +355,36 @@ pub fn parse_date(input: &str) -> Option<NaiveDateTime> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod typed_date_tests {
+    use super::*;
+    use crate::model::Project;
+    use chrono::{NaiveDate, NaiveTime};
+
+    fn plan() -> Project {
+        let start = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap().and_hms_opt(8, 0, 0).unwrap();
+        let mut project = Project::blank(start);
+        project.push_task("Work", crate::MINUTES_PER_DAY);
+        project.push_task("Gate", 0);
+        project
+    }
+
+    #[test]
+    fn a_bare_date_takes_the_default_start_and_end_times() {
+        let mut project = plan();
+        project.options.default_start_time = NaiveTime::from_hms_opt(9, 0, 0).unwrap();
+        project.options.default_end_time = NaiveTime::from_hms_opt(18, 0, 0).unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 1, 7).unwrap();
+        assert_eq!(typed_start(&project, "2026-01-07"), Some(day.and_hms_opt(9, 0, 0).unwrap()));
+        assert_eq!(typed_finish(&project, 0, "2026-01-07"), Some(day.and_hms_opt(18, 0, 0).unwrap()));
+        assert_eq!(
+            typed_start(&project, "2026-01-07 13:30"),
+            Some(day.and_hms_opt(13, 30, 0).unwrap()),
+            "a typed time wins"
+        );
+        assert_eq!(typed_finish(&project, 1, "2026-01-07"), Some(day.and_hms_opt(8, 0, 0).unwrap()), "a milestone");
+        assert_eq!(typed_start(&project, "soon"), None);
+    }
 }

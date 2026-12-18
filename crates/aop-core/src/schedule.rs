@@ -831,6 +831,13 @@ fn forward_pass(
                 }
                 ConstraintType::MustFinishOn if honor => start = clock.sub(date, span),
                 ConstraintType::MustFinishOn => start = start.max(clock.sub(date, span)),
+                // The "no later than" pair holds a task back from its links
+                // only while constraints are honored. Otherwise the links win
+                // and the backward pass shows the miss as negative slack.
+                ConstraintType::StartNoLaterThan if honor => start = start.min(date),
+                ConstraintType::FinishNoLaterThan if honor => {
+                    start = start.min(clock.sub(date, span));
+                }
                 _ => {}
             }
         }
@@ -3911,6 +3918,76 @@ pub fn apply_new_task_defaults(options: &crate::parity::ProjectOptions, task: &m
     task.earned_value_method = options.default_earned_value_method;
 }
 
+/// Project Information's Finish date, for a plan scheduled from its finish:
+/// the plan is set to end on `finish` and its start becomes whatever that
+/// requires, as Project computes Start date in that mode.
+///
+/// The forward pass still runs from `start_date`, so the start is first
+/// moved far enough back that the whole plan fits before `finish` (every
+/// task is then pinned to its late dates), and afterwards set to the
+/// earliest scheduled start so the next calculation lands on the same dates.
+pub fn set_project_finish(project: &mut Project, finish: NaiveDateTime) -> Result<ScheduleReport, ScheduleError> {
+    project.schedule_from = ScheduleFrom::ProjectFinishDate;
+    let work: i64 = project.tasks.iter().map(|t| t.duration_minutes.max(0)).sum();
+    let lags: i64 = project.links.iter().map(|l| l.lag_minutes.max(0)).sum();
+    let mut days = (work + lags) / crate::MINUTES_PER_DAY * 2 + 60;
+    let mut report = None;
+    for _ in 0..6 {
+        project.finish_date = finish;
+        project.start_date = finish - chrono::Duration::days(days);
+        let done = schedule(project)?;
+        let fits = done.finish <= finish;
+        report = Some(done);
+        if fits {
+            break;
+        }
+        days *= 2;
+    }
+    let start = report.as_ref().map_or(project.start_date, |r| r.start);
+    project.start_date = start;
+    project.finish_date = finish;
+    schedule(project)
+}
+
+/// Task > Respect Links: move each manually scheduled task in `rows` to the
+/// start its links allow, as Project does. The task stays manually
+/// scheduled and its constraint is left alone; an auto scheduled task
+/// already follows its links, so it is not touched. Returns how many tasks
+/// moved.
+pub fn respect_links(project: &mut Project, rows: &[usize]) -> usize {
+    let manual: Vec<usize> = rows
+        .iter()
+        .copied()
+        .filter(|&row| project.tasks.get(row).is_some_and(|t| t.mode == TaskMode::Manual))
+        .collect();
+    if manual.is_empty() {
+        return 0;
+    }
+    // Where the links would put each task, found by scheduling a copy in
+    // which those tasks are auto scheduled with nothing else holding them.
+    let mut trial = project.clone();
+    for &row in &manual {
+        let task = &mut trial.tasks[row];
+        task.mode = TaskMode::Auto;
+        task.constraint = ConstraintType::AsSoonAsPossible;
+        task.constraint_date = None;
+        task.manual_start = None;
+    }
+    if schedule(&mut trial).is_err() {
+        return 0;
+    }
+    let mut moved = 0;
+    for &row in &manual {
+        let wanted = trial.tasks[row].scheduled.start;
+        let task = &mut project.tasks[row];
+        if task.manual_start != Some(wanted) {
+            task.manual_start = Some(wanted);
+            moved += 1;
+        }
+    }
+    moved
+}
+
 /// Give a resource just created the plan's default standard and overtime
 /// rates, Project's Advanced options for new resources.
 pub fn apply_new_resource_defaults(options: &crate::parity::ProjectOptions, resource: &mut crate::model::Resource) {
@@ -4049,6 +4126,106 @@ mod option_tests {
         project.tasks[1].constraint_date = Some(at(9, 8));
         schedule(&mut project).unwrap();
         assert_eq!(project.tasks[1].scheduled.start, at(9, 8));
+    }
+
+    #[test]
+    fn a_start_no_later_than_holds_the_task_back_only_when_honored() {
+        let mut project = plan(&[2, 2], true);
+        project.tasks[1].constraint = ConstraintType::StartNoLaterThan;
+        project.tasks[1].constraint_date = Some(at(6, 8));
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(6, 8), "honored: the date wins over the link");
+
+        project.options.honor_constraints = false;
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(7, 8), "the link wins");
+        assert!(project.tasks[1].scheduled.total_slack_minutes < 0);
+
+        // A date after the link's has nothing to hold back.
+        project.options.honor_constraints = true;
+        project.tasks[1].constraint_date = Some(at(9, 8));
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(7, 8));
+        assert!(project.tasks[1].scheduled.total_slack_minutes >= 0);
+    }
+
+    #[test]
+    fn a_finish_no_later_than_holds_the_task_back_only_when_honored() {
+        let mut project = plan(&[2, 2], true);
+        project.tasks[1].constraint = ConstraintType::FinishNoLaterThan;
+        project.tasks[1].constraint_date = Some(at(7, 17));
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.finish, at(7, 17));
+        assert_eq!(project.tasks[1].scheduled.start, at(6, 8));
+
+        project.options.honor_constraints = false;
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.finish, at(8, 17));
+        assert!(project.tasks[1].scheduled.total_slack_minutes < 0);
+    }
+
+    #[test]
+    fn respect_links_moves_a_manual_task_and_keeps_it_manual() {
+        let mut project = plan(&[2, 2], true);
+        project.tasks[1].mode = TaskMode::Manual;
+        project.tasks[1].manual_start = Some(at(5, 8));
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(5, 8), "sits where it was put");
+
+        assert_eq!(respect_links(&mut project, &[0, 1]), 1, "only the manual task moves");
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].mode, TaskMode::Manual);
+        assert_eq!(project.tasks[1].scheduled.start, at(7, 8));
+        assert_eq!(respect_links(&mut project, &[1]), 0, "already there");
+    }
+
+    #[test]
+    fn as_late_as_possible_finishes_with_the_plan() {
+        let mut project = plan(&[2, 4], false);
+        project.tasks[0].constraint = ConstraintType::AsLateAsPossible;
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[0].scheduled.start, at(7, 8));
+        assert_eq!(project.tasks[0].scheduled.finish, at(8, 17));
+        assert_eq!(project.tasks[1].scheduled.start, at(5, 8));
+    }
+
+    #[test]
+    fn a_start_to_finish_link_ends_the_successor_where_the_predecessor_begins() {
+        let mut project = plan(&[2, 1], false);
+        project.tasks[0].constraint = ConstraintType::StartNoEarlierThan;
+        project.tasks[0].constraint_date = Some(at(7, 8));
+        let (from, to) = (project.tasks[0].id, project.tasks[1].id);
+        project.links.push(Link { kind: LinkType::SF, ..Link::finish_to_start(from, to) });
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.start, at(6, 8));
+        assert_eq!(project.tasks[1].scheduled.finish, at(6, 17));
+    }
+
+    #[test]
+    fn a_plan_scheduled_from_its_finish_ends_on_that_date() {
+        let mut project = plan(&[2, 2], true);
+        project.schedule_from = ScheduleFrom::ProjectFinishDate;
+        project.finish_date = at(16, 17);
+        schedule(&mut project).unwrap();
+        assert_eq!(project.tasks[1].scheduled.finish, at(16, 17));
+        assert_eq!(project.tasks[1].scheduled.start, at(15, 8));
+        assert_eq!(project.tasks[0].scheduled.start, at(13, 8));
+        assert_eq!(project.finish_date, at(16, 17));
+    }
+
+    #[test]
+    fn setting_the_finish_date_works_out_the_start_and_holds_on_recalculation() {
+        let mut project = plan(&[2, 2], true);
+        // Earlier than the plan could end if it kept its Monday start.
+        let report = set_project_finish(&mut project, at(6, 17)).unwrap();
+        assert_eq!(report.finish, at(6, 17));
+        assert_eq!(project.tasks[1].scheduled.finish, at(6, 17));
+        assert_eq!(project.tasks[0].scheduled.start, project.start_date);
+        assert!(project.start_date < at(5, 8), "the start moved back to make room");
+
+        let again = schedule(&mut project).unwrap();
+        assert_eq!(again.finish, at(6, 17));
+        assert_eq!(again.start, report.start);
     }
 
     #[test]

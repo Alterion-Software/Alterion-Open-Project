@@ -283,14 +283,8 @@ impl<'a> Session<'a> {
             }
             Cmd::RespectLinks {} => {
                 self.require_selection(&name)?;
-                for row in self.ordered_selection() {
-                    if let Some(task) = self.project.tasks.get_mut(row) {
-                        task.mode = TaskMode::Auto;
-                        task.constraint = ConstraintType::AsSoonAsPossible;
-                        task.constraint_date = None;
-                        task.manual_start = None;
-                    }
-                }
+                let rows = self.ordered_selection();
+                crate::schedule::respect_links(self.project, &rows);
             }
             // Which cell the fill starts from is the desktop's last click.
             Cmd::FillDown { .. } => return Err(ReplayError::Unsupported(name)),
@@ -451,7 +445,7 @@ impl<'a> Session<'a> {
                 task.estimated = estimated;
             }
             Field::Start => {
-                let date = super::parse_date(value).ok_or_else(|| format!("{value} is not a date"))?;
+                let date = super::arg::typed_start(self.project, value).ok_or_else(|| format!("{value} is not a date"))?;
                 let task = &mut self.project.tasks[row];
                 task.constraint = ConstraintType::StartNoEarlierThan;
                 task.constraint_date = Some(date);
@@ -460,14 +454,8 @@ impl<'a> Session<'a> {
                 }
             }
             Field::Finish => {
-                let date = super::parse_date(value).ok_or_else(|| format!("{value} is not a date"))?;
-                let pinned = if self.project.tasks[row].is_milestone() {
-                    self.project
-                        .calendar
-                        .next_working_instant(date.date().and_hms_opt(0, 0, 0).unwrap_or(date))
-                } else {
-                    date.date().and_hms_opt(17, 0, 0).unwrap_or(date)
-                };
+                let pinned =
+                    super::arg::typed_finish(self.project, row, value).ok_or_else(|| format!("{value} is not a date"))?;
                 let task = &mut self.project.tasks[row];
                 task.constraint = ConstraintType::FinishNoEarlierThan;
                 task.constraint_date = Some(pinned);

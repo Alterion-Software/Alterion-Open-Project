@@ -27,7 +27,7 @@ mod arg;
 pub mod replay;
 pub mod script;
 
-pub use arg::{parse_date, ResourceField, Row, RowError, ScriptArg};
+pub use arg::{parse_date, parse_date_at, typed_finish, typed_start, ResourceField, Row, RowError, ScriptArg};
 
 use chrono::NaiveDateTime;
 
