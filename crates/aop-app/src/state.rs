@@ -1330,6 +1330,10 @@ pub struct AppState {
     pub autosave_minutes: u32,
     /// When auto-save last wrote, or when it was last armed.
     pub autosaved_at: Option<web_time::Instant>,
+    /// A workbook or delimited file picked from Open, waiting for the Import
+    /// page to read it and show the mapping, as Project's Open runs the
+    /// Import Wizard for those files.
+    pub import_request: Option<PathBuf>,
     /// View > Zoom > Entire Project or Selected Tasks, waiting for the
     /// window, which knows how wide the chart is, to carry it out.
     pub zoom_request: Option<ZoomRequest>,
@@ -1748,6 +1752,7 @@ impl AppState {
             task_info_tab: None,
             autosave_minutes: 0,
             autosaved_at: None,
+            import_request: None,
             zoom_request: None,
             macro_depth: 0,
             reschedule_owed: false,
@@ -5485,6 +5490,10 @@ impl AppState {
                 self.note("Closed the project");
             }
             PendingAction::NewFromTemplate(id) => self.new_from_template(&id),
+            PendingAction::Open(path) if is_spreadsheet(&path) => {
+                self.import_request = Some(path);
+                self.backstage = Some(BackstagePage::Import);
+            }
             PendingAction::Open(path) => self.open_any(path),
             PendingAction::AdoptImport => self.adopt_import(),
         }
@@ -8008,6 +8017,13 @@ impl Default for AppState {
     }
 }
 
+/// Whether a file is one Open hands to the Import page's mapping rather
+/// than reading straight in.
+pub fn is_spreadsheet(path: &std::path::Path) -> bool {
+    let extension = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    matches!(extension.as_str(), "xlsx" | "xlsm" | "xls" | "ods" | "csv" | "txt")
+}
+
 /// Start with whatever file the command line names.
 ///
 /// This is how a desktop file association arrives: the system runs the binary
@@ -9579,6 +9595,17 @@ mod tests {
             ),
             "the question is asked, and remembers which plan it was asked about"
         );
+    }
+
+    #[test]
+    fn opening_a_workbook_goes_to_the_import_mapping() {
+        let mut state = AppState::new();
+        let book = PathBuf::from("/home/ada/plans/tracker.xlsx");
+        state.guard(PendingAction::Open(book.clone()));
+        assert_eq!(state.import_request.as_ref(), Some(&book), "handed to the Import page");
+        assert_eq!(state.backstage, Some(BackstagePage::Import));
+        assert!(is_spreadsheet(std::path::Path::new("x.CSV")));
+        assert!(!is_spreadsheet(std::path::Path::new("x.mpp")));
     }
 
     #[test]

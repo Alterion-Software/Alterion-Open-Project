@@ -5180,6 +5180,13 @@ impl Render for Backstage {
             }
             self.enter(page, cx);
         }
+        // A workbook picked from Open lands here with its mapping showing,
+        // whether or not this page was already up.
+        if page == BackstagePage::Import
+            && let Some(path) = self.state().update(cx, |s, _| s.import_request.take())
+        {
+            self.choose_spreadsheet(path);
+        }
         if page == BackstagePage::Options && self.options_page != Some(options_page) {
             self.options_page = Some(options_page);
             self.interceptor = None;
