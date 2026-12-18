@@ -604,6 +604,7 @@ dependencies = [
  "alterion-fs",
  "alterion-mpp-parser",
  "calamine",
+ "cfb 0.14.0",
  "chrono",
  "flate2",
  "pdf-writer",

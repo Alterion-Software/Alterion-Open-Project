@@ -26,11 +26,15 @@ pub fn open(path: &Path) -> Result<Project, ImportError> {
     // plain filesystem problem it is rather than as a parsing failure.
     alterion_fs::metadata(path)?;
 
-    #[cfg(target_family = "wasm")]
-    let plan = mpp::read_bytes(&alterion_fs::read(path)?).map_err(|e| ImportError::Mpp(e.to_string()))?;
-    #[cfg(not(target_family = "wasm"))]
-    let plan = mpp::read(path).map_err(|e| ImportError::Mpp(e.to_string()))?;
-    Ok(assemble(plan, path))
+    open_bytes(&alterion_fs::read(path)?, path)
+}
+
+/// Read an `.mpp` already in memory; `path` names the plan when the file
+/// has no title.
+pub fn open_bytes(bytes: &[u8], path: &Path) -> Result<Project, ImportError> {
+    let plan = mpp::read_bytes(bytes).map_err(|e| ImportError::Mpp(e.to_string()))?;
+    let extras = crate::mpp_extras::extract(bytes);
+    Ok(assemble_with(plan, path, extras.as_ref()))
 }
 
 fn link_from(kind: mpp::LinkKind) -> LinkType {
@@ -116,7 +120,14 @@ fn baseline_from(saved: &mpp::Baseline) -> Option<Baseline> {
     })
 }
 
+#[cfg(test)]
 fn assemble(plan: mpp::Plan, path: &Path) -> Project {
+    assemble_with(plan, path, None)
+}
+
+/// Map the file's tables onto a plan, then put back what a plan saved here
+/// carried in its extra stream (`mpp_extras`).
+fn assemble_with(plan: mpp::Plan, path: &Path, extras: Option<&serde_json::Value>) -> Project {
     let start = plan.properties.start.unwrap_or_else(|| {
         chrono::NaiveDate::from_ymd_opt(2026, 1, 5)
             .unwrap()
@@ -267,6 +278,9 @@ fn assemble(plan: mpp::Plan, path: &Path) -> Project {
     }
 
     project.start_date = project.calendar.next_working_instant(project.start_date);
+    if let Some(extras) = extras {
+        crate::mpp_extras::apply(&mut project, extras, &uid_to_id, &resource_ids);
+    }
     project
 }
 

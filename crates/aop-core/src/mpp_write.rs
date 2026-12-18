@@ -5,8 +5,8 @@
 //! `mpp`: it maps the plan onto the crate's model. Work, costs, rates,
 //! baselines and the spare fields' values go into the file; what the crate
 //! does not carry (hyperlinks, the names and lookup lists of spare fields,
-//! formatting, views) is not saved, so an `.mpp` is an export, not a
-//! replacement for the plan's own file.
+//! formatting, views) goes into a stream of its own (`mpp_extras`), which
+//! Project ignores and this application reads back.
 
 use std::path::Path;
 
@@ -23,10 +23,16 @@ use crate::parity::AccrueAt;
 /// The path is used exactly as given. A template (`.mpt`) is the same
 /// compound file as a plan, so saving one is this call with that extension.
 pub fn save(project: &Project, path: &Path) -> Result<(), mpp::MppError> {
-    #[cfg(target_family = "wasm")]
-    return alterion_fs::write(path, mpp::to_bytes(&plan(project))?).map_err(mpp::MppError::from);
-    #[cfg(not(target_family = "wasm"))]
-    mpp::write(&plan(project), path)
+    alterion_fs::write(path, to_bytes(project)?).map_err(mpp::MppError::from)
+}
+
+/// The `.mpp` as bytes: Project's tables, plus the stream of views,
+/// formatting, field definitions and hyperlinks (`mpp_extras`) that Project
+/// skips and this application reads back.
+pub fn to_bytes(project: &Project) -> Result<Vec<u8>, mpp::MppError> {
+    let bytes = mpp::to_bytes(&plan(project))?;
+    let extras = crate::mpp_extras::extras(project, uid);
+    crate::mpp_extras::embed(bytes, &extras).map_err(mpp::MppError::from)
 }
 
 fn accrual(accrue: AccrueAt) -> mpp::Accrual {

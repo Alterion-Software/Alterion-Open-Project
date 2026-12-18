@@ -9,6 +9,9 @@ license.workspace = true
 alterion-fs = { path = "../../../alterion-open-app-shell/crates/alterion-fs" }
 alterion-mpp-parser.workspace = true
 calamine = "0.39"
+# The compound file an .mpp is, to add and read the stream of what the
+# .mpp tables do not carry (`mpp_extras.rs`).
+cfb = "0.14.0"
 chrono.workspace = true
 flate2 = "1.1.9"
 pdf-writer = "0.15.0"

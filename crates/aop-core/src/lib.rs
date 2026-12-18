@@ -30,6 +30,7 @@ pub mod leveling;
 pub mod model;
 pub mod mpp;
 pub mod mpp_write;
+pub mod mpp_extras;
 pub mod parity;
 pub mod patch;
 pub mod mspdi;
