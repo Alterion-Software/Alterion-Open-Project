@@ -347,6 +347,10 @@ impl Timescale {
         use LabelFormat as L;
         use TimeUnit as U;
         let (middle, bottom) = match zoom {
+            "Hours" => (Tier::new(U::Days, L::WeekdayDayMonth), Tier::new(U::Hours, L::Hour12)),
+            "Thirds of Months" => (Tier::new(U::Months, L::MonthYear), Tier::new(U::ThirdsOfMonths, L::Third)),
+            "Half Years" => (Tier::new(U::Years, L::Year), Tier::new(U::HalfYears, L::Half)),
+            "Years" => (Tier::new(U::Years, L::Year), Tier::new(U::Years, L::Year)),
             "Weeks" => (Tier::new(U::Months, L::MonthYear), Tier::new(U::Weeks, L::DayOfMonth)),
             "Months" => (Tier::new(U::Quarters, L::QuarterYear), Tier::new(U::Months, L::MonthShort)),
             "Quarters" => (Tier::new(U::Years, L::Year), Tier::new(U::Quarters, L::Quarter)),
@@ -357,7 +361,8 @@ impl Timescale {
         // grid, and a heading is supposed to read as one bar.
         let bottom = Tier { tick_lines: false, ..bottom };
         Timescale {
-            tiers: 2,
+            // A year over years says it twice; Years is the one-tier preset.
+            tiers: if zoom == "Years" { 1 } else { 2 },
             top: Tier::new(U::Years, L::Year),
             middle,
             bottom,
