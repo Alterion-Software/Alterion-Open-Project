@@ -382,6 +382,38 @@ pub fn fill_down(project: &mut Project, field: Field, rows: &[usize]) -> usize {
     changed
 }
 
+/// Task > Clear > Clear Contents: put one column of the selected rows back to
+/// what a new task holds. Name, notes, resources, deadline, fixed cost and
+/// progress go empty; a duration goes back to Project's "1 day?". Summary
+/// rows are skipped, as with Fill Down. Returns how many rows changed, or
+/// `None` when the column is not one Clear Contents can reach.
+pub fn clear_contents(project: &mut Project, field: Field, rows: &[usize], day_minutes: i64) -> Option<usize> {
+    let blank = match field {
+        Field::Name => FillValue::Name(String::new()),
+        Field::Duration => FillValue::Duration { minutes: day_minutes, estimated: true },
+        Field::ResourceNames => FillValue::Assignments(Vec::new()),
+        Field::PercentComplete => FillValue::PercentComplete(0),
+        Field::FixedCost => FillValue::FixedCost(0.0),
+        Field::Deadline => FillValue::Deadline(None),
+        Field::Notes => FillValue::Notes(String::new()),
+        _ => return None,
+    };
+    let mut changed = 0;
+    let mut seen = Vec::new();
+    for &index in rows {
+        if seen.contains(&index) || project.is_summary(index) {
+            continue;
+        }
+        seen.push(index);
+        if let Some(task) = project.tasks.get_mut(index)
+            && write(task, &blank)
+        {
+            changed += 1;
+        }
+    }
+    Some(changed)
+}
+
 fn read(task: &Task, field: Field) -> Option<FillValue> {
     match field {
         Field::Name => Some(FillValue::Name(task.name.clone())),
@@ -458,6 +490,24 @@ mod tests {
 
     fn blank() -> Project {
         Project::blank(moment(2026, 8, 17))
+    }
+
+    #[test]
+    fn clear_contents_blanks_one_column_and_counts_what_changed() {
+        let mut project = blank();
+        let a = leaf(&mut project, "A", 3, 8, 0.0);
+        let b = leaf(&mut project, "B", 2, 8, 0.0);
+        project.tasks[a].notes = "keep me?".into();
+        assert_eq!(clear_contents(&mut project, Field::Notes, &[a, b, a], MINUTES_PER_DAY), Some(1));
+        assert!(project.tasks[a].notes.is_empty());
+
+        assert_eq!(clear_contents(&mut project, Field::Duration, &[a, b], MINUTES_PER_DAY), Some(2));
+        assert_eq!(project.tasks[b].duration_minutes, MINUTES_PER_DAY);
+        assert!(project.tasks[b].estimated, "back to 1 day?");
+
+        assert_eq!(clear_contents(&mut project, Field::Name, &[b], MINUTES_PER_DAY), Some(1));
+        assert_eq!(project.tasks[b].name, "");
+        assert_eq!(clear_contents(&mut project, Field::Start, &[b], MINUTES_PER_DAY), None);
     }
 
     #[test]

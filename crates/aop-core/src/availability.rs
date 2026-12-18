@@ -125,6 +125,29 @@ pub fn overallocations(project: &Project, basis: LevelBasis) -> Vec<OverloadPeri
     Load::build(project, &calendars).overloads(project, basis)
 }
 
+/// Resource > Next Overallocation: the first row after `after` (or from the
+/// top) whose work overlaps one of its resources' overallocated periods,
+/// wrapping round to the top. `None` when nothing is overallocated.
+pub fn next_overallocated_row(project: &Project, after: Option<usize>, basis: LevelBasis) -> Option<usize> {
+    let periods = overallocations(project, basis);
+    if periods.is_empty() {
+        return None;
+    }
+    let hits = |row: usize| {
+        let task = &project.tasks[row];
+        task.active
+            && !project.is_summary(row)
+            && task.assignments.iter().any(|a| {
+                periods.iter().any(|p| {
+                    p.resource == a.resource && p.start < task.scheduled.finish && task.scheduled.start < p.end
+                })
+            })
+    };
+    let rows = 0..project.tasks.len();
+    let from = after.map_or(0, |row| row + 1);
+    rows.clone().filter(|&row| row >= from).find(|&row| hits(row)).or_else(|| rows.into_iter().find(|&row| hits(row)))
+}
+
 /// A stretch of one row's work for one resource.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Booking {
@@ -462,6 +485,25 @@ mod tests {
         assert_eq!(minute.len(), 6);
         assert_eq!(minute[0].start, at(2026, 8, 19, 8));
         assert_eq!(minute[5].end, at(2026, 8, 21, 17));
+    }
+
+    #[test]
+    fn next_overallocation_steps_through_the_clashing_rows_and_wraps() {
+        let mut project = Project::blank(at(2026, 8, 17, 8));
+        let ana = project.add_resource("Ana");
+        project.push_task("Alone", MINUTES_PER_DAY);
+        project.push_task("Clash A", MINUTES_PER_DAY);
+        project.push_task("Clash B", MINUTES_PER_DAY);
+        assign(&mut project, 1, ana, 1.0);
+        assign(&mut project, 2, ana, 1.0);
+        let _ = crate::schedule(&mut project);
+        assert_eq!(next_overallocated_row(&project, None, LevelBasis::Day), Some(1));
+        assert_eq!(next_overallocated_row(&project, Some(1), LevelBasis::Day), Some(2));
+        assert_eq!(next_overallocated_row(&project, Some(2), LevelBasis::Day), Some(1), "wraps");
+
+        project.tasks[2].assignments.clear();
+        let _ = crate::schedule(&mut project);
+        assert_eq!(next_overallocated_row(&project, None, LevelBasis::Day), None);
     }
 
     /// Half of Ana all Monday, plus all of her for the first two hours.
