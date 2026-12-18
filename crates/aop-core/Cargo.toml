@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 # std::fs on the desktop; a disk kept in IndexedDB in the browser build.
-alterion-fs = { path = "../../../shell-web/crates/alterion-fs" }
+alterion-fs = { path = "../../../alterion-open-app-shell/crates/alterion-fs" }
 alterion-mpp-parser.workspace = true
 calamine = "0.39"
 chrono.workspace = true

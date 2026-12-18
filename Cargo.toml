@@ -57,6 +57,6 @@ strip = true
 # on, beside this repository. Drop this when a release stops needing it.
 [patch.crates-io]
 alterion-mpp-parser = { path = "../crates/alterion-mpp-parser" }
-gpui-macros = { path = "../shell-web/vendor/gpui-macros" }
-gpui = { path = "../shell-web/vendor/gpui" }
-gpui_platform_linux = { path = "../shell-web/vendor/gpui_platform_linux" }
+gpui-macros = { path = "../alterion-open-app-shell/vendor/gpui-macros" }
+gpui = { path = "../alterion-open-app-shell/vendor/gpui" }
+gpui_platform_linux = { path = "../alterion-open-app-shell/vendor/gpui_platform_linux" }

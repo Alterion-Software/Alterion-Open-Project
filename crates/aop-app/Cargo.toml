@@ -13,13 +13,13 @@ path = "src/main.rs"
 
 [dependencies]
 # std::fs on the desktop; a disk kept in IndexedDB in the browser build.
-alterion-fs = { path = "../../../shell-web/crates/alterion-fs" }
+alterion-fs = { path = "../../../alterion-open-app-shell/crates/alterion-fs" }
 aop-core = { version = "1.0.9-beta", path = "../aop-core" }
 # The shared base of the Alterion applications: window chrome, theme, controls,
 # the ribbon and File menu frames, the account, updates, handoff, recovery,
 # settings and the launcher. Beside this repository, by path. `collab` for the
 # collaboration bookkeeping in the log, `mcp` for the assistant's endpoint.
-alterion-open-app-shell = { path = "../../../shell-web/crates/alterion-open-app-shell", features = ["collab", "mcp"] }
+alterion-open-app-shell = { path = "../../../alterion-open-app-shell/crates/alterion-open-app-shell", features = ["collab", "mcp"] }
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -37,7 +37,7 @@ gpui = "0.3.0"
 # ever appears.
 gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland", "x11"] }
 # ureq on the desktop, the browser's own client in a wasm build.
-ureq = { package = "alterion-web-ureq", path = "../../../shell-web/crates/alterion-web-ureq" }
+ureq = { package = "alterion-web-ureq", path = "../../../alterion-open-app-shell/crates/alterion-web-ureq" }
 sha2 = "0.11.0"
 # std::time::Instant and SystemTime on the desktop (re-exported, the same
 # types); the browser's clock in a wasm build, where std's panics.
