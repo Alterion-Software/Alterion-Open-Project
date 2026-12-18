@@ -101,9 +101,10 @@ impl Render for ContextMenuHost {
             .border_color(c.line)
             .rounded(px(5.0))
             .shadow(cx.theme().shadow())
-            .flex()
-            .flex_col()
-            .children(rows.out);
+            // The rows sit in their own column inside the scroller. As direct flex children of
+            // a box with a max height they would shrink to fit instead of scrolling, and a
+            // shrunk row (the title, with its overflow hidden) shows its text cut in half.
+            .child(div().flex().flex_col().children(rows.out));
 
         let toolbar = match menu {
             ContextMenu::Task { row, .. } => Some(mini_toolbar(&state, row, c, cx)),
