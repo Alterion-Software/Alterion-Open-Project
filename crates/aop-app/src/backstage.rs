@@ -1549,7 +1549,7 @@ impl Backstage {
             Paperwork::Export => "export-include",
         };
         let usage = options.usage;
-        let rows: [(&'static str, bool, Flip); 6] = [
+        let rows: [(&'static str, bool, Flip); 8] = [
             ("Gantt chart", options.include_chart, |o| o.include_chart = !o.include_chart),
             ("Task table", options.include_table, |o| o.include_table = !o.include_table),
             ("Resource sheet", options.include_resources, |o| o.include_resources = !o.include_resources),
@@ -1563,6 +1563,18 @@ impl Backstage {
                 o.usage = match o.usage {
                     Some(u) if u.resources => None,
                     _ => Some(aop_core::pdf::UsagePrint { resources: true, period: aop_core::earned_value::Period::Week }),
+                }
+            }),
+            ("Network diagram", matches!(options.view, Some(aop_core::pdf::ViewPrint::Network { .. })), |o| {
+                o.view = match o.view {
+                    Some(aop_core::pdf::ViewPrint::Network { .. }) => None,
+                    _ => Some(aop_core::pdf::ViewPrint::Network { descriptive: false }),
+                }
+            }),
+            ("Calendar", matches!(options.view, Some(aop_core::pdf::ViewPrint::Calendar)), |o| {
+                o.view = match o.view {
+                    Some(aop_core::pdf::ViewPrint::Calendar) => None,
+                    _ => Some(aop_core::pdf::ViewPrint::Calendar),
                 }
             }),
             ("Mark the critical path", options.show_critical, |o| o.show_critical = !o.show_critical),
@@ -1580,7 +1592,11 @@ impl Backstage {
                 cx,
             ));
         }
-        let empty = !(options.include_chart || options.include_table || options.include_resources || options.usage.is_some());
+        let empty = !(options.include_chart
+            || options.include_table
+            || options.include_resources
+            || options.usage.is_some()
+            || options.view.is_some());
         list.when(empty, |list| {
             list.child(
                 div()
@@ -1894,6 +1910,9 @@ impl Backstage {
             (options.include_resources, "resources"),
             (options.usage.is_some_and(|u| !u.resources), "task usage"),
             (options.usage.is_some_and(|u| u.resources), "resource usage"),
+            (matches!(options.view, Some(aop_core::pdf::ViewPrint::Network { .. })), "network diagram"),
+            (matches!(options.view, Some(aop_core::pdf::ViewPrint::Calendar)), "calendar"),
+            (matches!(options.view, Some(aop_core::pdf::ViewPrint::Report { .. })), "report"),
         ]
         .into_iter()
         .filter_map(|(on, part)| on.then_some(part))
@@ -2562,6 +2581,27 @@ fn for_view(state: &AppState, options: PrintOptions) -> PrintOptions {
             PrintOptions { include_chart: false, include_table: false, include_resources: true, ..options }
         }
         ViewKind::TaskSheet => PrintOptions { include_chart: false, include_resources: false, ..options },
+        ViewKind::NetworkDiagram | ViewKind::DescriptiveNetwork => PrintOptions {
+            include_chart: false,
+            include_table: false,
+            include_resources: false,
+            view: Some(aop_core::pdf::ViewPrint::Network { descriptive: state.view == ViewKind::DescriptiveNetwork }),
+            ..options
+        },
+        ViewKind::CalendarView => PrintOptions {
+            include_chart: false,
+            include_table: false,
+            include_resources: false,
+            view: Some(aop_core::pdf::ViewPrint::Calendar),
+            ..options
+        },
+        ViewKind::Report => PrintOptions {
+            include_chart: false,
+            include_table: false,
+            include_resources: false,
+            view: Some(aop_core::pdf::ViewPrint::Report { kind: state.report_page, period }),
+            ..options
+        },
         _ => options,
     }
 }

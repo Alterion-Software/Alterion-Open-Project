@@ -14,6 +14,9 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str};
 
 use crate::model::Project;
+
+mod views;
+pub use views::ViewPrint;
 use crate::{format_duration_with, format_work};
 
 /// Which way round the paper goes.
@@ -317,6 +320,8 @@ pub struct PrintOptions {
     /// or Resource Usage: names down the side, one column per period, as
     /// many pages across as the periods need.
     pub usage: Option<UsagePrint>,
+    /// The Network Diagram, the Calendar or a report, after the rest.
+    pub view: Option<ViewPrint>,
     /// Draw the critical path in its own colour.
     pub show_critical: bool,
     /// Which pages to produce, one based and inclusive. None means all of
@@ -343,6 +348,7 @@ impl Default for PrintOptions {
             include_table: true,
             include_resources: true,
             usage: None,
+            view: None,
             show_critical: false,
             // Every page, which is what almost every print wants.
             pages: None,
@@ -996,6 +1002,12 @@ fn compose(project: &Project, options: &PrintOptions, frame: &Frame, scale: f32)
         sheets.extend(usage_pages(project, usage, &plain).into_iter().map(|body| Sheet { kind: Kind::Plain, body }));
     }
 
+    if let Some(view) = options.view {
+        sheets.extend(
+            views::pages(project, view, &plain, options.show_critical).into_iter().map(|body| Sheet { kind: Kind::Plain, body }),
+        );
+    }
+
     if options.setup.notes {
         sheets.extend(
             notes_pages(project, &plain).into_iter().map(|body| Sheet { kind: Kind::Plain, body }),
@@ -1545,6 +1557,34 @@ mod tests {
         project.resources.clear();
         let bytes = render(&project, &PrintOptions::default());
         assert!(bytes.starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn the_network_diagram_calendar_and_reports_print() {
+        let project = plan();
+        let only = |view| PrintOptions {
+            include_chart: false,
+            include_table: false,
+            include_resources: false,
+            view: Some(view),
+            ..PrintOptions::default()
+        };
+        let empty = render(&project, &PrintOptions { view: None, ..only(ViewPrint::Calendar) });
+        for (view, says) in [
+            (ViewPrint::Network { descriptive: false }, "Network Diagram"),
+            (ViewPrint::Calendar, "Calendar"),
+            (
+                ViewPrint::Report {
+                    kind: crate::view::report::ReportKind::ProjectOverview,
+                    period: crate::earned_value::Period::Week,
+                },
+                "Project Overview report",
+            ),
+        ] {
+            let bytes = render(&project, &only(view));
+            assert!(bytes.len() > empty.len(), "{says} adds pages");
+            assert!(String::from_utf8_lossy(&bytes).contains(says), "{says}");
+        }
     }
 
     #[test]
