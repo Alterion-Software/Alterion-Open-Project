@@ -13,6 +13,8 @@
 //! silently rewritten. The two roll-up options are how they ask for it, and
 //! `RollUp` carries them.
 
+use chrono::NaiveDateTime;
+
 use crate::model::{Baseline, Project, Task};
 use crate::parity::{InterimPlan, BASELINE_COUNT, INTERIM_COUNT};
 
@@ -294,6 +296,73 @@ fn roll_up_summaries(project: &mut Project, slot: usize, roll: &[bool], parent: 
     }
 }
 
+/// Project Information > Statistics: the plan's start and finish, duration,
+/// work and cost as scheduled now, as baselined, as done so far and as left,
+/// laid out the way Project's Project Statistics dialog lays them out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectStatistics {
+    pub current: (NaiveDateTime, NaiveDateTime),
+    pub baseline: Option<(NaiveDateTime, NaiveDateTime)>,
+    pub actual: (Option<NaiveDateTime>, Option<NaiveDateTime>),
+    /// Start and finish variance in working minutes, when there is a baseline.
+    pub variance: Option<(i64, i64)>,
+    /// Duration, work (both minutes) and cost, each as current, baseline,
+    /// actual and remaining.
+    pub duration: [i64; 4],
+    pub work: [i64; 4],
+    pub cost: [f64; 4],
+    pub percent_complete: u8,
+    pub work_complete: u8,
+}
+
+pub fn statistics(project: &Project) -> ProjectStatistics {
+    let leaves: Vec<&Task> =
+        (0..project.tasks.len()).filter(|&i| !project.is_summary(i)).map(|i| &project.tasks[i]).collect();
+    let calendar = &project.calendar;
+    let start = leaves.iter().map(|t| t.scheduled.start).min().unwrap_or(project.start_date);
+    let finish = leaves.iter().map(|t| t.scheduled.finish).max().unwrap_or(start).max(start);
+    let span = |a: NaiveDateTime, b: NaiveDateTime| calendar.work_minutes_between(a, b);
+    let duration = span(start, finish);
+
+    let baselined: Vec<Baseline> = leaves.iter().filter_map(|t| t.baselines[0]).collect();
+    let baseline = (!baselined.is_empty()).then(|| {
+        let from = baselined.iter().map(|b| b.start).min().unwrap_or(start);
+        let to = baselined.iter().map(|b| b.finish).max().unwrap_or(from).max(from);
+        (from, to)
+    });
+    let signed = |a: NaiveDateTime, b: NaiveDateTime| if b >= a { span(a, b) } else { -span(b, a) };
+    let variance = baseline.map(|(from, to)| (signed(from, start), signed(to, finish)));
+
+    let actual_start = leaves.iter().filter_map(|t| t.actual_start).min();
+    let done = !leaves.is_empty() && leaves.iter().all(|t| t.actual_finish.is_some());
+    let actual_finish = if done { leaves.iter().filter_map(|t| t.actual_finish).max() } else { None };
+
+    let percent = project.percent_complete();
+    let actual_duration = duration * percent as i64 / 100;
+    let base_duration = baseline.map_or(0, |(a, b)| span(a, b));
+
+    let work = project.total_work_minutes();
+    let actual_work: i64 = leaves.iter().map(|t| t.reported_actual_work_minutes()).sum();
+    let remaining_work: i64 = leaves.iter().map(|t| t.remaining_work()).sum();
+    let base_work: i64 = baselined.iter().map(|b| b.work_minutes).sum();
+
+    let cost = project.total_cost();
+    let actual_cost: f64 = leaves.iter().map(|t| t.reported_actual_cost()).sum();
+    let base_cost: f64 = baselined.iter().map(|b| b.cost).sum();
+
+    ProjectStatistics {
+        current: (start, finish),
+        baseline,
+        actual: (actual_start, actual_finish),
+        variance,
+        duration: [duration, base_duration, actual_duration, (duration - actual_duration).max(0)],
+        work: [work, base_work, actual_work, remaining_work],
+        cost: [cost, base_cost, actual_cost, (cost - actual_cost).max(0.0)],
+        percent_complete: percent,
+        work_complete: if work > 0 { ((actual_work * 100) / work).clamp(0, 100) as u8 } else { 0 },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,5 +515,26 @@ mod tests {
         assert_eq!(b.work_minutes, 0, "nobody is assigned");
         // C has not moved.
         assert_eq!(variances(&project, 3, 5).unwrap().finish_minutes, 0);
+    }
+
+    #[test]
+    fn statistics_read_current_baseline_actual_and_remaining() {
+        let mut project = plan();
+        let before = statistics(&project);
+        assert_eq!(before.baseline, None, "no baseline yet");
+        assert_eq!(before.current.0, at(17, 8));
+        assert_eq!(before.duration[0], 5 * 480, "A then B, with C alongside");
+        set_baseline(&mut project, 0, Scope::EntireProject, RollUp::default());
+        // Half of C done, and A stretched by a day.
+        project.tasks[3].percent_complete = 50;
+        project.tasks[1].duration_minutes = 3 * 480;
+        schedule(&mut project).unwrap();
+        let after = statistics(&project);
+        assert_eq!(after.baseline, Some((at(17, 8), at(21, 17))));
+        assert_eq!(after.variance, Some((0, 480)), "finishes a working day late");
+        assert_eq!(after.duration[1], 5 * 480);
+        assert_eq!(after.cost[1], 500.0, "the baselined fixed costs");
+        assert!(after.percent_complete > 0 && after.percent_complete < 100);
+        assert_eq!(after.actual.1, None, "not finished");
     }
 }

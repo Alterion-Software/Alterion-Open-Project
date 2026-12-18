@@ -298,6 +298,13 @@ pub fn expand(template: &str, project: &Project, stamp: &Stamp, page: u32, pages
     out
 }
 
+/// Which usage view to print, and at what timescale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsagePrint {
+    pub resources: bool,
+    pub period: crate::earned_value::Period,
+}
+
 /// What to put in the document.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrintOptions {
@@ -306,6 +313,10 @@ pub struct PrintOptions {
     pub include_chart: bool,
     pub include_table: bool,
     pub include_resources: bool,
+    /// A usage view's timephased work, printed as Project prints Task Usage
+    /// or Resource Usage: names down the side, one column per period, as
+    /// many pages across as the periods need.
+    pub usage: Option<UsagePrint>,
     /// Draw the critical path in its own colour.
     pub show_critical: bool,
     /// Which pages to produce, one based and inclusive. None means all of
@@ -331,6 +342,7 @@ impl Default for PrintOptions {
             include_chart: true,
             include_table: true,
             include_resources: true,
+            usage: None,
             show_critical: false,
             // Every page, which is what almost every print wants.
             pages: None,
@@ -980,6 +992,10 @@ fn compose(project: &Project, options: &PrintOptions, frame: &Frame, scale: f32)
         sheets.push(Sheet { kind: Kind::Plain, body: resource_page(project, &plain) });
     }
 
+    if let Some(usage) = options.usage {
+        sheets.extend(usage_pages(project, usage, &plain).into_iter().map(|body| Sheet { kind: Kind::Plain, body }));
+    }
+
     if options.setup.notes {
         sheets.extend(
             notes_pages(project, &plain).into_iter().map(|body| Sheet { kind: Kind::Plain, body }),
@@ -1318,6 +1334,73 @@ fn resource_page(project: &Project, layout: &Layout) -> Vec<u8> {
     content.finish().to_vec()
 }
 
+/// The usage view's pages: one line per task (or resource) with its work in
+/// each period, cut into pages down by lines and across by periods.
+fn usage_pages(project: &Project, usage: UsagePrint, layout: &Layout) -> Vec<Vec<u8>> {
+    use crate::view::usage::{Detail, Key, Phasing, cell_text, column_label};
+    let phasing = Phasing::build(project, usage.period, crate::availability::LevelBasis::Day);
+    let lines: Vec<(String, Key, bool)> = if usage.resources {
+        project
+            .resources
+            .iter()
+            .map(|r| (r.name.clone(), Key::Resource(r.id), r.kind == crate::model::ResourceKind::Material))
+            .collect()
+    } else {
+        project
+            .tasks
+            .iter()
+            .enumerate()
+            .map(|(row, t)| (format!("{}{}", "  ".repeat(t.outline_level as usize), t.name), Key::Task(row), false))
+            .collect()
+    };
+    let periods = phasing.periods.len();
+    if lines.is_empty() || periods == 0 {
+        return Vec::new();
+    }
+    let name_w = 150.0_f32.min(layout.width * 0.35);
+    let column_w = 54.0;
+    let per_page = (((layout.width - name_w) / column_w).floor() as usize).max(1);
+    let title = if usage.resources { "Resource Usage" } else { "Task Usage" };
+    let mut pages = Vec::new();
+    let down = lines.chunks(layout.rows_per_page(TABLE_HEAD));
+    let down_count = down.len();
+    for (d, chunk) in lines.chunks(layout.rows_per_page(TABLE_HEAD)).enumerate() {
+        for first in (0..periods).step_by(per_page) {
+            let last = (first + per_page).min(periods);
+            let mut content = Content::new();
+            let subtitle = format!(
+                "{title}, work by {} (page {} of {} down)",
+                usage.period.label().to_lowercase(),
+                d + 1,
+                down_count
+            );
+            let mut y = masthead(&mut content, layout, &project.name, &subtitle);
+            y -= 14.0;
+            filled_rect(&mut content, ink::BAND, 0.0, y - 12.0, layout.width, 14.0);
+            text(&mut content, Name(b"F2"), 6.5, ink::SOFT, 3.0, y - 8.0, if usage.resources { "Resource Name" } else { "Task Name" });
+            for (n, column) in (first..last).enumerate() {
+                let x = name_w + n as f32 * column_w;
+                let label = column_label(usage.period, phasing.periods[column]);
+                text(&mut content, Name(b"F2"), 6.5, ink::SOFT, x + 3.0, y - 8.0, &fit(&label, 6.5, column_w - 6.0));
+            }
+            y -= 14.0;
+            for (name, key, units) in chunk {
+                let values = phasing.values(project, *key, Detail::Work);
+                text(&mut content, Name(b"F1"), 7.0, ink::TEXT, 3.0, y - 8.0, &fit(name, 7.0, name_w - 6.0));
+                for (n, column) in (first..last).enumerate() {
+                    let value = values.get(column).copied().unwrap_or(0.0);
+                    let cell = cell_text(Detail::Work, value, *units, &project.currency_symbol);
+                    let x = name_w + n as f32 * column_w;
+                    text(&mut content, Name(b"F1"), 7.0, ink::TEXT, x + 3.0, y - 8.0, &cell);
+                }
+                y -= layout.row_h;
+            }
+            pages.push(content.finish().to_vec());
+        }
+    }
+    pages
+}
+
 /// Break text into lines no wider than `width`, at spaces where it can and
 /// mid-word where one word is wider than the line. Line breaks already in the
 /// text are kept.
@@ -1462,6 +1545,29 @@ mod tests {
         project.resources.clear();
         let bytes = render(&project, &PrintOptions::default());
         assert!(bytes.starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn a_usage_view_prints_its_own_pages() {
+        let project = plan();
+        let without = render(&project, &PrintOptions::default());
+        for resources in [false, true] {
+            let usage = UsagePrint { resources, period: crate::earned_value::Period::Week };
+            let with = render(&project, &PrintOptions { usage: Some(usage), ..PrintOptions::default() });
+            assert!(with.len() > without.len(), "the usage pages add to the document");
+            let only = render(
+                &project,
+                &PrintOptions {
+                    include_chart: false,
+                    include_table: false,
+                    include_resources: false,
+                    usage: Some(usage),
+                    ..PrintOptions::default()
+                },
+            );
+            assert!(only.starts_with(b"%PDF-"));
+            assert!(String::from_utf8_lossy(&only).contains(if resources { "Resource Usage" } else { "Task Usage" }));
+        }
     }
 
     #[test]
