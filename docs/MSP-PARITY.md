@@ -1,6 +1,6 @@
 # Microsoft Project Professional parity audit: Alterion Open Project
 
-Audit date: 2026-12-15. Read-only. Target: Project Professional 2021 desktop (perpetual). Re-verified against the code after packages P1 to P12 and the integration pass (same date): status cells below are current.
+Audit date: 2026-12-15. Read-only. Target: Project Professional 2021 desktop (perpetual). Re-verified against the code after packages P1 to P12 and the integration pass (same date). Re-audited again on 2026-12-18 by reading the code behind each Done claim rather than the doc: see "Re-audit 2026-12-18" below for the claims that were wrong and what changed. Status cells below are current as of that date. This file remains the single parity document; no separate FEATURES.md supersedes it.
 Project for the web, Project Online/Server and the subscription-only agile boards are out of scope (marked N/A where they appear).
 
 Sources for the MSP inventory: Microsoft's own support and learn pages for Project desktop (ribbon reference, "Available views", "Available tables", "Available filters", built-in reports, Options dialog pages, Task/Resource/Assignment Information) plus product knowledge of Project 2021. One support.microsoft.com page fetched during the audit returned 404 (Microsoft has been moving Project docs), so names follow the shipping product.
@@ -23,7 +23,7 @@ Backstage pages: `aop-app/src/state.rs` `BackstagePage` = Home, Info, New, Open,
 | MSP item | Status | Evidence / what is missing |
 |---|---|---|
 | Info: project statistics card | Done | `backstage.rs` `info()`: tasks, milestones, summary, cost, work, baseline, overallocated |
-| Info: Project Information / Advanced Properties (title, subject, manager, keywords, category) | Partial | `model.rs` Project now has subject/manager/keywords/priority (read and written by MSPDI, `&[Subject]`/`&[Keywords]` codes in `pdf.rs`), but no dialog edits them (`dialogs.rs ProjectForm` = name, start, schedule from, status date). No category, hyperlink base |
+| Info: Project Information / Advanced Properties (title, subject, manager, keywords, category) | Done | `dialogs.rs project_information` Advanced Properties: subject, author, manager, company, category, keywords, comments, hyperlink base (`model.rs` Project). Category is read and written by MSPDI; MSPDI has no Keywords element |
 | Info: Organizer | Done | `aop-core/src/organizer.rs`, `dialogs/organizer.rs` (views, reports, macros, tables, filters, calendars, groups, fields; other side defaults to `Global.aprj`). Opened from Project > Insert and More Tables/Views, not from File > Info |
 | Info: Manage Accounts / Open in Project Online | N/A | |
 | New: blank project | Done | `new_page`, "Start from nothing" |
@@ -35,7 +35,7 @@ Backstage pages: `aop-app/src/state.rs` `BackstagePage` = Home, Info, New, Open,
 | Open .xml (MSPDI) | Done | `aop-core/src/mspdi.rs` incl. ExtendedAttributes, outline codes, WBS masks, calendars, rates, availability, contours, interims, baselines, timephased read |
 | Open .mpt (template) | Done | `persist.rs IMPORTED_EXTENSIONS` includes mpt; read as an `.mpp` compound file (`mspdi.rs open`) and opened as an import (untitled) |
 | Open .mpx | Done | `aop-core/src/persist/mpx.rs` (`from_mpx`), in `IMPORTED_EXTENSIONS` |
-| Open .xlsx/.xls/.ods | Done | `persist.rs` IMPORTED_EXTENSIONS, `sheet.rs` heading-row/column/date-order mapping wizard |
+| Open .xlsx/.xls/.ods | Partial | File > Open guesses the heading row and opens directly (`persist.rs open_any`); the mapping wizard (`sheet.rs`) runs only from File > Import. Corrected 2026-12-18: was marked Done |
 | Open .csv/.txt | Done | `IMPORTED_EXTENSIONS` has csv/txt; `persist.rs open_any` and `state.rs open_any` route them through the spreadsheet import (`excel.rs`, `sheet.rs`) |
 | Save / Save As (native format) | Done | `.aprj`, overwrite confirm (`Dialog::ConfirmOverwrite`) |
 | Save As template (.mpt equivalent) | Done | Export page "Project template (.mpt)" (`backstage.rs Format::Template`, `export_mpp` with `templates::scrub` clearing what Save As Template clears) |
@@ -46,11 +46,11 @@ Backstage pages: `aop-app/src/state.rs` `BackstagePage` = Home, Info, New, Open,
 | Save As Excel / CSV / text | Done | `excel.rs`, Export page (xlsx, csv) |
 | Save to SharePoint / Project Online | N/A | Alterion has its own cloud sync instead (see section 15) |
 | Password protection / encryption on save | Missing | No password in `persist.rs` |
-| Auto-save every N minutes | Partial | `backstage.rs`: "There is no auto-save in this build"; crash recovery exists (`recovery.rs`, `Dialog::Recover`) |
+| Auto-save every N minutes | Done | File > Options > Save "Auto save every" Off/1 to 30 minutes (`backstage.rs autosave_select`, `settings.rs autosave_minutes`); `state.rs autosave_due/autosave` saves a dirty .aprj plan on a 20 s timer in `workspace.rs`. Crash recovery as before (`recovery.rs`) |
 | Print (printer, copies, pages, paper, orientation, margins) | Done | `backstage.rs print_page`: printer list (PDF as a destination), copies, page range, dates from/to, paper, orientation, margins (`pdf.rs PrintOptions`, `PageSetup`) |
 | Page Setup: header, footer, legend, view tab | Done | `dialogs/page_setup.rs`, `pdf.rs PageSetup` (header/footer bands with `&[...]` codes, legend placement and text, View tab); kept per view and saved with the plan (`views/persisted.rs`) |
 | Page Setup: scaling, fit to N pages wide/tall | Done | `pdf.rs Scaling::{AdjustTo, FitTo}` |
-| Print any view (usage, network, calendar, reports) | Missing | Print still renders only the Gantt chart, task table and resource sheet (`pdf.rs PrintOptions include_chart/table/resources`) |
+| Print any view (usage, network, calendar, reports) | Partial | Print starts from the view on screen (`backstage.rs for_view`): Gantt variants print chart and table, Task Sheet the table, resource views the resource sheet, Task Usage and Resource Usage a timephased grid (`pdf.rs usage_pages`). Network Diagram, Calendar and reports do not print |
 | Print preview | Done | Print page previews the document's own pages with Page, Width and Pages zooms (`backstage.rs Zoom`); covers what Print covers (see row above) |
 | Share: email, sync with SharePoint | N/A | |
 | Export: Create PDF/XPS, Save project as file | Partial | PDF, html, xlsx, csv, xml, mpp, mpt (`backstage.rs Format`). No XPS |
@@ -72,7 +72,7 @@ Backstage pages: `aop-app/src/state.rs` `BackstagePage` = Home, Info, New, Open,
 | Schedule: 0% / 25% / 50% / 75% / 100% Complete | Done | Inside "Mark on Track" menu (`set_percent_complete`) |
 | Schedule: Mark on Track (actuals up to status date) | Done | `dialogs/tracking.rs mark_on_track`: `update_project` with `complete_through` the status date for the selection |
 | Schedule: Update Tasks dialog | Done | `dialogs/tracking.rs UpdateTasksDialog`: % complete, actual and remaining duration, actual start and finish |
-| Schedule: Respect Links | Done | `Action::RespectLinks` |
+| Schedule: Respect Links | Done | `aop-core/src/schedule.rs respect_links`: moves manual tasks to the link-driven date and keeps them manual. Corrected 2026-12-18: it used to force Auto, ASAP and clear constraints |
 | Schedule: Inactivate | Done | `Action::ToggleActive`, `Task.active` |
 | Schedule: Link / Unlink | Done | `Action::Link/Unlink` |
 | Schedule: Indent / Outdent | Done | in Move menu and keymap |
@@ -87,13 +87,13 @@ Backstage pages: `aop-app/src/state.rs` `BackstagePage` = Home, Info, New, Open,
 | Insert: Summary, Milestone | Done | |
 | Insert: Deliverable | Done | Deliverable button inserts a milestone (`ribbon.rs` task tab, `Action::InsertMilestone`); MSP deliverables are SharePoint-backed |
 | Properties: Information | Done | see Task Information (section 8) |
-| Properties: Notes | Done | opens Task Information Notes |
+| Properties: Notes | Done | opens Task Information on its Notes tab (`state.rs open_task_notes`). Corrected 2026-12-18: it opened the General tab |
 | Properties: Details (split Task Form) | Done | `views/forms.rs toggle_details` opens the Details pane (Task Form) under the view |
 | Properties: Add to Timeline | Done | `views/gantt_format.rs add_to_timeline` toggles `Task.on_timeline`; `gantt.rs` timeline draws flagged tasks |
 | Editing: Scroll to Task | Done | |
 | Editing: Find, Replace | Done | `find_replace.rs`, `Dialog::FindReplace` |
 | Editing: Go To (F5, by ID or date) | Done | `dialogs/tracking.rs GoToDialog` (ID, date), `Action::GoTo` on F5 (`keymap.rs`), Find menu row |
-| Editing: Clear (All, Formats, Contents, Notes, Hyperlinks, Entire Row) | Done | `clipboard_special.rs clear_menu`/`pick_clear`: formatting, all, notes, hyperlinks, entire row, plus links, progress, constraint |
+| Editing: Clear (All, Formats, Contents, Notes, Hyperlinks, Entire Row) | Done | `dialogs/clipboard_special.rs clear_menu`/`pick_clear`, `aop-core/src/grouping.rs clear_contents`. Corrected 2026-12-18: Clear Contents was missing, Clear All left contents, and "Clear constraint" ran Respect Links |
 | Editing: Fill (down) | Done | `grouping.rs fill_down` |
 
 ## 3. Resource tab
@@ -101,7 +101,7 @@ Backstage pages: `aop-app/src/state.rs` `BackstagePage` = Home, Info, New, Open,
 | Group / command | Status | Evidence / what is missing |
 |---|---|---|
 | View: Team Planner split button | Done | |
-| Assignments: Assign Resources (assign, remove, units, cost) | Partial | `dialogs.rs assign_resources`: click a row to book/unbook, add resource. Columns are name, group, rate only; no units or cost in the dialog, no Replace, no Graphs, no filter/availability options |
+| Assignments: Assign Resources (assign, remove, units, cost) | Partial | `dialogs.rs assign_resources`: tick, name, group, rate, Units (25 to 300%), Cost, Replace with. No Graphs, no filter or availability options |
 | Assignments: Resource Pool: Share Resources | Done | `dialogs/pool.rs ShareResourcesDialog`, `aop-core/src/pool.rs share` (own resources or pool, pool or sharer takes precedence) |
 | Assignments: Update Resource Pool, Refresh Resource Pool | Done | `pool.rs update`/`refresh`, `dialogs/pool.rs pool_menu`; pool refreshed on open (integration pass, `state.rs` open path) |
 | Insert: Add Resources: Work, Material, Cost | Done | `ResourceKind::{Work,Material,Cost}` |
@@ -112,7 +112,7 @@ Backstage pages: `aop-app/src/state.rs` `BackstagePage` = Home, Info, New, Open,
 | Level: Level Selection, Level Resource, Level All | Done | `aop-core/src/leveling.rs` |
 | Level: Leveling Options | Done | `dialogs/leveling.rs` (basis, range, order, slack, manual, splits, individual assignments, clear first) |
 | Level: Clear Leveling | Done | `Dialog::ClearLeveling` |
-| Level: Next Overallocation | Done | |
+| Level: Next Overallocation | Done | `aop-core/src/availability.rs next_overallocated_row`, `state.rs next_overallocation`. Corrected 2026-12-18: it never stepped and switched to the Resource Sheet |
 
 ## 4. Report tab
 
@@ -146,8 +146,8 @@ Reports engine: `aop-core/src/reports.rs`; pages: `aop-app/src/reporting.rs`, `v
 | Group / command | Status | Evidence / what is missing |
 |---|---|---|
 | Insert: Subproject | Done | `aop-core/src/subproject.rs`: copied or linked (`insert_linked`, read-only option), refreshed on open (`refresh_all`), saved back with the master (`save_linked`), expand reloads (`set_expanded`); open/save wiring is the integration pass |
-| Properties: Project Information | Partial | `dialogs.rs project_information`: name, start, schedule from, status date, calendar, statistics. No current date, priority, finish date or subject/manager edits (fields exist in `model.rs`) |
-| Properties: Custom Fields | Done | `dialogs/fields.rs` (rename, lookup, rollup, indicators, formula) |
+| Properties: Project Information | Done | `dialogs.rs project_information`: name, start or finish (by schedule from; `schedule.rs set_project_finish`), current date, status date, priority, calendar, Advanced Properties, Statistics button (`Dialog::ProjectStatistics`, `baselines.rs statistics`) |
+| Properties: Custom Fields | Partial | `dialogs/fields.rs` (rename, lookup, rollup, indicators, formula) for task fields only: no Task/Resource switch. Corrected 2026-12-18: section 8 already said Partial |
 | Properties: Links Between Projects | Done | `Dialog::LinksBetweenProjects`, plus External Dependencies (extra) |
 | Properties: WBS Define Code, Renumber | Done | `outline_code.rs set_wbs_code/renumber_wbs`, `Dialog::WbsCode` |
 | Properties: Change Working Time | Done | `dialogs/calendar.rs`: recurring exceptions, dated work weeks, a resource's own working week; see section 8 |
@@ -166,18 +166,18 @@ Reports engine: `aop-core/src/reports.rs`; pages: `aop-app/src/reporting.rs`, `v
 | Task Views: Gantt Chart, Task Usage, Network Diagram, Calendar, Other Views | Done | `ribbon.rs task_view_options`: Gantt variants (Detail, Leveling, Multiple Baselines, Bar/Milestone Rollup), Descriptive Network, Relationship Diagram, Task Form, Task Entry, More Views... (`Dialog::Views`, `dialogs/tables.rs`) |
 | Resource Views: Team Planner, Resource Usage, Resource Sheet, Other Views | Done | `ribbon.rs resource_view_options`: Resource Graph (`views/resource_graph.rs`), Resource Form, Resource Allocation, More Views... |
 | Data: Sort (by Start, Finish, Priority, Cost, ID, Sort By dialog) | Done | `dialogs/sorting.rs sort_menu`: Start, Finish, Priority, Cost, ID, Sort By... Sort is a view sort (`set_view_sort`); `renumber_by` only on "Permanently renumber" |
-| Data: Outline (Show Level 1 to 9, All Subtasks, Hide Subtasks) | Done | `dialogs/sorting.rs outline_menu`: All Subtasks, Collapse all, Level 1 to 9 (`show_outline_level`) |
+| Data: Outline (Show Level 1 to 9, All Subtasks, Hide Subtasks) | Done | `dialogs/sorting.rs outline_menu`: All Subtasks, Hide Subtasks, Collapse all, Level 1 to 9. Corrected 2026-12-18: Hide Subtasks was not on the menu |
 | Data: Tables (Entry, Cost, Work, ... More Tables) | Done | `dialogs/tables.rs tables_menu`: task and resource lists, Reset, Save Fields as a New Table, More Tables. Built-ins in `aop-core/src/tables.rs built_in_tables` |
 | Data: Highlight | Done | `filter_options(.., true)` |
 | Data: Filter (built-ins, New Filter, More Filters, AutoFilter, Display AutoFilter) | Done | Task filters `filters.rs BuiltIn` (30), resource filters `ResourceFilter` (10) on resource views, AutoFilter header dropdowns (`grid.rs autofilter`). No Display AutoFilter toggle: always shown |
 | Data: Group By (built-ins, New Group, More Groups) | Partial | 12 built-in task groups (`filters.rs BUILT_IN_GROUPS`, `built_in_group`) plus resource groups on resource views, custom, More Groups. Missing: group intervals (`grouping.rs`: "Bands are exact values, never intervals") |
-| Zoom: Timescale dropdown (Hours to Years) | Partial | Dropdown is still `Zoom` Days/Weeks/Months/Quarters. Hours, Thirds of Months, Half Years and Years only through the Timescale dialog |
+| Zoom: Timescale dropdown (Hours to Years) | Done | `state.rs Zoom` has Hours, Days, Weeks, Thirds of Months, Months, Quarters, Half Years, Years, each from `barstyle/timescale.rs Timescale::preset` |
 | Zoom: Timescale dialog (tiers, units, labels, count, non-working time shading) | Done | `dialogs/timescale.rs`, `aop-core/src/barstyle/timescale.rs`: 1 to 3 tiers, Minutes to Years, label formats, count, align, fiscal, size %, non-working draw and colour; header grows with tiers |
-| Zoom: Zoom In/Out, Entire Project, Selected Tasks | Done | |
+| Zoom: Zoom In/Out, Entire Project, Selected Tasks | Done | `state.rs zoom_to_fit/zoom_to_selection/fit_zoom`, scrolled in `workspace.rs after_state_changed`. Corrected 2026-12-18: Selected Tasks only re-selected and Entire Project only picked a unit |
 | Split View: Timeline | Done | `gantt.rs TimelineBand` |
 | Split View: Details (choose any bottom-pane view) | Partial | `views/forms.rs Lower`: bottom pane holds Task/Resource forms or Leveling Gantt; View Definition details builds combinations. Missing: any view in the bottom pane (e.g. Task Usage, Resource Graph) |
 | Window: New Window, Switch Windows, Arrange All, Hide/Unhide | Partial | `workspace/windows.rs window_menu`: New Window, Switch Windows, Arrange All, Hide, Unhide. A second window shows only the table and chart and has no ribbon of its own |
-| Macros: View Macros, Record Macro, Pause | Done | `macros/` with own command language (`macros/cmd.rs`, `script.rs`) |
+| Macros: View Macros, Record Macro, Pause | Done | `macros/manager.rs MacrosDialog` (run, edit script, delete), `state.rs toggle_recording_pause`. Corrected 2026-12-18: View Macros and Pause were missing |
 | Macros: Visual Basic editor, macro security | Partial | Macro security in `macros/security.rs` (`Dialog::MacroSecurity`, three of Project's four levels). No VBA editor: macros use the app's own language |
 | Extra: History and Sync, Sync Now, Pull, Check Server | Done (extra) | `versions.rs`, `cloud/` |
 
@@ -187,7 +187,7 @@ Alterion's `format_tab` (`aop-app/src/ribbon.rs`) shows the Gantt groups for eve
 
 | Item | Status | Evidence / what is missing |
 |---|---|---|
-| Gantt Format: Text Styles (by item type) | Done | `Dialog::TextStyles`, `textstyle.rs` |
+| Gantt Format: Text Styles (by item type) | Partial | `Dialog::TextStyles`, `textstyle.rs`; saved with the plan (`views/persisted.rs text_styles`). Row and Column headings are not drawn with their style and bar text ignores the styles. Corrected 2026-12-18: was Done, and styles were not saved |
 | Gantt Format: Gridlines dialog (line type, colour, interval per line) | Done | `dialogs/gridlines.rs`, `barstyle.rs Gridlines/LineSpec` (type, colour, every-n interval with own type and colour) |
 | Gantt Format: Layout (link style, date format on bars, bar height, round bars, show splits, draw bars with exact dates) | Done | `dialogs.rs fn layout`: link style, bar date format, bar height, always roll up, show splits, round to days (`barstyle.rs GanttLayout`) |
 | Columns: Insert Column (field picker) | Done | `Dialog::InsertColumn` |
@@ -204,7 +204,7 @@ Alterion's `format_tab` (`aop-app/src/ribbon.rs`) shows the Gantt groups for eve
 | Show/Hide: Summary Tasks | Done | `ribbon.rs` "Summary Tasks" check (`hides_summary_tasks`, `ShowOptions.hide_summary_tasks`) |
 | Drawings: Drawing tools | Done | `aop-core/src/draw.rs`, `Dialog::FormatDrawing` |
 | Progress Lines (Gridlines > Progress Lines dialog) | Done | `dialogs/gridlines.rs` Progress Lines, `barstyle/progress.rs`, drawn in `gantt.rs` |
-| Task Usage / Resource Usage Format: Details (Work, Actual Work, Cumulative Work, Overallocation, Cost, Remaining Availability, Baseline Work, Add Details dialog) | Done | `usage.rs Detail` = Work, Act. Work, Cumulative Work, Overtime, Baseline Work, Cost, Actual Cost, Baseline Cost, Overallocation, Remaining Availability; tick strip above the grid (`views.rs detail_strip`), not on the ribbon |
+| Task Usage / Resource Usage Format: Details (Work, Actual Work, Cumulative Work, Overallocation, Cost, Remaining Availability, Baseline Work, Add Details dialog) | Partial | `usage.rs Detail` = Work, Act. Work, Cumulative Work, Overtime, Baseline Work, Cost, Actual Cost, Baseline Cost, Overallocation, Remaining Availability; tick strip above the grid (`views.rs detail_strip`), not on the ribbon. No Add Details dialog: the strip is the only way to pick details. Corrected 2026-12-18: was Done |
 | Network Diagram Format: Box Styles, Box, Layout, Collapse Boxes, show/hide fields | Partial | `view_format.rs` Network rows: summary tasks, progress marks, link labels, Collapse Boxes, rectilinear or straight links; drag one box onto another to link (`views.rs`). Missing: Box Styles (fields and shapes per box), manual box positions |
 | Calendar Format: Bar Styles, Layout, Timescale | Partial | `view_format.rs` Calendar rows: Month, Week, two-week range, summary tasks, bar text; week start from options. Missing: Bar Styles per task type, Timescale dialog |
 | Team Planner Format: Prevent Overallocations, Show unassigned, Task Path | Partial | Prevent Overallocations (`view_format.rs`, levels on turn-on); Unassigned band always shown (`views.rs team_layout`). Missing: Show Unassigned toggle, Task Path |
@@ -218,7 +218,7 @@ Dialog enum: `aop-app/src/state.rs:646`. Renderers: `dialogs.rs`, `dialogs/*.rs`
 
 | Dialog | Status | Evidence / what is missing |
 |---|---|---|
-| Task Information: General (name, duration, estimated, % complete, priority, start, finish, mode, inactive, hide bar, rollup) | Done | `dialogs.rs` General has Inactive, Hide Task Bar and Rollup (`TaskForm.active/hide_bar/rollup`) besides the earlier fields |
+| Task Information: General (name, duration, estimated, % complete, priority, start, finish, mode, inactive, hide bar, rollup) | Done | `dialogs.rs` General tab: editable Start and Finish (typed dates set SNET/FNET, or move a manual task) and the Estimated box (`apply_task`). Corrected 2026-12-18: Start and Finish were read-only and there was no Estimated box |
 | Task Information: Predecessors (type, lag, ID) | Done | plus Successors tab (extra) |
 | Task Information: Resources (units, cost, Assignment Information link) | Done | |
 | Task Information: Advanced (constraint, deadline, task type, effort driven, calendar, ignore resource calendars, WBS, earned value method, mark as milestone) | Done | `dialogs.rs` Advanced adds Earned Value Method and Mark Task as Milestone (`marked_milestone`) |
@@ -231,7 +231,7 @@ Dialog enum: `aop-app/src/state.rs:646`. Renderers: `dialogs.rs`, `dialogs/*.rs`
 | Assignment Information: General (work, units, contour, start, finish, cost rate table, cost) | Partial | `dialogs/assignment.rs`: work, units, contour, delay, rate table, overtime. Missing: assignment booking type; Start/Finish are the task's, read only |
 | Assignment Information: Tracking (actual work, actual start/finish, % work complete) | Partial | `dialogs/assignment.rs` Tracking: actual work, actual cost, remaining, % work complete. Missing: per-assignment actual start/finish (the task's are shown read only) |
 | Assignment Information: Notes | Done | `dialogs/assignment.rs` Notes tab (`Task::assignment_notes`) |
-| Project Information (plus Statistics) | Partial | see section 5 |
+| Project Information (plus Statistics) | Done | see section 5 |
 | Change Working Time: calendars, create new, base on, exceptions, work weeks | Done | `dialogs/calendar.rs`: recurring exceptions (`ExceptionRecurrence`, `RecurrencePattern`), dated work weeks (`week_slot`), a resource's own working week |
 | Change Working Time: Options (default start/end time, hours per day/week, days per month) | Done | On Options > Schedule (`project_options.rs` default start/end time, `minutes_per_day`, per week, days per month), wired into duration parsing and display by the integration pass. No Options button inside Change Working Time |
 | Options (all pages) | Partial | see section 9 |
@@ -248,16 +248,16 @@ Dialog enum: `aop-app/src/state.rs:646`. Renderers: `dialogs.rs`, `dialogs/*.rs`
 | Filter Definition / More Filters | Done | `filter_dialogs.rs` |
 | Group Definition / More Groups | Done | `filter_dialogs.rs` |
 | Sort By (three keys, renumber permanently) | Done | `dialogs/sorting.rs SortByDialog`, `renumber_by` |
-| Table Definition / More Tables | Done | `dialogs/tables.rs` (column align, wrap, lock first column) |
+| Table Definition / More Tables | Partial | `dialogs/tables.rs` (column align, wrap, lock first column). Lock first column is stored but no renderer reads it; the resource sheet ignores align title and header wrap. Corrected 2026-12-18 |
 | View Definition / More Views (single and combination) | Done | `dialogs/tables.rs` View Definition (show in menu, highlight filter); combinations from `ViewDefinition::details` (`views/forms.rs`) |
 | Bar Styles | Done | see section 7 |
-| Text Styles | Done | |
+| Text Styles | Partial | see section 7 |
 | Gridlines | Done | `dialogs/gridlines.rs` |
 | Layout | Done | `dialogs.rs fn layout` |
 | Timescale | Done | `dialogs/timescale.rs` |
 | Field Settings (title, alignment, width, wrap) | Done | `taskdialogs.rs` |
 | Page Setup | Done | `dialogs/page_setup.rs`, `pdf.rs PageSetup`: Page (scaling, first page number), Margins and borders, Header/Footer, Legend, View; kept per view and saved with the plan |
-| Print | Partial | `backstage.rs print_page` (printer, copies, pages, dates, paper, orientation, margins). Prints only the Gantt chart, task table and resource sheet, not every view |
+| Print | Partial | `backstage.rs print_page` (printer, copies, pages, dates, paper, orientation, margins). Prints the view on screen for Gantt, sheet and usage views; not Network Diagram, Calendar or reports |
 | Insert Project (subproject) | Done | `aop-core/src/subproject.rs` linked or copied, Read only, refresh on open, save back on save, expand reloads |
 | Share Resources (resource pool) | Done | `dialogs/pool.rs ShareResourcesDialog`, `aop-core/src/pool.rs`; Update and Refresh pool, refresh on open |
 | Compare Project Versions | Done | `dialogs/compare.rs CompareProjectsDialog` over `compare.rs`. Paths are typed (no native file picker) |
@@ -265,10 +265,10 @@ Dialog enum: `aop-app/src/state.rs:646`. Renderers: `dialogs.rs`, `dialogs/*.rs`
 | Spelling | Done | |
 | AutoCorrect | Done | `dialogs/autocorrect.rs`, Options > Proofing; applied to task and resource names |
 | Recurring Task Information | Done | |
-| Assign Resources | Partial | no Replace, no Graphs |
+| Assign Resources | Partial | no Graphs, no filter or availability options |
 | Find / Replace | Done | |
 | Go To | Done | `dialogs/tracking.rs GoToDialog` (F5, by ID or date) |
-| Macros / Record Macro | Done | own language; VBA Missing |
+| Macros / Record Macro | Done | own language, View Macros dialog (`macros/manager.rs`); VBA Missing |
 | Customize Ribbon, Quick Access Toolbar | Partial | Quick Access Toolbar fully customisable (`Dialog::CustomizeQat`). Customize Ribbon only collapses the ribbon; `backstage.rs` says adding and removing ribbon commands "is not available in this build" |
 | Paste Special | Partial | `dialogs/clipboard_special.rs`: Project data or text; Copy Picture. Missing: Paste Link (OLE), paste as picture |
 | Hyperlink (insert/edit) | Done | `dialogs/hyperlink.rs`, `Task::hyperlink`, `Resource::hyperlink`, Ctrl+K |
@@ -284,7 +284,7 @@ Dialog enum: `aop-app/src/state.rs:646`. Renderers: `dialogs.rs`, `dialogs/*.rs`
 | Display: calendar type, currency options (symbol, placement, decimals, currency code) | Partial | symbol only |
 | Display: show indicators, entry bar, scroll bars | N/A for native UI | |
 | Schedule: week starts on, fiscal year starts in, use starting year | Done | `project_options.rs schedule_page`; `ProjectOptions::{week_starts_on, fiscal_year_starts, fiscal_year_uses_starting_year}` read by the `gantt.rs` timescale and the Calendar view |
-| Schedule: default start time, default end time, hours per day/week, days per month | Partial | All editable on Options > Schedule (`project_options.rs`). Hours per day/week and days per month drive duration parsing and display (integration pass). Default start/end time are stored and saved (MSPDI) but not applied when a bare date is typed |
+| Schedule: default start time, default end time, hours per day/week, days per month | Done | All editable on Options > Schedule (`project_options.rs`), and typed dates take the default start and end time (`aop-core/src/command/arg.rs typed_start/typed_finish`) |
 | Schedule: show scheduling messages, show assignment units as percentage or decimal | Missing | |
 | Schedule: new tasks created (manual/auto) | Done | "New tasks created as" |
 | Schedule: auto scheduled tasks scheduled on project start/current date | Missing | |
@@ -307,7 +307,7 @@ Dialog enum: `aop-app/src/state.rs:646`. Renderers: `dialogs.rs`, `dialogs/*.rs`
 | Calculation: calculate multiple critical paths | Done | `multiple_critical_paths`, read in `schedule.rs` |
 | Calculation: tasks are critical if slack is less than or equal to | Done | `critical_slack_minutes`, near-critical extra |
 | Proofing (AutoCorrect, spelling options) | Partial | Proofing page (`project_options.rs proofing_page`) opens AutoCorrect (`dialogs/autocorrect.rs`). No spelling options (ignore uppercase, words with numbers, and so on) |
-| Save: format, default location, auto-save, cache | Partial | format and location; no auto-save |
+| Save: format, default location, auto-save, cache | Done | format, location and auto save every N minutes (`backstage.rs opt_save`) |
 | Language | Missing | |
 | Advanced: general (undo levels, show Add New Column, auto add new resources and tasks, default standard/overtime rates) | Partial | Undo levels shown fixed at 60. Default rates applied to new resources (`schedule.rs apply_new_resource_defaults`) but shown read-only (`project_options.rs advanced_page`). No auto-add resources toggle |
 | Advanced: project web app, planning wizard | N/A | |
@@ -374,7 +374,7 @@ MSP has named tables per view (columns plus settings). Alterion now has the same
 | Hyperlink | Done | `tables.rs` built-in; `Field::Hyperlink` |
 | Rollup Table | Done | `tables.rs` built-in; `Field::Rollup` |
 | Resource tables (Entry, Cost, Work, Usage, Summary, Earned Value, Hyperlink, Entry - Material, Entry - Work) | Done | `tables.rs built_in_resource_tables`, drawn on the Resource Sheet (`dialogs/tables.rs applied_resource_table`) |
-| Table Definition dialog / Organizer | Done | `dialogs/tables.rs` (More Tables, Table Definition with align, header wrap, lock first column); Organizer in `dialogs/organizer.rs` |
+| Table Definition dialog / Organizer | Partial | `dialogs/tables.rs` (More Tables, Table Definition with align, header wrap, lock first column); Organizer in `dialogs/organizer.rs`. Lock first column is stored but never drawn |
 | Missing task fields frequently used in tables: Unique ID, Type (as task field label), Remaining Cost, Overtime Work, Actual Overtime Work, Overtime Cost, Contact, Created, Hyperlink, Early Start/Finish, Start/Finish Slack, Duration Variance on its own, BCWS/BCWP/ACWP aliases, Assignment fields | Done | All in `fields.rs Field` (BCWS and so on as EV field labels, e.g. "Planned Value (BCWS)"); assignment values on usage lines; `Task::created` stamped on local insert (integration pass) |
 
 ## 12. Filters, groups, highlights
@@ -401,7 +401,7 @@ Engine: `aop-core/src/schedule.rs`, `effective.rs`, `assignment.rs`, `calendar.r
 | Forward / backward scheduling (schedule from finish) | Done | `ScheduleFrom` |
 | Link types FS, SS, FF, SF; lag and lead; percent lag; elapsed lag | Done | `LinkType`, `parity.rs LagFormat` |
 | Summary task roll-up, project summary task | Done | |
-| Constraints: all 8 types | Done | `model.rs ConstraintType` |
+| Constraints: all 8 types | Done | `model.rs ConstraintType`, `schedule.rs`. Corrected 2026-12-18: SNLT and FNLT did not hold a task back in the forward pass; now tested with ALAP, SF links and scheduling from the finish (`schedule.rs option_tests`) |
 | Honor constraints over links toggle | Done | `ProjectOptions::honor_constraints`, `schedule.rs` |
 | Deadlines with negative slack and indicator | Done | |
 | Task calendars, ignore resource calendars, resource calendars | Done | `Task.calendar`, `ignore_resource_calendars`, `Resource.base_calendar` |
@@ -459,7 +459,7 @@ Engine: `aop-core/src/schedule.rs`, `effective.rs`, `assignment.rs`, `calendar.r
 | MSPDI .xml | Done | Done (TimephasedData written, `mspdi_write.rs`) |
 | .mpt template | Done (`persist.rs IMPORTED_EXTENSIONS`) | Done (Save as Template, `backstage.rs Format::Template`) |
 | .mpx | Done (`persist/mpx.rs`) | n/a (MSP cannot write it either) |
-| Excel .xlsx/.xls/.ods | Done (wizard) | Done (.xlsx) |
+| Excel .xlsx/.xls/.ods | Partial (wizard from Import only; File > Open guesses) | Done (.xlsx) |
 | CSV / TXT | Done (sheet wizard, `persist.rs`) | Done (CSV) |
 | PDF | n/a | Done |
 | XPS | n/a | Missing |
@@ -492,27 +492,57 @@ Engine: `aop-core/src/schedule.rs`, `effective.rs`, `assignment.rs`, `calendar.r
 
 Counted over the status cells of every table above (rows marked N/A, "Done (extra)" items beyond MSP, and the import/export grid in section 14 are excluded; section 14 duplicates rows from section 1):
 
-- **Done: 258** (was 135 in the first audit)
-- **Partial: 68** (was 84)
-- **Missing: 18** (was 125)
+- **Done: 258** (258 on 2026-12-15, 135 in the first audit)
+- **Partial: 69** (68 on 2026-12-15, 84 in the first audit)
+- **Missing: 17** (18 on 2026-12-15, 125 in the first audit)
 - Not counted: 6 "Done (extra)" features MSP lacks, 11 N/A rows.
 
 Recounted 2026-12-15 after packages P1 to P12 and the integration pass. Of the 344 counted rows, 150 changed status: 84 Missing to Done, 41 Partial to Done, 23 Missing to Partial, and 2 Done to Partial. Those two were downgraded because a closer read found a gap: Customize Ribbon cannot add or remove commands. Reading: the user-facing surface the first audit flagged has largely landed. Named tables, view and table definitions, Bar Styles, Timescale, Gridlines and Progress Lines, the Gantt variants, forms and the Details pane, Organizer, resource pool and linked subprojects, the report designer and compare, tracking dialogs, and the options pages that drive the engine are all in place. What remains Partial is mostly depth inside surfaces that exist: the bottom pane cannot hold any view, the Network Diagram has no Box Styles, the Calendar and Timeline have little formatting, Print does not cover every view, and .mpp formatting does not round-trip. The 18 Missing rows are low-value Options switches, XPS, password-protected save, New from existing project, Outlook import, Visual Reports, the Best Practice Analyzer, proposed-booking leveling and screen reader support.
+
+Recounted 2026-12-18 after the re-audit. The totals hide movement in both directions: nine rows that said Done were found to be Partial (see the corrections below), while seven Partial rows became Done and one Missing row became Partial through the fixes of the same pass.
+
+## Re-audit 2026-12-18
+
+Every Done claim was checked against the code that implements it. These were wrong, that is marked Done when the code did not do what the row said:
+
+| Row | What the code really did | Now |
+|---|---|---|
+| Task > Editing > Clear | No Clear Contents; Clear All left the cell contents; "Clear constraint" ran Respect Links, which switched manual tasks to automatic | Fixed: `dialogs/clipboard_special.rs`, `aop-core/src/grouping.rs clear_contents` |
+| Task > Properties > Notes | Opened Task Information on the General tab | Fixed: `state.rs open_task_notes` |
+| Task > Schedule > Respect Links | Forced the task to Auto, As Soon As Possible and cleared its constraint | Fixed: `aop-core/src/schedule.rs respect_links` keeps it manual |
+| Task > Tasks > Mode > As Soon As Possible | Ran Respect Links | Fixed: now Clear Constraint (`state.rs clear_constraints`) |
+| Resource > Level > Next Overallocation | Always went to the first overallocation, switched to the Resource Sheet, never stepped | Fixed: `aop-core/src/availability.rs next_overallocated_row` |
+| Constraints: all 8 types | Start No Later Than and Finish No Later Than never held a task back in the forward pass | Fixed with tests: `schedule.rs` forward pass, `option_tests` |
+| Task Information General | Start and Finish read-only, no Estimated box | Fixed: `dialogs.rs apply_task` |
+| View > Zoom Entire Project / Selected Tasks | Selected Tasks only re-selected the row; Entire Project only picked a unit | Fixed: `state.rs zoom_to_fit/zoom_to_selection/fit_zoom`, `workspace.rs` |
+| View > Outline > Hide Subtasks | Not on the menu (the action existed) | Fixed: `dialogs/sorting.rs outline_menu` |
+| View > Macros: View Macros, Pause | Neither existed; only Record and run-by-name | Fixed: `macros/manager.rs`, `state.rs toggle_recording_pause` |
+| Report > Other > Project statistics | Opened File > Info | Fixed: Project Statistics dialog (`dialogs.rs project_statistics`, `aop-core/src/baselines.rs statistics`) |
+| Format > Text Styles | Styles lived only in memory, Row and Column headings are not drawn with their style, bar text ignores the styles | Partial: now saved with the plan (`views/persisted.rs text_styles`); drawing gaps remain |
+| Open .xlsx/.xls/.ods | File > Open guesses the heading row; the mapping wizard runs only from File > Import | Partial, unchanged |
+| Table Definition: lock first column | Stored, never read by any renderer; the resource sheet also ignores align title and header wrap | Partial, unchanged |
+| Usage Format: Add Details dialog | No dialog; only the detail strip above the grid | Partial, unchanged |
+| Project > Custom Fields | Section 5 said Done while section 8 said Partial: there is no Task/Resource switch | Partial, unchanged |
+| Info: keywords "read and written by MSPDI" | MSPDI has no Keywords element; keywords live in the native file only | Wording fixed; Category now goes through MSPDI |
+| Filters "in `filters.rs`" | Built-in task filters live in `aop-core/src/view/filter.rs`; Late Tasks and Tasks With Attachments are approximations | Wording only |
+
+Not claimed wrong but untested before this pass: start-to-finish links and scheduling from the project finish (both now tested); baselines 4 to 9 still have no test of their own.
+
+Also done in this pass, beyond the corrections: Project Information (finish date when scheduling from the finish via `schedule.rs set_project_finish`, current date, priority, Advanced Properties with category, comments and hyperlink base), default start and end time applied to typed dates (`command/arg.rs typed_start/typed_finish`), auto save every N minutes, the timescale dropdown from Hours to Years, Assign Resources units, cost and Replace with, and Print of the view on screen including Task Usage and Resource Usage (`pdf.rs usage_pages`).
 
 ## Still Partial or Missing after the integration pass
 
 Every row above whose status is Partial or Missing, by section, with the short reason.
 
 **1. File tab**
-- Partial: Project Information / Advanced Properties. Subject, manager and keywords are stored and saved, but no dialog edits them; there is no category and no hyperlink base.
 - Missing: New from existing project.
 - Partial: New from Excel workbook. Done through the import wizard (SharePoint is N/A).
 - Partial: Open .mpp. No views, tables or bar/text formatting are read.
 - Partial: Save As .mpp. Hyperlinks, custom field names and lookups, formatting and views are not written.
 - Missing: Save As XPS.
 - Missing: password protection on save.
-- Partial: Auto-save. Not available; crash recovery only.
-- Missing: Print any view. Print covers the Gantt chart, task table and resource sheet only.
+- Partial: Print any view. Gantt, sheet and usage views print; Network Diagram, Calendar and reports do not.
+- Partial: Open .xlsx/.xls/.ods. File > Open skips the mapping wizard (Import has it).
 - Partial: Export. No XPS.
 - Partial: Options. See section 9.
 
@@ -524,7 +554,7 @@ Every row above whose status is Partial or Missing, by section, with the short r
 - Missing: Import Outlook Tasks.
 
 **3. Resource tab**
-- Partial: Assign Resources. No units or cost columns, no Replace, no Graphs, no filter or availability options.
+- Partial: Assign Resources. No Graphs, no filter or availability options.
 
 **4. Report tab**
 - Partial: Report design. No images or shapes, and the built-in reports cannot be edited.
@@ -533,16 +563,17 @@ Every row above whose status is Partial or Missing, by section, with the short r
 - Missing: Visual Reports.
 
 **5. Project tab**
-- Partial: Project Information. No current date, priority, finish date or subject/manager edits.
+- Partial: Custom Fields. Task fields only; no Task/Resource switch.
 
 **6. View tab**
 - Partial: Group By. No group intervals.
-- Partial: Timescale dropdown. The dropdown is Days to Quarters; the other units are in the Timescale dialog only.
 - Partial: Details pane. It holds only forms and the Leveling Gantt, not any view.
 - Partial: Window commands. A second window has a table and chart only, with no ribbon.
-- Partial: Macros. Macro security yes; no VBA editor.
+- Partial: Macros. View Macros, Record, Pause and security; no VBA editor.
 
 **7. Format tab**
+- Partial: Text Styles. Saved with the plan, but Row and Column headings are not drawn with their style and bar text ignores the styles.
+- Partial: Usage Details. No Add Details dialog.
 - Partial: Align / Wrap Text. No ribbon align buttons, no cell-text wrap.
 - Partial: Column Settings. No Display Hidden Columns, no cell wrap.
 - Partial: Network Diagram Format. No Box Styles, no manual box positions.
@@ -556,20 +587,19 @@ Every row above whose status is Partial or Missing, by section, with the short r
 - Partial: Task Information Notes. Plain text only.
 - Partial: Assignment Information General. No booking type; Start and Finish are the task's.
 - Partial: Assignment Information Tracking. No per-assignment actual start or finish.
-- Partial: Project Information. See section 5.
+- Partial: Table Definition. Lock first column is stored but not drawn.
 - Partial: Options. See section 9.
 - Partial: Leveling Options. No "level with proposed booking type".
 - Partial: Custom Fields dialog. Tasks only, and no assignment-row calculation.
-- Partial: Print. Not every view.
+- Partial: Print. Not Network Diagram, Calendar or reports.
 - Partial: Task Inspector pane. Fix Issue dialog only.
-- Partial: Assign Resources. No Replace, no Graphs.
+- Partial: Assign Resources. No Graphs.
 - Partial: Customize Ribbon, Quick Access Toolbar. Ribbon commands cannot be added or removed.
 - Partial: Paste Special. No Paste Link or picture.
 - Partial: Import/Export Wizard. No saved maps, no export maps.
 
 **9. Options dialog**
 - Partial: currency options. Symbol only.
-- Partial: default start/end time, hours per day/week, days per month. The default start/end time is not applied to typed dates.
 - Missing: show scheduling messages, assignment units as percentage or decimal.
 - Missing: new auto-scheduled tasks start on the project start or the current date.
 - Missing: duration entered in, work entered in.
@@ -581,7 +611,6 @@ Every row above whose status is Partial or Missing, by section, with the short r
 - Missing: inserted projects are calculated like summary tasks.
 - Partial: actual costs always calculated. Shown read-only and not read by the engine.
 - Partial: Proofing. No spelling options.
-- Partial: Save. No auto-save.
 - Missing: Language.
 - Partial: Advanced general. Undo levels and default rates are read-only; no auto-add toggle.
 - Missing: Advanced display options.
@@ -599,7 +628,8 @@ Every row above whose status is Partial or Missing, by section, with the short r
 - Partial: Timeline. A band only, with no callouts, no multiple bars and no Copy Timeline.
 - Partial: Combination views. The bottom pane cannot hold any view.
 
-**11. Tables**: none.
+**11. Tables**
+- Partial: Table Definition dialog. Lock first column is stored but not drawn.
 
 **12. Filters, groups, highlights**
 - Partial: extra task filters. No Linked Fields filter, no placeholder-task filters.
