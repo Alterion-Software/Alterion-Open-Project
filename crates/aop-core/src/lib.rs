@@ -40,6 +40,7 @@ pub mod organizer;
 pub mod outlook;
 pub mod outline_code;
 pub mod pdf;
+pub mod xps;
 pub mod persist;
 pub mod pert;
 pub mod pool;

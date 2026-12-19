@@ -322,6 +322,8 @@ enum Paperwork {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Format {
     Pdf,
+    /// The same pages as the PDF, as an XPS document (`aop_core::xps`).
+    Xps,
     Html,
     Excel,
     /// Report > Visual Reports: the timephased usage as flat Excel Tables,
@@ -338,7 +340,7 @@ enum Format {
 impl Format {
     /// In the order the page lists them, grouped by what they are for.
     const GROUPS: [(&'static str, &'static [Format]); 3] = [
-        ("Documents", &[Format::Pdf, Format::Html]),
+        ("Documents", &[Format::Pdf, Format::Xps, Format::Html]),
         ("Spreadsheets", &[Format::Excel, Format::VisualReports, Format::Csv]),
         ("Microsoft Project", &[Format::ProjectXml, Format::Mpp, Format::Template]),
     ];
@@ -346,6 +348,7 @@ impl Format {
     fn name(self) -> &'static str {
         match self {
             Format::Pdf => "PDF document",
+            Format::Xps => "XPS document",
             Format::Html => "Web page",
             Format::Excel => "Excel workbook",
             Format::VisualReports => "Visual Reports (pivot data)",
@@ -359,6 +362,7 @@ impl Format {
     fn extension(self) -> &'static str {
         match self {
             Format::Pdf => "pdf",
+            Format::Xps => "xps",
             Format::Html => "html",
             Format::Excel | Format::VisualReports => "xlsx",
             Format::Csv => "csv",
@@ -371,6 +375,7 @@ impl Format {
     fn icon(self) -> &'static str {
         match self {
             Format::Pdf => "file-pdf",
+            Format::Xps => "file-output",
             Format::Html => "globe",
             Format::Excel => "file-spreadsheet",
             Format::VisualReports => "file-spreadsheet",
@@ -385,6 +390,7 @@ impl Format {
     fn blurb(self) -> &'static str {
         match self {
             Format::Pdf => "The printed document, to send or archive",
+            Format::Xps => "The printed document as XML Paper",
             Format::Html => "Chart and table, opens in any browser",
             Format::Excel => "Tasks and resources, reads back in",
             Format::VisualReports => "Weekly usage for PivotTables and charts",
@@ -404,6 +410,11 @@ impl Format {
                 "The task table with dates, durations, work and cost",
                 "The resource sheet",
                 "The same pages the Print page sends to a printer",
+            ],
+            Format::Xps => &[
+                "The same pages as the PDF, laid out once and drawn twice",
+                "Text kept as text, so it can be selected and searched",
+                "Its font embedded, obfuscated as the XPS specification requires",
             ],
             Format::Html => &[
                 "The chart drawn as SVG, sharp at any zoom",
@@ -461,7 +472,7 @@ impl Format {
             Format::VisualReports => Some(
                 "Work is in hours and cost in the plan's currency, so a pivot's Sum needs no conversion.",
             ),
-            Format::Pdf | Format::Html | Format::Excel => None,
+            Format::Pdf | Format::Xps | Format::Html | Format::Excel => None,
         }
     }
 }
@@ -2466,7 +2477,7 @@ impl Backstage {
             .when(chosen == Format::Template, |panel| {
                 panel.child(section_head("Choose the data you do not want saved in the template", cx)).child(self.scrub_checks(cx))
             })
-            .when(chosen == Format::Pdf, |panel| {
+            .when(matches!(chosen, Format::Pdf | Format::Xps), |panel| {
                 panel
                     .child(section_head("Layout", cx))
                     .child(labelled("Paper", self.paper_select(Paperwork::Export, cx), cx))
@@ -2715,6 +2726,12 @@ fn export(
             let outcome = crate::spooler::save(&path, &bytes);
             saved_or_said(state, outcome, "Could not export", cx);
         }
+        Format::Xps => {
+            let pdf = dressed(state.read(cx), &pdf, cx);
+            let bytes = aop_core::xps::render(&state.read(cx).project, &pdf, XPS_FONT);
+            let outcome = crate::spooler::save(&path, &bytes);
+            saved_or_said(state, outcome, "Could not export", cx);
+        }
         Format::Html => state.edit(cx, |s| s.export_html_to(path)),
         Format::Excel => state.edit(cx, |s| s.export_excel_to(path)),
         Format::VisualReports => {
@@ -2727,6 +2744,10 @@ fn export(
         Format::Template => export_mpp(state, path, Some(scrub), cx),
     }
 }
+
+/// The font XPS text is set in: XPS has no standard fonts, so the document
+/// carries one (Inter, under the SIL Open Font License, which allows it).
+const XPS_FONT: &[u8] = include_bytes!("../assets/fonts/InterVariable.ttf");
 
 /// Export in the format with this extension, through the Export page's own
 /// writer, for the browser build's tests. False for an extension it lacks.
@@ -6171,6 +6192,27 @@ mod tests {
         assert!(state.read_with(cx, |s, _| s.dialog.is_none()), "no error dialog for a save that worked");
         let bytes = alterion_fs::read(&target).expect("the file is there");
         assert!(bytes.starts_with(b"%PDF-"), "a PDF, not something else with the extension");
+        let _ = alterion_fs::remove_dir_all(&dir);
+    }
+
+    /// Save As XPS writes an XPS package, the PDF's pages with the font in it.
+    #[gpui::test]
+    fn an_exported_xps_is_a_package_with_its_font(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("aop-export-xps-{}", std::process::id()));
+        let _ = alterion_fs::remove_dir_all(&dir);
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            let (_, project) = build_previews().into_iter().next().expect("a template");
+            state.project = project;
+            state
+        });
+        let target = dir.join("plan.xps");
+        cx.update(|cx| export(&state, Format::Xps, target.clone(), PrintOptions::default(), TemplateScrub::default(), cx));
+        assert!(state.read_with(cx, |s, _| s.dialog.is_none()), "no error dialog");
+        let bytes = alterion_fs::read(&target).expect("the file there");
+        assert!(bytes.starts_with(b"PK\x03\x04"), "a zip package");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("FixedDocumentSequence.fdseq") && text.contains(".odttf"));
         let _ = alterion_fs::remove_dir_all(&dir);
     }
 

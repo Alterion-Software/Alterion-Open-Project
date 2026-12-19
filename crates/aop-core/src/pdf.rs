@@ -414,7 +414,7 @@ fn text_width(text: &str, size: f32) -> f32 {
 }
 
 /// Character widths for Helvetica, in units of 1000 to the em.
-fn helvetica_width(c: char) -> u32 {
+pub(crate) fn helvetica_width(c: char) -> u32 {
     match c {
         ' ' | '!' | '|' | '\'' | ',' | '.' | '/' | ':' | ';' | '`' => 278,
         'i' | 'j' | 'l' | '(' | ')' | '[' | ']' | '{' | '}' | 'I' => 222,
@@ -708,27 +708,17 @@ pub fn render(project: &Project, options: &PrintOptions) -> Vec<u8> {
         .base_font(Name(b"Helvetica-Bold"))
         .encoding_predefined(Name(b"WinAnsiEncoding"));
 
-    let frame = Frame::new(options);
+    let (page_w, page_h, sheets) = page_streams(project, options);
     let mut pages: Vec<Ref> = Vec::new();
     let mut bodies: Vec<(Ref, Ref, Vec<u8>)> = Vec::new();
 
-    for sheet in choose_pages(finished(project, options, &frame), options.pages) {
+    for sheet in sheets {
         let page = Ref::new(next);
         next += 1;
         let body = Ref::new(next);
         next += 1;
         pages.push(page);
         bodies.push((page, body, sheet));
-    }
-
-    // A plan with nothing in it still produces a page, so the document is never
-    // structurally invalid.
-    if bodies.is_empty() {
-        let page = Ref::new(next);
-        next += 1;
-        let body = Ref::new(next);
-        pages.push(page);
-        bodies.push((page, body, Content::new().finish().to_vec()));
     }
 
     pdf.catalog(catalog).pages(tree);
@@ -738,7 +728,7 @@ pub fn render(project: &Project, options: &PrintOptions) -> Vec<u8> {
         let mut page_writer = pdf.page(*page);
         page_writer
             .parent(tree)
-            .media_box(Rect::new(0.0, 0.0, frame.page_w, frame.page_h))
+            .media_box(Rect::new(0.0, 0.0, page_w, page_h))
             .contents(*body);
         page_writer
             .resources()
@@ -750,6 +740,21 @@ pub fn render(project: &Project, options: &PrintOptions) -> Vec<u8> {
     }
 
     pdf.finish()
+}
+
+/// The page size in points and each page's drawing, as a PDF content
+/// stream: what the PDF writes, and what the XPS writer (`crate::xps`)
+/// translates, so the two documents have the same pages.
+///
+/// A plan with nothing in it still produces a page, so the document is never
+/// structurally invalid.
+pub(crate) fn page_streams(project: &Project, options: &PrintOptions) -> (f32, f32, Vec<Vec<u8>>) {
+    let frame = Frame::new(options);
+    let mut sheets = choose_pages(finished(project, options, &frame), options.pages);
+    if sheets.is_empty() {
+        sheets.push(Content::new().finish().to_vec());
+    }
+    (frame.page_w, frame.page_h, sheets)
 }
 
 /// How many pages this plan makes at these settings.
