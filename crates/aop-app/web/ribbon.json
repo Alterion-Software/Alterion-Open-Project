@@ -666,6 +666,11 @@
                   "value": "recurring"
                 },
                 {
+                  "icon": "file-input",
+                  "label": "Import Outlook Tasks...",
+                  "value": "outlook"
+                },
+                {
                   "separator": true
                 },
                 {
@@ -684,6 +689,9 @@
                   },
                   "recurring": {
                     "state": "open_recurring_task"
+                  },
+                  "outlook": {
+                    "dialog": "ImportOutlook"
                   },
                   "hyperlink": {
                     "action": "InsertHyperlink"

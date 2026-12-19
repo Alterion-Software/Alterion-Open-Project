@@ -36,6 +36,7 @@ pub mod patch;
 pub mod mspdi;
 pub mod mspdi_write;
 pub mod organizer;
+pub mod outlook;
 pub mod outline_code;
 pub mod pdf;
 pub mod persist;

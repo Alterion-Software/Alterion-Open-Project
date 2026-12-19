@@ -893,6 +893,8 @@ pub enum Dialog {
     MacroSecurity,
     /// View > Macros > View Macros.
     Macros,
+    /// Task > Insert > Import Outlook Tasks.
+    ImportOutlook,
 }
 
 /// What the user was doing when unsaved work got in the way.
