@@ -909,6 +909,8 @@ pub enum PendingAction {
     NewFromTemplate(String),
     /// Open a file from disk.
     Open(PathBuf),
+    /// File > New > New from existing project: a copy of a plan, untitled.
+    NewFromExisting(PathBuf),
     /// Take the plan the Import page has built and made ready.
     ///
     /// The plan itself is not carried here: it is held on the state, because
@@ -926,6 +928,7 @@ impl PendingAction {
             PendingAction::NewFromTemplate(_) => "starting a new plan",
             PendingAction::Open(_) => "opening another plan",
             PendingAction::AdoptImport => "importing a spreadsheet",
+            PendingAction::NewFromExisting(_) => "starting a new plan from another",
         }
     }
 }
@@ -2628,6 +2631,25 @@ impl AppState {
     }
 
     /// Import a Microsoft Project XML (MSPDI) plan.
+    /// New from existing project: the plan in `path`, opened as a new,
+    /// untitled plan, so Save asks for a name and the original is left as
+    /// it was. Its change log starts afresh, as the copy's history is its
+    /// own.
+    pub fn new_from_existing(&mut self, path: PathBuf) {
+        self.dialog = None;
+        self.open_any(path.clone());
+        // A file that would not open says so in a message, and the plan on
+        // screen is left alone.
+        if matches!(self.dialog, Some(Dialog::Message { .. })) {
+            return;
+        }
+        self.file_path = None;
+        self.project.history = Default::default();
+        self.project.name = format!("{} (copy)", self.project.name);
+        self.dirty = true;
+        self.status = format!("New plan from {}; Save to give it a name.", path.display());
+    }
+
     pub fn import_path(&mut self, path: PathBuf) {
         match aop_core::mspdi::open(&path) {
             Ok(project) => {
@@ -5503,6 +5525,7 @@ impl AppState {
             }
             PendingAction::Open(path) => self.open_any(path),
             PendingAction::AdoptImport => self.adopt_import(),
+            PendingAction::NewFromExisting(path) => self.new_from_existing(path),
         }
     }
 
@@ -9602,6 +9625,24 @@ mod tests {
             ),
             "the question is asked, and remembers which plan it was asked about"
         );
+    }
+
+    #[test]
+    fn new_from_existing_is_an_untitled_copy() {
+        let dir = std::env::temp_dir().join(format!("aop-new-existing-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("source.aprj");
+        let mut source = AppState::new();
+        source.append_task("Survey");
+        source.project.name = "Bridge".into();
+        aop_core::persist::save(&path, &source.project).expect("saved");
+        let mut state = AppState::new();
+        state.carry_out(PendingAction::NewFromExisting(path.clone()));
+        assert_eq!(state.file_path, None, "Save asks for a name");
+        assert!(state.dirty);
+        assert_eq!(state.project.name, "Bridge (copy)");
+        assert!(state.project.tasks.iter().any(|t| t.name == "Survey"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

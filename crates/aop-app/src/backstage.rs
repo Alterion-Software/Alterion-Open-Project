@@ -493,6 +493,9 @@ pub struct Backstage {
     fields: Fields,
     browser: Entity<FileBrowser>,
     import_browser: Entity<FileBrowser>,
+    /// New from existing project: a borrowed browser, and whether it is open.
+    existing_browser: Entity<FileBrowser>,
+    existing_open: bool,
     /// The recent plans with their thumbnails. `None` while they load.
     recent: Option<Rc<Vec<RecentCard>>>,
     print: PrintState,
@@ -651,6 +654,15 @@ impl Backstage {
 
         let browser = cx.new(|cx| FileBrowser::new(shared, Browse::Open, None, window, cx));
         let import_browser = cx.new(|cx| FileBrowser::new(shared, Browse::Pick, None, window, cx));
+        let existing_browser = cx.new(|cx| FileBrowser::new(shared, Browse::Pick, None, window, cx));
+        cx.subscribe(&existing_browser, |this, _, event: &BrowserEvent, cx| {
+            let BrowserEvent::Picked(path) = event;
+            let path = path.clone();
+            this.existing_open = false;
+            this.state().edit(cx, |s| s.guard(PendingAction::NewFromExisting(path)));
+            cx.notify();
+        })
+        .detach();
         cx.subscribe(&import_browser, |this, _, event: &BrowserEvent, cx| {
             let BrowserEvent::Picked(path) = event;
             this.choose_spreadsheet(path.clone());
@@ -666,6 +678,8 @@ impl Backstage {
             fields,
             browser,
             import_browser,
+            existing_browser,
+            existing_open: false,
             recent: None,
             print: PrintState {
                 options: PrintOptions::default(),
@@ -704,7 +718,10 @@ impl Backstage {
         self.stop_recording();
         match page {
             BackstagePage::Home => self.load_recent(cx),
-            BackstagePage::New => fill(&self.fields.search.clone(), "", cx),
+            BackstagePage::New => {
+                fill(&self.fields.search.clone(), "", cx);
+                self.existing_open = false;
+            }
             BackstagePage::Open => self.browser.update(cx, |b, cx| b.reset(Browse::Open, cx)),
             // Asked every time the page is entered: projects are made and
             // teams changed on DuneSpan, and nothing here would hear about it.
@@ -1278,10 +1295,30 @@ impl Backstage {
             })
             .collect::<Vec<_>>();
 
+        let open = self.existing_open;
         div()
             .child(title("New", cx))
             .child(div().max_w(px(430.0)).my(px(10.0)).child(self.fields.search.clone()))
             .child(div().mt(px(10.0)).flex().flex_wrap().gap(px(16.0)).children(cards))
+            .child(
+                div().mt(px(18.0)).child(
+                    Button::new("new-from-existing", if open { "Cancel" } else { "New from existing project..." })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.existing_open = !this.existing_open;
+                            if this.existing_open {
+                                this.existing_browser.update(cx, |b, cx| b.reset(Browse::Pick, cx));
+                            }
+                            cx.notify();
+                        })),
+                ),
+            )
+            .when(open, |page| {
+                page.child(
+                    hint("Pick a plan: it opens as a new, untitled copy, and the original is left as it was.", cx)
+                        .mb(px(8.0)),
+                )
+                .child(self.existing_browser.clone())
+            })
             .into_any_element()
     }
 
