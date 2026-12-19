@@ -895,7 +895,9 @@ pub enum Dialog {
     Macros,
     /// The password a protected `.aprj` needs before it opens; `wrong` when
     /// the last one tried did not open it.
-    FilePassword { path: PathBuf, wrong: bool },
+    /// `copy` when it was asked for by New from existing project, so the
+    /// plan opens as an untitled copy once the password is right.
+    FilePassword { path: PathBuf, wrong: bool, copy: bool },
     /// File > Info > Protect with Password: set, change or remove it.
     ProtectPassword,
     /// Report > Best Practice Analyzer.
@@ -2490,10 +2492,10 @@ impl AppState {
     pub fn open_path_with(&mut self, path: PathBuf, password: Option<String>) {
         match persist::open_protected(&path, password.as_deref()) {
             Err(persist::FileError::PasswordRequired) => {
-                self.dialog = Some(Dialog::FilePassword { path, wrong: false });
+                self.dialog = Some(Dialog::FilePassword { path, wrong: false, copy: false });
             }
             Err(persist::FileError::WrongPassword) => {
-                self.dialog = Some(Dialog::FilePassword { path, wrong: true });
+                self.dialog = Some(Dialog::FilePassword { path, wrong: true, copy: false });
             }
             Ok(project) => {
                 self.file_password = password.filter(|p| !p.is_empty());
@@ -2672,12 +2674,31 @@ impl AppState {
     /// it was. Its change log starts afresh, as the copy's history is its
     /// own.
     pub fn new_from_existing(&mut self, path: PathBuf) {
+        self.new_from_existing_with(path, None);
+    }
+
+    /// New from existing project with the password a protected plan needs.
+    /// Without it the password box comes up, marked so that the plan still
+    /// opens as a copy once the password is right.
+    pub fn new_from_existing_with(&mut self, path: PathBuf, password: Option<String>) {
         self.dialog = None;
-        self.open_any(path.clone());
-        // A file that would not open says so in a message, and the plan on
-        // screen is left alone.
-        if matches!(self.dialog, Some(Dialog::Message { .. })) {
-            return;
+        let native = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(persist::FILE_EXTENSION));
+        if native {
+            self.open_path_with(path.clone(), password);
+        } else {
+            self.open_any(path.clone());
+        }
+        match &mut self.dialog {
+            Some(Dialog::FilePassword { copy, .. }) => {
+                *copy = true;
+                return;
+            }
+            // A file that would not open says so in a message, and the plan
+            // on screen is left alone.
+            Some(Dialog::Message { .. }) => return,
+            _ => {}
         }
         self.file_path = None;
         self.file_password = None;

@@ -47,22 +47,29 @@ pub struct OpenPasswordDialog {
     focus: FocusHandle,
     path: PathBuf,
     wrong: bool,
+    /// Open as an untitled copy (New from existing project).
+    copy: bool,
     password: Entity<TextInput>,
 }
 
 impl OpenPasswordDialog {
-    pub fn new(shared: &Shared, path: PathBuf, wrong: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(shared: &Shared, path: PathBuf, wrong: bool, copy: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         take_focus(&focus, window, cx);
-        Self { shared: shared.clone(), focus, path, wrong, password: masked("Password", cx) }
+        Self { shared: shared.clone(), focus, path, wrong, copy, password: masked("Password", cx) }
     }
 
     fn open(&mut self, cx: &mut Context<Self>) {
         let password = self.password.read(cx).text().to_string();
         let path = self.path.clone();
+        let copy = self.copy;
         self.shared.state.edit(cx, |s| {
             s.dialog = None;
-            s.open_path_with(path, Some(password));
+            if copy {
+                s.new_from_existing_with(path, Some(password));
+            } else {
+                s.open_path_with(path, Some(password));
+            }
         });
     }
 }
@@ -204,6 +211,29 @@ mod tests {
         assert!(aop_core::persist::is_protected(&std::fs::read(&path).unwrap()));
         other.set_file_password(None);
         assert!(!aop_core::persist::is_protected(&std::fs::read(&path).unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_from_a_protected_plan_is_an_untitled_copy_after_the_password() {
+        let dir = std::env::temp_dir().join(format!("aop-protect-copy-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("bid.aprj");
+        let mut source = AppState::new();
+        source.append_task("Confidential");
+        source.project.name = "Bid".into();
+        source.save_to(path.clone());
+        source.set_file_password(Some("long enough".into()));
+
+        let mut state = AppState::new();
+        state.new_from_existing(path.clone());
+        assert!(matches!(&state.dialog, Some(crate::state::Dialog::FilePassword { copy: true, .. })));
+        state.new_from_existing_with(path.clone(), Some("guess".into()));
+        assert!(matches!(&state.dialog, Some(crate::state::Dialog::FilePassword { wrong: true, copy: true, .. })));
+        state.new_from_existing_with(path.clone(), Some("long enough".into()));
+        assert_eq!(state.file_path, None, "an untitled copy");
+        assert_eq!(state.file_password, None, "the copy is not protected until asked");
+        assert_eq!(state.project.name, "Bid (copy)");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
