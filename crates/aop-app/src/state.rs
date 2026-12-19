@@ -898,6 +898,8 @@ pub enum Dialog {
     FilePassword { path: PathBuf, wrong: bool },
     /// File > Info > Protect with Password: set, change or remove it.
     ProtectPassword,
+    /// Report > Best Practice Analyzer.
+    BestPractice,
     /// Task > Insert > Import Outlook Tasks.
     ImportOutlook,
 }

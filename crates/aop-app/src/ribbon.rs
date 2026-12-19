@@ -1414,6 +1414,8 @@ fn report_tab(k: &Kit<Ribbon>, cx: &mut App) -> Vec<AnyElement> {
                 act(|s| s.dialog = Some(Dialog::CompareProjects)), cx),
             k.big("rep-new", "report-custom", "New Report", true,
                 act(|s| s.dialog = Some(Dialog::NewReport)), cx),
+            k.big("rep-bpa", "information", "Best Practice Analyzer", true,
+                act(|s| s.dialog = Some(Dialog::BestPractice)), cx),
         ]),
         k.group_with("Export", false, vec![col(vec![
             k.small("rep-export", "export", "Export", true, run(Action::Export), cx),

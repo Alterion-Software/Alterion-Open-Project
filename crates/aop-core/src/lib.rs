@@ -8,6 +8,7 @@ pub mod assignment;
 pub mod barstyle;
 pub mod availability;
 pub mod baselines;
+pub mod best_practice;
 pub mod calendar;
 pub mod command;
 pub mod compare;

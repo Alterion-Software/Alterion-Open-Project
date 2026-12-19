@@ -60,6 +60,7 @@ pub fn owns(dialog: &Dialog) -> bool {
             | Dialog::ImportOutlook
             | Dialog::FilePassword { .. }
             | Dialog::ProtectPassword
+            | Dialog::BestPractice
     )
 }
 
@@ -134,6 +135,7 @@ impl Render for Host {
                     cx.new(|cx| crate::dialogs::password::OpenPasswordDialog::new(shared, path, wrong, window, cx)).into()
                 }
                 Dialog::ProtectPassword => cx.new(|cx| crate::dialogs::password::ProtectDialog::new(shared, window, cx)).into(),
+                Dialog::BestPractice => cx.new(|cx| crate::dialogs::best_practice::BestPracticeDialog::new(shared, window, cx)).into(),
                 Dialog::ImportOutlook => cx.new(|cx| crate::dialogs::outlook::OutlookDialog::new(shared, window, cx)).into(),
                 Dialog::Macros => cx.new(|cx| crate::macros::manager::MacrosDialog::new(shared, window, cx)).into(),
                 _ => cx.new(|cx| crate::macros::security::MacroSecurityDialog::new(shared, window, cx)).into(),

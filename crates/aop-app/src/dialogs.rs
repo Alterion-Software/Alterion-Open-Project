@@ -60,6 +60,7 @@ pub(crate) mod compare;
 pub(crate) mod gridlines;
 pub(crate) mod hyperlink;
 pub(crate) mod organizer;
+pub(crate) mod best_practice;
 pub(crate) mod outlook;
 pub(crate) mod password;
 pub(crate) mod page_setup;
@@ -1462,7 +1463,8 @@ impl DialogHost {
             | Dialog::Macros
             | Dialog::ImportOutlook
             | Dialog::FilePassword { .. }
-            | Dialog::ProtectPassword => self.message_box("", "", cx),
+            | Dialog::ProtectPassword
+            | Dialog::BestPractice => self.message_box("", "", cx),
             Dialog::RecurringTask(_) | Dialog::FieldSettings(_) => { let (title, width, body) = crate::taskdialogs::hosted(dialog, &self.shared, window, cx); Shape::new(title, width, body) }
         }
     }

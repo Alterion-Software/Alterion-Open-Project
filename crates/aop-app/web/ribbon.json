@@ -1479,6 +1479,17 @@
                 "dialog": "NewReport"
               },
               "label": "New Report"
+            },
+            {
+              "type": "button",
+              "size": "large",
+              "id": "rep-bpa",
+              "icon": "information",
+              "enabled": "true",
+              "command": {
+                "dialog": "BestPractice"
+              },
+              "label": "Best Practice Analyzer"
             }
           ]
         },
