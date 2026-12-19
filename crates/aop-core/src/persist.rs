@@ -14,6 +14,7 @@ use crate::duration::{format_duration_with, format_work};
 use crate::model::Project;
 
 mod mpx;
+pub mod protect;
 pub use mpx::{MpxError, from_mpx};
 
 /// The file extension the Save As dialog defaults to.
@@ -26,8 +27,13 @@ const MAGIC: &[u8; 4] = b"APRJ";
 /// Container revision. Bumped when the header layout changes, not when the
 /// model gains a field, which MessagePack tolerates on its own.
 const CONTAINER_VERSION: u16 = 2;
+/// The revision a password-protected file is written as, so a build from
+/// before protection says the file is newer instead of failing to decode it.
+const PROTECTED_VERSION: u16 = 3;
 /// Header flag: the payload is deflate compressed.
 const FLAG_DEFLATE: u16 = 1 << 0;
+/// Header flag: the payload is encrypted under a password (`protect`).
+const FLAG_ENCRYPTED: u16 = 1 << 1;
 /// Header is magic(4) + version(2) + flags(2) + raw length(4).
 const HEADER_LEN: usize = 12;
 /// Refuse absurd allocations from a corrupt or hostile header.
@@ -52,6 +58,10 @@ pub enum FileError {
     TooNew(u16),
     /// The container is intact but the contents could not be decoded.
     Corrupt(String),
+    /// The file is password protected and no password was given.
+    PasswordRequired,
+    /// The password does not open it, or the file was altered since.
+    WrongPassword,
 }
 
 impl std::fmt::Display for FileError {
@@ -67,6 +77,10 @@ impl std::fmt::Display for FileError {
                 "This file was saved by a newer version of Alterion Open Project (container {v})."
             ),
             FileError::Corrupt(detail) => write!(f, "The file could not be read: {detail}"),
+            FileError::PasswordRequired => write!(f, "This file is protected with a password."),
+            FileError::WrongPassword => {
+                write!(f, "That password does not open this file, or the file has been changed since it was saved.")
+            }
         }
     }
 }
@@ -92,6 +106,11 @@ pub fn with_extension(path: &Path) -> PathBuf {
 /// The payload is MessagePack with field names kept, so a file written by an
 /// older build still loads once the model gains fields, then deflated.
 pub fn to_bytes(project: &Project) -> Result<Vec<u8>, FileError> {
+    to_bytes_protected(project, None)
+}
+
+/// Encode a plan, encrypted under `password` when there is one.
+pub fn to_bytes_protected(project: &Project, password: Option<&str>) -> Result<Vec<u8>, FileError> {
     let packed = rmp_serde::to_vec_named(project)
         .map_err(|e| FileError::Corrupt(format!("could not encode the plan: {e}")))?;
     let raw_len = packed.len() as u32;
@@ -107,11 +126,19 @@ pub fn to_bytes(project: &Project) -> Result<Vec<u8>, FileError> {
         (0, packed)
     };
 
+    let password = password.filter(|p| !p.is_empty());
+    let (version, flags) = match password {
+        Some(_) => (PROTECTED_VERSION, flags | FLAG_ENCRYPTED),
+        None => (CONTAINER_VERSION, flags),
+    };
     let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&CONTAINER_VERSION.to_le_bytes());
+    out.extend_from_slice(&version.to_le_bytes());
     out.extend_from_slice(&flags.to_le_bytes());
     out.extend_from_slice(&raw_len.to_le_bytes());
+    if let Some(password) = password {
+        return Ok(protect::seal(&out, &payload, password));
+    }
     out.extend_from_slice(&payload);
     Ok(out)
 }
@@ -119,9 +146,21 @@ pub fn to_bytes(project: &Project) -> Result<Vec<u8>, FileError> {
 /// Decode a plan. Accepts the binary container and, for older saves, the
 /// original JSON one.
 pub fn from_bytes(bytes: &[u8]) -> Result<Project, FileError> {
+    from_bytes_protected(bytes, None)
+}
+
+/// Whether the bytes are a password-protected `.aprj`.
+pub fn is_protected(bytes: &[u8]) -> bool {
+    bytes.len() >= HEADER_LEN
+        && &bytes[..4] == MAGIC
+        && u16::from_le_bytes([bytes[6], bytes[7]]) & FLAG_ENCRYPTED != 0
+}
+
+/// Decode a plan, with the password a protected file needs.
+pub fn from_bytes_protected(bytes: &[u8], password: Option<&str>) -> Result<Project, FileError> {
     if bytes.len() >= HEADER_LEN && &bytes[..4] == MAGIC {
         let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        if version > CONTAINER_VERSION {
+        if version > PROTECTED_VERSION {
             return Err(FileError::TooNew(version));
         }
         let flags = u16::from_le_bytes([bytes[6], bytes[7]]);
@@ -131,7 +170,14 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Project, FileError> {
                 "declared payload of {raw_len} bytes is implausible"
             )));
         }
-        let body = &bytes[HEADER_LEN..];
+        let opened;
+        let body = if flags & FLAG_ENCRYPTED != 0 {
+            let password = password.filter(|p| !p.is_empty()).ok_or(FileError::PasswordRequired)?;
+            opened = protect::open(bytes, HEADER_LEN, password)?;
+            &opened[..]
+        } else {
+            &bytes[HEADER_LEN..]
+        };
 
         let packed = if flags & FLAG_DEFLATE != 0 {
             let mut out = Vec::with_capacity(raw_len as usize);
@@ -173,6 +219,21 @@ pub fn save(path: &Path, project: &Project) -> Result<PathBuf, FileError> {
 
 pub fn open(path: &Path) -> Result<Project, FileError> {
     from_bytes(&alterion_fs::read(path)?)
+}
+
+/// Save with a password, or without one when `password` is `None`.
+pub fn save_protected(path: &Path, project: &Project, password: Option<&str>) -> Result<PathBuf, FileError> {
+    let path = with_extension(path);
+    if let Some(parent) = path.parent() {
+        alterion_fs::create_dir_all(parent)?;
+    }
+    alterion_fs::write(&path, to_bytes_protected(project, password)?)?;
+    Ok(path)
+}
+
+/// Open a file that may be protected.
+pub fn open_protected(path: &Path, password: Option<&str>) -> Result<Project, FileError> {
+    from_bytes_protected(&alterion_fs::read(path)?, password)
 }
 
 /// Which readers can produce a plan, and the extensions that pick them.
@@ -641,6 +702,26 @@ th:nth-child(3), td:nth-child(3) { width: 34%; }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_protected_plan_needs_its_password() {
+        let mut project = Project::blank(
+            chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap().and_hms_opt(8, 0, 0).unwrap(),
+        );
+        let id = project.allocate_task_id();
+        project.tasks.push(crate::model::Task::new(id, "Confidential bid", 480));
+        let bytes = to_bytes_protected(&project, Some("s3cret")).expect("written");
+        assert!(is_protected(&bytes));
+        assert!(!bytes.windows(16).any(|w| w == b"Confidential bid"));
+        assert!(matches!(from_bytes(&bytes), Err(FileError::PasswordRequired)));
+        assert!(matches!(from_bytes_protected(&bytes, Some("guess")), Err(FileError::WrongPassword)));
+        let back = from_bytes_protected(&bytes, Some("s3cret")).expect("opens");
+        assert_eq!(back.tasks[0].name, "Confidential bid");
+        // No password, or an empty one, writes the ordinary file.
+        let plain = to_bytes_protected(&project, Some("")).unwrap();
+        assert!(!is_protected(&plain));
+        assert!(from_bytes(&plain).is_ok());
+    }
+
     #[test]
     fn a_plan_comes_back_from_open_already_scheduled() {
         // Everything derived hangs off the scheduler. Handing a plan back

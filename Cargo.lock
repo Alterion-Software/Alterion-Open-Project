@@ -601,18 +601,22 @@ dependencies = [
 name = "aop-core"
 version = "1.0.9-beta"
 dependencies = [
+ "aes",
  "alterion-fs",
  "alterion-mpp-parser",
  "calamine",
  "cfb 0.14.0",
  "chrono",
  "flate2",
+ "hmac 0.13.0",
+ "pbkdf2",
  "pdf-writer",
  "quick-xml 0.41.0",
  "rmp-serde",
  "rust_xlsxwriter",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "web-time",
 ]
 

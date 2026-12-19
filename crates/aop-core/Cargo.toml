@@ -5,6 +5,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# A password-protected .aprj (`persist::protect`): AES-256 in counter mode,
+# HMAC-SHA256 over the whole file, the keys from PBKDF2. Pure Rust, so the
+# browser build protects files the same way.
+aes = "0.9"
+hmac = "0.13"
+pbkdf2 = "0.13"
+sha2 = "0.11"
 # std::fs on the desktop; a disk kept in IndexedDB in the browser build.
 alterion-fs = { path = "../../../alterion-open-app-shell/crates/alterion-fs" }
 alterion-mpp-parser.workspace = true

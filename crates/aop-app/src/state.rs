@@ -893,6 +893,11 @@ pub enum Dialog {
     MacroSecurity,
     /// View > Macros > View Macros.
     Macros,
+    /// The password a protected `.aprj` needs before it opens; `wrong` when
+    /// the last one tried did not open it.
+    FilePassword { path: PathBuf, wrong: bool },
+    /// File > Info > Protect with Password: set, change or remove it.
+    ProtectPassword,
     /// Task > Insert > Import Outlook Tasks.
     ImportOutlook,
 }
@@ -1305,6 +1310,10 @@ pub struct AppState {
     /// The last scheduling result, or the error explaining why it failed.
     pub report: Result<ScheduleReport, String>,
     pub file_path: Option<PathBuf>,
+    /// The password the plan is saved under (File > Info > Protect with
+    /// Password), or the one it was opened with. Held only in memory, and
+    /// forgotten when another plan takes the window.
+    pub file_password: Option<String>,
     pub dirty: bool,
 
     pub selection: Vec<usize>,
@@ -1756,6 +1765,7 @@ impl AppState {
             project: Project::blank(start),
             report: Ok(empty_report(start)),
             file_path: None,
+            file_password: None,
             dirty: false,
             selection: Vec::new(),
             selected_resource: None,
@@ -2414,6 +2424,7 @@ impl AppState {
             None => Project::blank(start),
         };
         self.file_path = None;
+        self.file_password = None;
         self.dirty = false;
         self.undo.clear();
         self.redo.clear();
@@ -2467,8 +2478,21 @@ impl AppState {
     }
 
     pub fn open_path(&mut self, path: PathBuf) {
-        match persist::open(&path) {
+        self.open_path_with(path, None);
+    }
+
+    /// Open a `.aprj`, with the password a protected one needs. Without it,
+    /// or with a wrong one, the password box comes up.
+    pub fn open_path_with(&mut self, path: PathBuf, password: Option<String>) {
+        match persist::open_protected(&path, password.as_deref()) {
+            Err(persist::FileError::PasswordRequired) => {
+                self.dialog = Some(Dialog::FilePassword { path, wrong: false });
+            }
+            Err(persist::FileError::WrongPassword) => {
+                self.dialog = Some(Dialog::FilePassword { path, wrong: true });
+            }
             Ok(project) => {
+                self.file_password = password.filter(|p| !p.is_empty());
                 self.project = project;
                 self.dirty = false;
                 self.undo.clear();
@@ -2525,6 +2549,7 @@ impl AppState {
                 // A workbook is not a plan file, so it has nowhere to save back
                 // to: Save As has to be chosen deliberately.
                 self.file_path = None;
+                self.file_password = None;
                 self.dirty = true;
                 self.undo.clear();
                 self.redo.clear();
@@ -2574,6 +2599,7 @@ impl AppState {
         // A spreadsheet is not a plan file, so there is nowhere to save back
         // to: Save As has to be chosen deliberately.
         self.file_path = None;
+        self.file_password = None;
         self.dirty = true;
         self.undo.clear();
         self.redo.clear();
@@ -2650,6 +2676,7 @@ impl AppState {
             return;
         }
         self.file_path = None;
+        self.file_password = None;
         self.project.history = Default::default();
         self.project.name = format!("{} (copy)", self.project.name);
         self.dirty = true;
@@ -2662,6 +2689,7 @@ impl AppState {
                 self.project = project;
                 // An import is a new document: it has no .aprj file behind it.
                 self.file_path = None;
+                self.file_password = None;
                 self.dirty = true;
                 self.undo.clear();
                 self.redo.clear();
@@ -4042,6 +4070,7 @@ impl AppState {
         // A plan opened from a link has no file yet, so nothing here is a
         // change to something on disk and there is nothing to recover.
         self.file_path = None;
+        self.file_password = None;
         self.dirty = true;
         self.undo.clear();
         self.redo.clear();
@@ -4109,6 +4138,7 @@ impl AppState {
         self.taken_from_server.clear();
         self.project = plan;
         self.file_path = None;
+        self.file_password = None;
         self.local_copy = Some(path);
         self.local_due = None;
         self.dirty = false;
@@ -5416,7 +5446,9 @@ impl AppState {
     /// Only unsaved work is worth snapshotting: once the plan matches its file
     /// there is nothing a snapshot could give back that the file does not.
     pub fn snapshot(&self) {
-        if self.dirty {
+        // A protected plan is never written out in the clear, so it has no
+        // snapshot; its own file, saved under the password, is what is kept.
+        if self.dirty && self.file_password.is_none() {
             crate::recovery::write(&self.project, self.file_path.as_deref());
         }
     }
@@ -5593,7 +5625,7 @@ impl AppState {
         // settings in the file.
         crate::views::persisted::store(&mut self.project);
         crate::views::persisted::store_text_styles(&mut self.project, &self.text_styles);
-        match persist::save(&path, &self.project) {
+        match persist::save_protected(&path, &self.project, self.file_password.as_deref()) {
             Ok(written) => {
                 self.status = format!("Saved to {}", written.display());
                 self.backstage_message = Some(format!("Saved {}", written.display()));

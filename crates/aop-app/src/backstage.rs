@@ -1126,6 +1126,26 @@ impl Backstage {
                     .child(div().mt(px(5.0)).text_size(px(11.0)).text_color(c.ink_faint).child(path)),
             )
             .children(error.map(|message| info_alert(message.to_string(), cx)))
+            .child({
+                // Project's Info page has Protect Project; here the password
+                // is what the file is encrypted under.
+                let protected = s.file_password.is_some();
+                let state = self.state().clone();
+                div()
+                    .mb(px(16.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        Button::new("info-protect", if protected { "Change Password..." } else { "Protect with Password..." })
+                            .on_click(move |_, _, cx| state.edit(cx, |s| s.dialog = Some(Dialog::ProtectPassword))),
+                    )
+                    .child(div().text_size(px(11.0)).text_color(c.ink_faint).child(if protected {
+                        "Saved encrypted: the file does not open without its password."
+                    } else {
+                        "Anyone with the file can open it."
+                    }))
+            })
             .child(stat_tiles(figures, cx))
             .children(chart.map(|chart| {
                 div()

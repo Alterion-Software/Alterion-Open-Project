@@ -58,6 +58,8 @@ pub fn owns(dialog: &Dialog) -> bool {
             | Dialog::MacroSecurity
             | Dialog::Macros
             | Dialog::ImportOutlook
+            | Dialog::FilePassword { .. }
+            | Dialog::ProtectPassword
     )
 }
 
@@ -127,6 +129,11 @@ impl Render for Host {
                 Dialog::AutoCorrect => cx.new(|cx| autocorrect::AutoCorrectDialog::new(shared, window, cx)).into(),
                 Dialog::PageSetup => cx.new(|cx| page_setup::PageSetupDialog::new(shared, window, cx)).into(),
                 // `owns` lets nothing else through, so this is the last one.
+                Dialog::FilePassword { path, wrong } => {
+                    let (path, wrong) = (path.clone(), *wrong);
+                    cx.new(|cx| crate::dialogs::password::OpenPasswordDialog::new(shared, path, wrong, window, cx)).into()
+                }
+                Dialog::ProtectPassword => cx.new(|cx| crate::dialogs::password::ProtectDialog::new(shared, window, cx)).into(),
                 Dialog::ImportOutlook => cx.new(|cx| crate::dialogs::outlook::OutlookDialog::new(shared, window, cx)).into(),
                 Dialog::Macros => cx.new(|cx| crate::macros::manager::MacrosDialog::new(shared, window, cx)).into(),
                 _ => cx.new(|cx| crate::macros::security::MacroSecurityDialog::new(shared, window, cx)).into(),
