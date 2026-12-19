@@ -527,6 +527,8 @@ impl PrintRequest {
             include_chart: self.include_chart,
             include_table: self.include_table,
             include_resources: self.include_resources,
+            usage: None,
+            view: None,
             show_critical: self.show_critical,
             pages: self.pages,
             dates: self.dates,
