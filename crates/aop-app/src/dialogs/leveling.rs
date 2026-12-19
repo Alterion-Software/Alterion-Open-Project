@@ -22,6 +22,7 @@ pub(super) struct LevelForm {
     pub adjust_assignments: bool,
     pub split_remaining: bool,
     pub level_manual: bool,
+    pub level_proposed: bool,
 }
 
 /// Project's names for the overallocation basis, finest first.
@@ -57,6 +58,7 @@ impl DialogHost {
             adjust_assignments: current.adjust_assignments,
             split_remaining: current.split_remaining,
             level_manual: current.level_manual,
+            level_proposed: current.level_proposed,
         }))
     }
 
@@ -189,6 +191,13 @@ impl DialogHost {
             .child(toggle("level-manual", "Level manually scheduled tasks", f.level_manual, |f| {
                 f.level_manual = !f.level_manual
             }, cx))
+            .child(toggle(
+                "level-proposed",
+                "Level resources with the proposed booking type",
+                f.level_proposed,
+                |f| f.level_proposed = !f.level_proposed,
+                cx,
+            ))
             .child(hint(
                 "Standard moves the task with the most slack first, so the tasks holding up the finish stay put. \
                  ID Only moves whichever comes later in the plan. Priority, Standard lets the higher Priority keep \
@@ -236,6 +245,7 @@ impl DialogHost {
             f.adjust_assignments,
             f.split_remaining,
             f.level_manual,
+            f.level_proposed,
         );
         self.shared.state.edit(cx, |writer| {
             let options = &mut writer.leveling;
@@ -247,6 +257,7 @@ impl DialogHost {
                 options.adjust_assignments,
                 options.split_remaining,
                 options.level_manual,
+                options.level_proposed,
             ) = chosen;
             options.from = from;
             options.to = to;

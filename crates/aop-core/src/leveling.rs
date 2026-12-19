@@ -101,6 +101,11 @@ pub struct LevelingOptions {
     /// left alone, and a task that starts before the range is not moved.
     pub from: Option<NaiveDateTime>,
     pub to: Option<NaiveDateTime>,
+    /// Project's "Level resources with the proposed booking type". Off by
+    /// default, as in Project: a proposed booking is a pencilled-in one, and
+    /// its overallocation is left for the planner to firm up or drop rather
+    /// than moving committed work around it.
+    pub level_proposed: bool,
 }
 
 impl Default for LevelingOptions {
@@ -116,6 +121,7 @@ impl Default for LevelingOptions {
             split_remaining: false,
             from: None,
             to: None,
+            level_proposed: false,
         }
     }
 }
@@ -191,8 +197,20 @@ pub fn level(project: &mut Project, options: &LevelingOptions) -> LevelingResult
         baseline_finish: before.finish,
         calendars: EffectiveCalendars::build(project),
     };
+    // Resources on a proposed booking are left out unless asked for: their
+    // conflicts are neither resolved nor counted.
+    let proposed: HashSet<ResourceId> = project
+        .resources
+        .iter()
+        .filter(|r| !options.level_proposed && r.booking == crate::parity::BookingType::Proposed)
+        .map(|r| r.id)
+        .collect();
+    let in_play = |mut conflicts: Vec<OverloadPeriod>| {
+        conflicts.retain(|o| !proposed.contains(&o.resource));
+        conflicts
+    };
     let mut load = Load::build(project, &run.calendars);
-    let mut conflicts = load.overloads(project, options.basis);
+    let mut conflicts = in_play(load.overloads(project, options.basis));
     let was_over: HashSet<ResourceId> = conflicts.iter().map(|o| o.resource).collect();
 
     let mut outcome = LevelingResult::default();
@@ -212,7 +230,7 @@ pub fn level(project: &mut Project, options: &LevelingOptions) -> LevelingResult
             // look. The move counter still bounds the whole run.
             stuck.clear();
             load = Load::build(project, &run.calendars);
-            conflicts = load.overloads(project, options.basis);
+            conflicts = in_play(load.overloads(project, options.basis));
         } else {
             stuck.insert((conflict.resource, conflict.start));
         }
@@ -806,6 +824,19 @@ mod tests {
         assign(&mut project, 1, ana, 1.0);
         let _ = crate::schedule(&mut project);
         (project, ana)
+    }
+
+    #[test]
+    fn a_proposed_booking_is_levelled_only_when_asked() {
+        let (mut project, ana) = clash();
+        if let Some(resource) = project.resources.iter_mut().find(|r| r.id == ana) {
+            resource.booking = crate::parity::BookingType::Proposed;
+        }
+        let left = level(&mut project, &LevelingOptions::default());
+        assert!(left.delayed.is_empty(), "a proposed booking is left for the planner");
+        assert_eq!(left.remaining, 0, "and not counted as unresolved");
+        let asked = level(&mut project, &LevelingOptions { level_proposed: true, ..LevelingOptions::default() });
+        assert_eq!(asked.delayed.len(), 1, "with the box ticked it levels as any other");
     }
 
     #[test]
