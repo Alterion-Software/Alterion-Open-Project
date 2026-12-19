@@ -62,6 +62,7 @@ const TASK_KEYS: &[&str] = &[
     "collapsed",
     "on_timeline",
     "timeline_callout",
+    "timeline_bar",
     "hyperlink",
     "outline_codes",
     "wbs_code",

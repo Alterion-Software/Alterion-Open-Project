@@ -712,6 +712,10 @@ pub struct Task {
     /// timeline as a named bracket rather than as a bar in a lane.
     #[serde(default, skip_serializing_if = "crate::parity::is_false")]
     pub timeline_callout: bool,
+    /// Which timeline bar the task is on, from 0 (Timeline Format's Add
+    /// Timeline Bar makes more).
+    #[serde(default, skip_serializing_if = "crate::parity::is_zero_u8")]
+    pub timeline_bar: u8,
     /// Task Information's "Mark task as milestone": a task with a duration
     /// that is still drawn and reported as a milestone. Off means a
     /// milestone is a task without duration, which is all there has been.
@@ -808,6 +812,7 @@ impl Task {
             rollup: false,
             on_timeline: false,
             timeline_callout: false,
+            timeline_bar: 0,
             marked_milestone: false,
             created: None,
             contact: String::new(),

@@ -38,6 +38,8 @@ pub struct TimelineFormat {
     /// whether they are bold.
     pub text_size_pt: f32,
     pub text_bold: bool,
+    /// How many timeline bars are stacked, at least one.
+    pub bars: u8,
 }
 
 impl Default for TimelineFormat {
@@ -51,6 +53,7 @@ impl Default for TimelineFormat {
             bar_colour: String::new(),
             text_size_pt: 0.0,
             text_bold: false,
+            bars: 1,
         }
     }
 }
@@ -69,6 +72,14 @@ impl TimelineFormat {
         ("Jan 28", "%b %-d"),
         ("Wed 1/28", "%a %-m/%-d"),
     ];
+
+    /// The most timeline bars there can be.
+    pub const MOST_BARS: u8 = 5;
+
+    /// How many bars there are, kept in range.
+    pub fn bar_count(&self) -> u8 {
+        self.bars.clamp(1, Self::MOST_BARS)
+    }
 
     /// The pattern dates are written in: the chosen one, or `fallback`.
     pub fn pattern<'a>(&'a self, fallback: &'a str) -> &'a str {
@@ -347,6 +358,8 @@ pub struct Entry {
     pub critical: bool,
     pub name: String,
     pub callout: bool,
+    /// The timeline bar it is on.
+    pub bar: u8,
 }
 
 /// One tick of the scale: where it is, and its label, empty when it does not
@@ -369,6 +382,9 @@ pub struct TimelineLayout {
     pub total_days: f64,
     pub items: Vec<Item>,
     pub lanes: usize,
+    /// Each timeline bar's first lane and how many lanes it has, top first.
+    #[serde(default)]
+    pub bars: Vec<(usize, usize)>,
     pub ticks: Vec<ScaleTick>,
     pub caption: String,
     /// The plan's start and finish, written in the date pattern asked for.
@@ -408,6 +424,7 @@ pub fn entries_of(project: &Project, show_critical: bool) -> (Vec<Entry>, NaiveD
             critical: show_critical && crate::issues::shows_as_critical(project, index),
             name: task.name.clone(),
             callout: task.timeline_callout,
+            bar: task.timeline_bar.min(project.timeline_format.bar_count() - 1),
         })
         .collect();
     let first = entries.iter().map(|e| e.start.date()).fold(project.start_date.date(), NaiveDate::min);
@@ -487,9 +504,22 @@ pub fn build(
             callout: entry.callout,
         });
     }
-    let (lane_of, lanes) = pack_lanes(&spans);
-    for (item, lane) in items.iter_mut().zip(lane_of) {
-        item.lane = lane;
+    // Each timeline bar packs its own tasks into its own lanes, stacked in
+    // order; a bar with nothing on it still has one lane, so it shows.
+    let bar_count = format.bar_count() as usize;
+    let mut bars: Vec<(usize, usize)> = Vec::with_capacity(bar_count);
+    let mut lanes = 0usize;
+    for bar in 0..bar_count {
+        let members: Vec<usize> =
+            (0..entries.len()).filter(|&n| entries[n].bar as usize == bar.min(bar_count - 1)).collect();
+        let bar_spans: Vec<(f64, f64)> = members.iter().map(|&n| spans[n]).collect();
+        let (lane_of, used) = pack_lanes(&bar_spans);
+        for (&n, lane) in members.iter().zip(lane_of) {
+            items[n].lane = lanes + lane;
+        }
+        let used = if bar_count == 1 { used } else { used.max(1) };
+        bars.push((lanes, used));
+        lanes += used;
     }
 
     // The scale: ticks as far apart as the step promises, each named when
@@ -520,6 +550,7 @@ pub fn build(
         total_days,
         items,
         lanes,
+        bars,
         ticks: scale,
         caption,
         start: project.start_date.format(date_pattern).to_string(),
@@ -564,6 +595,136 @@ pub fn chart_left_for(layout: &TimelineLayout, gantt_origin: NaiveDate, px_per_d
     (x / layout.width.max(1.0) * layout.total_days - offset) * px_per_day
 }
 
+/// Copy Timeline as text: one line per task on the timeline, bar by bar,
+/// tab-separated as a spreadsheet takes it.
+pub fn timeline_text(project: &Project, date_pattern: &str) -> String {
+    let format = &project.timeline_format;
+    let pattern = format.pattern(date_pattern);
+    let (entries, _, _) = entries_of(project, false);
+    let mut out = vec!["Bar\tTask\tStart\tFinish\tShown as".to_string()];
+    for bar in 0..format.bar_count() {
+        for entry in entries.iter().filter(|e| e.bar == bar) {
+            let shown = if entry.callout { "Callout" } else if entry.marker { "Milestone" } else { "Bar" };
+            out.push(format!(
+                "{}\t{}\t{}\t{}\t{shown}",
+                bar + 1,
+                entry.name,
+                entry.start.format(pattern),
+                entry.finish.format(pattern)
+            ));
+        }
+    }
+    out.join("\n")
+}
+
+fn xml_text(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Copy Timeline as a picture: the timeline laid out `width` wide and drawn
+/// as SVG, in the light colours a document takes.
+pub fn timeline_svg(project: &Project, width: f64, date_pattern: &str) -> String {
+    // A measure close to the sans serif the picture names, so names that
+    // fit here fit when it is pasted.
+    let mut measure = |text: &str| text.chars().count() as f64 * LABEL_SIZE as f64 * 0.55;
+    let (entries, first, last) = entries_of(project, true);
+    let key = key_of(&entries, (first, last), project, width);
+    let layout = build(project, entries, (first, last), key, width, date_pattern, &mut measure);
+    let lanes_h = layout.lanes_height();
+    let top = 18.0;
+    let height = top + lanes_h + SCALE_H + 4.0;
+    let fill = if project.timeline_format.bar_colour.trim().starts_with('#') {
+        project.timeline_format.bar_colour.trim().to_string()
+    } else {
+        "#7aa7d8".to_string()
+    };
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.0}\" height=\"{height:.0}\" viewBox=\"0 0 {w:.0} {height:.0}\" font-family=\"Segoe UI, Arial, sans-serif\" font-size=\"{size}\">\
+         <rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>",
+        w = width,
+        size = LABEL_SIZE
+    );
+    if project.timeline_format.show_start_finish {
+        svg += &format!("<text x=\"2\" y=\"12\" fill=\"#555\">{}</text>", xml_text(&layout.start));
+        svg += &format!(
+            "<text x=\"{:.0}\" y=\"12\" fill=\"#555\" text-anchor=\"end\">{}</text>",
+            width - 2.0,
+            xml_text(&layout.finish)
+        );
+    }
+    for (n, (first_lane, _)) in layout.bars.iter().enumerate().skip(1) {
+        let y = top + *first_lane as f64 * LANE_H;
+        svg += &format!("<line x1=\"0\" x2=\"{width:.0}\" y1=\"{y:.1}\" y2=\"{y:.1}\" stroke=\"#ccc\" stroke-dasharray=\"3 3\"/>");
+        svg += &format!("<text x=\"2\" y=\"{:.1}\" fill=\"#999\" font-size=\"8\">Bar {}</text>", y + 9.0, n + 1);
+    }
+    for item in &layout.items {
+        let lane_top = top + item.lane as f64 * LANE_H;
+        let bar_top = lane_top + BAR_TOP;
+        let colour = if item.critical { "#d9534f" } else { fill.as_str() };
+        if item.callout {
+            let y = bar_top + BAR_H / 2.0;
+            svg += &format!(
+                "<polyline points=\"{l:.1},{t:.1} {l:.1},{y:.1} {r:.1},{y:.1} {r:.1},{t:.1}\" fill=\"none\" stroke=\"{colour}\" stroke-width=\"1.5\"/>",
+                l = item.left,
+                r = item.right.max(item.left + 1.0),
+                t = bar_top
+            );
+        } else if item.marker {
+            let x = (item.left + item.right) / 2.0;
+            let mid = bar_top + BAR_H / 2.0;
+            svg += &format!(
+                "<polygon points=\"{x:.1},{a:.1} {b:.1},{mid:.1} {x:.1},{c:.1} {d:.1},{mid:.1}\" fill=\"#555\"/>",
+                a = mid - BAR_H / 2.0,
+                b = x + DIAMOND,
+                c = mid + BAR_H / 2.0,
+                d = x - DIAMOND
+            );
+        } else {
+            svg += &format!(
+                "<rect x=\"{:.1}\" y=\"{bar_top:.1}\" width=\"{:.1}\" height=\"{BAR_H}\" rx=\"3\" fill=\"{colour}\"/>",
+                item.left,
+                item.right - item.left
+            );
+        }
+        match &item.label {
+            Label::None => {}
+            Label::Inside { text } => {
+                svg += &format!(
+                    "<text x=\"{:.1}\" y=\"{:.1}\" fill=\"#fff\" font-weight=\"600\">{}</text>",
+                    item.left + INSIDE_PAD,
+                    bar_top + BAR_H - 3.5,
+                    xml_text(text)
+                );
+            }
+            Label::Callout { x, text, .. } => {
+                svg += &format!(
+                    "<text x=\"{x:.1}\" y=\"{:.1}\" fill=\"#222\">{}</text>",
+                    lane_top + BAR_TOP - 3.0,
+                    xml_text(text)
+                );
+            }
+        }
+    }
+    let scale_top = top + lanes_h;
+    svg += &format!(
+        "<rect x=\"0.5\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"3\" fill=\"#eef1f5\" stroke=\"#c8ced6\"/>",
+        scale_top + 2.0,
+        width - 1.0,
+        SCALE_H - 3.0
+    );
+    if project.timeline_format.show_timescale {
+        for tick in &layout.ticks {
+            svg += &format!(
+                "<text x=\"{:.1}\" y=\"{:.1}\" fill=\"#555\" font-size=\"{SCALE_SIZE}\">{}</text>",
+                tick.x + 3.0,
+                scale_top + SCALE_H - 5.0,
+                xml_text(&tick.label)
+            );
+        }
+    }
+    svg + "</svg>"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,6 +735,36 @@ mod tests {
 
     fn day(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    #[test]
+    fn tasks_on_separate_bars_get_separate_lanes_and_copy_out() {
+        let start = day(2026, 3, 2).and_hms_opt(8, 0, 0).unwrap();
+        let mut project = Project::blank(start);
+        for (name, bar) in [("Design", 0u8), ("Build", 1)] {
+            let id = project.allocate_task_id();
+            let mut task = crate::model::Task::new(id, name, 5 * 480);
+            task.on_timeline = true;
+            task.timeline_bar = bar;
+            project.tasks.push(task);
+        }
+        crate::schedule::schedule(&mut project).unwrap();
+        project.timeline_format.bars = 3;
+        let (entries, first, last) = entries_of(&project, false);
+        let key = key_of(&entries, (first, last), &project, 800.0);
+        let layout = build(&project, entries, (first, last), key, 800.0, "%Y-%m-%d", &mut mono);
+        assert_eq!(layout.bars.len(), 3);
+        assert_eq!(layout.lanes, 3, "two bars with one task each and an empty one");
+        assert_eq!(layout.items[0].lane, 0);
+        assert_eq!(layout.items[1].lane, 1, "Build is on the second bar, under the first");
+        let text = timeline_text(&project, "%Y-%m-%d");
+        assert!(text.contains("2\tBuild\t2026-03-02"), "{text}");
+        let svg = timeline_svg(&project, 600.0, "%Y-%m-%d");
+        assert!(svg.starts_with("<svg") && svg.contains("Build") && svg.contains("Bar 2"));
+        // Fewer bars than a task names: it goes on the last one.
+        project.timeline_format.bars = 1;
+        let (entries, ..) = entries_of(&project, false);
+        assert!(entries.iter().all(|e| e.bar == 0));
     }
 
     #[test]

@@ -421,6 +421,13 @@ fn paint_strip(
     if layout.items.is_empty() {
         p.text(HINT, (0.0, scroll, HINT_H), 11.0, c.ink_faint, &font, Some(width));
     }
+    // Where one timeline bar ends and the next begins: a dashed rule and
+    // the bar's number.
+    for (n, (first_lane, _)) in layout.bars.iter().enumerate().skip(1) {
+        let y = *first_lane as f64 * LANE_H;
+        p.stroke(&[(0.0, y), (width, y)], 1.0, c.line, None);
+        p.text(format!("Bar {}", n + 1), (2.0, y, 10.0), 8.0, c.ink_faint, &font, None);
+    }
     for item in &layout.items {
         let top = item.lane as f64 * LANE_H;
         if top + LANE_H < scroll || top > scroll + lanes_h {

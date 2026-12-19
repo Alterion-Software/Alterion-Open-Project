@@ -38,6 +38,39 @@ impl AppState {
         self.dirty = true;
     }
 
+    /// Add Timeline Bar (`true`) or take the last one away, whose tasks go
+    /// onto the bar above it.
+    pub fn change_timeline_bars(&mut self, add: bool) {
+        let count = self.project.timeline_format.bar_count();
+        let next = if add { (count + 1).min(TimelineFormat::MOST_BARS) } else { count.saturating_sub(1).max(1) };
+        if next == count {
+            return;
+        }
+        self.checkpoint_unscripted();
+        self.project.timeline_format.bars = next;
+        for task in &mut self.project.tasks {
+            task.timeline_bar = task.timeline_bar.min(next - 1);
+        }
+        self.dirty = true;
+        self.status = format!("The timeline has {next} bar{}", if next == 1 { "" } else { "s" });
+    }
+
+    /// Put the selected tasks on timeline bar `bar` (from 0), and on the
+    /// timeline if they were not.
+    pub fn move_to_timeline_bar(&mut self, bar: u8) {
+        let bar = bar.min(self.project.timeline_format.bar_count() - 1);
+        let rows: Vec<usize> = self.selection.iter().copied().filter(|&r| r < self.project.tasks.len()).collect();
+        if rows.iter().all(|&r| self.project.tasks[r].on_timeline && self.project.tasks[r].timeline_bar == bar) {
+            return;
+        }
+        self.checkpoint_unscripted();
+        for row in rows {
+            self.project.tasks[row].on_timeline = true;
+            self.project.tasks[row].timeline_bar = bar;
+        }
+        self.dirty = true;
+    }
+
     /// Display as Callout (`true`) or as Bar for the selected tasks, putting
     /// them on the Timeline if they were not.
     pub fn set_timeline_callout(&mut self, callout: bool) {
@@ -54,6 +87,27 @@ impl AppState {
         self.dirty = true;
         self.status = if callout { "Shown as callouts on the Timeline".into() } else { "Shown as bars on the Timeline".into() };
     }
+}
+
+/// Copy Timeline: the timeline as a picture, with the same tasks as text
+/// beside it for programs that take text only.
+pub fn copy_timeline(state: &Entity<AppState>, cx: &mut gpui::App) {
+    let (svg, text) = {
+        let s = state.read(cx);
+        let pattern = crate::state::date_pattern_in_use();
+        (
+            aop_core::view::timeline::timeline_svg(&s.project, 900.0, pattern),
+            aop_core::view::timeline::timeline_text(&s.project, pattern),
+        )
+    };
+    let image = gpui::Image::from_bytes(gpui::ImageFormat::Svg, svg.into_bytes());
+    cx.write_to_clipboard(gpui::ClipboardItem {
+        entries: vec![
+            gpui::ClipboardEntry::Image(image),
+            gpui::ClipboardEntry::String(gpui::ClipboardString::new(text)),
+        ],
+    });
+    state.edit(cx, |s| s.status = "Copied the timeline as a picture and as text".into());
 }
 
 pub struct TimelineFormatDialog {
@@ -163,9 +217,39 @@ impl Render for TimelineFormatDialog {
                     .on_click(move |_, _, cx| as_callout.edit(cx, |s| s.set_timeline_callout(true))),
             );
 
+        let count = format.bar_count();
+        let (adding, removing) = (state.clone(), state.clone());
+        let mut bars = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                Button::new("tl-add-bar", "Add Timeline Bar")
+                    .disabled(count >= TimelineFormat::MOST_BARS)
+                    .on_click(move |_, _, cx| adding.edit(cx, |s| s.change_timeline_bars(true))),
+            )
+            .child(
+                Button::new("tl-remove-bar", "Remove Last Bar")
+                    .disabled(count <= 1)
+                    .on_click(move |_, _, cx| removing.edit(cx, |s| s.change_timeline_bars(false))),
+            );
+        if count > 1 {
+            for bar in 0..count {
+                let state = state.clone();
+                bars = bars.child(
+                    chip(format!("tl-bar-{bar}"), format!("Selection to bar {}", bar + 1), false, cx)
+                        .when(!selected, |chip| chip.opacity(0.5))
+                        .on_click(move |_, _, cx| state.edit(cx, |s| s.move_to_timeline_bar(bar))),
+                );
+            }
+        }
+
         let body = div()
             .flex()
             .flex_col()
+            .child(heading("TIMELINE BARS"))
+            .child(bars)
             .child(heading("SHOW/HIDE"))
             .child(shows)
             .child(heading("DATE FORMAT"))
@@ -178,6 +262,9 @@ impl Render for TimelineFormatDialog {
             .child(current)
             .child(note("Changes show on the Timeline as they are made, and Undo takes each back.", false, cx));
         let foot = vec![
+            Button::new("tl-copy", "Copy Timeline")
+                .on_click(cx.listener(|this, _, _, cx| copy_timeline(&this.shared.state, cx)))
+                .into_any_element(),
             Button::new("tl-reset", "Reset")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.shared.state.edit(cx, |s| s.set_timeline_format(|f| *f = TimelineFormat::default()))
@@ -209,5 +296,22 @@ mod tests {
         assert!(!state.project.tasks[0].timeline_callout);
         state.undo();
         assert!(state.project.timeline_format.show_today);
+    }
+
+    #[test]
+    fn timeline_bars_are_added_filled_and_taken_away() {
+        let mut state = AppState::new();
+        state.append_task("Design");
+        state.select(0);
+        state.change_timeline_bars(true);
+        state.change_timeline_bars(true);
+        assert_eq!(state.project.timeline_format.bar_count(), 3);
+        state.move_to_timeline_bar(2);
+        assert_eq!(state.project.tasks[0].timeline_bar, 2);
+        assert!(state.project.tasks[0].on_timeline);
+        state.change_timeline_bars(false);
+        assert_eq!(state.project.tasks[0].timeline_bar, 1, "a removed bar's tasks move up");
+        state.undo();
+        assert_eq!(state.project.tasks[0].timeline_bar, 2);
     }
 }

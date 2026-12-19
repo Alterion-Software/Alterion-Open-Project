@@ -595,6 +595,10 @@ pub(crate) fn is_true(value: &bool) -> bool {
     *value
 }
 
+pub(crate) fn is_zero_u8(value: &u8) -> bool {
+    *value == 0
+}
+
 pub(crate) fn is_false(value: &bool) -> bool {
     !*value
 }
