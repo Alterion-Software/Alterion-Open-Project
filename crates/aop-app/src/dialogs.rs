@@ -68,6 +68,7 @@ pub(crate) mod pool;
 pub(crate) mod report_designer;
 pub(crate) mod sorting;
 pub(crate) mod tables;
+pub(crate) mod timeline_format;
 pub(crate) mod timescale;
 pub(crate) mod tracking;
 
@@ -1464,7 +1465,8 @@ impl DialogHost {
             | Dialog::ImportOutlook
             | Dialog::FilePassword { .. }
             | Dialog::ProtectPassword
-            | Dialog::BestPractice => self.message_box("", "", cx),
+            | Dialog::BestPractice
+            | Dialog::TimelineFormat => self.message_box("", "", cx),
             Dialog::RecurringTask(_) | Dialog::FieldSettings(_) => { let (title, width, body) = crate::taskdialogs::hosted(dialog, &self.shared, window, cx); Shape::new(title, width, body) }
         }
     }

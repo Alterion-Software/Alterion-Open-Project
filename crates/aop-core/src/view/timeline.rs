@@ -17,6 +17,65 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Project, WorkCalendar};
 
+/// How the Timeline is drawn: the choices of its Format tab.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TimelineFormat {
+    /// Show/Hide: the plan's start and finish dates at the strip's ends.
+    pub show_start_finish: bool,
+    /// Show/Hide: dates under each task's name.
+    pub show_task_dates: bool,
+    /// Show/Hide: the date scale on the project bar.
+    pub show_timescale: bool,
+    /// Show/Hide: the line at today.
+    pub show_today: bool,
+    /// Date Format, a chrono pattern; empty is the application's own.
+    pub date_format: String,
+    /// The fill of an ordinary task bar, a palette name or `#rrggbb`; empty
+    /// is the theme's.
+    pub bar_colour: String,
+    /// Text Styles: the task names' size in points, 0 for the default, and
+    /// whether they are bold.
+    pub text_size_pt: f32,
+    pub text_bold: bool,
+}
+
+impl Default for TimelineFormat {
+    fn default() -> Self {
+        Self {
+            show_start_finish: true,
+            show_task_dates: false,
+            show_timescale: true,
+            show_today: true,
+            date_format: String::new(),
+            bar_colour: String::new(),
+            text_size_pt: 0.0,
+            text_bold: false,
+        }
+    }
+}
+
+impl TimelineFormat {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The Date Format choices Project offers, as (label, pattern).
+    pub const DATE_FORMATS: [(&'static str, &'static str); 6] = [
+        ("Default", ""),
+        ("1/28/2026", "%-m/%-d/%Y"),
+        ("28/01/2026", "%d/%m/%Y"),
+        ("2026-01-28", "%Y-%m-%d"),
+        ("Jan 28", "%b %-d"),
+        ("Wed 1/28", "%a %-m/%-d"),
+    ];
+
+    /// The pattern dates are written in: the chosen one, or `fallback`.
+    pub fn pattern<'a>(&'a self, fallback: &'a str) -> &'a str {
+        if self.date_format.trim().is_empty() { fallback } else { &self.date_format }
+    }
+}
+
 /// One lane: a line for a callout over a line for the bar, and some air.
 pub const LANE_H: f64 = 30.0;
 /// Where the bar sits in its lane, and how tall it is.
@@ -273,6 +332,9 @@ pub struct Item {
     pub marker: bool,
     pub critical: bool,
     pub label: Label,
+    /// Drawn as a callout: a bracket over the span with the name above it.
+    #[serde(default)]
+    pub callout: bool,
 }
 
 /// One task on the timeline, before it is laid out.
@@ -284,6 +346,7 @@ pub struct Entry {
     pub marker: bool,
     pub critical: bool,
     pub name: String,
+    pub callout: bool,
 }
 
 /// One tick of the scale: where it is, and its label, empty when it does not
@@ -344,6 +407,7 @@ pub fn entries_of(project: &Project, show_critical: bool) -> (Vec<Entry>, NaiveD
             marker: project.is_marker(index),
             critical: show_critical && crate::issues::shows_as_critical(project, index),
             name: task.name.clone(),
+            callout: task.timeline_callout,
         })
         .collect();
     let first = entries.iter().map(|e| e.start.date()).fold(project.start_date.date(), NaiveDate::min);
@@ -360,6 +424,7 @@ pub fn key_of(entries: &[Entry], (first, last): (NaiveDate, NaiveDate), project:
     entries.hash(&mut hasher);
     (first, last, project.start_date, project.finish_date).hash(&mut hasher);
     (width.round() as i64).hash(&mut hasher);
+    format!("{:?}", project.timeline_format).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -376,6 +441,8 @@ pub fn build(
     let last_day = last + Duration::days(1);
     let total_days = (last_day - first_day).num_days().max(1) as f64;
     let x = |at: NaiveDateTime| timeline_fraction(&project.calendar, first_day, total_days, at) * width;
+    let format = &project.timeline_format;
+    let date_pattern = format.pattern(date_pattern);
 
     let mut items: Vec<Item> = Vec::with_capacity(entries.len());
     let mut spans: Vec<(f64, f64)> = Vec::with_capacity(entries.len());
@@ -387,7 +454,27 @@ pub fn build(
             let finish = x(entry.finish).max(start + MIN_BAR_W);
             (start, finish)
         };
-        let (label, span) = place_label(&entry.name, bar, entry.marker, width, measure);
+        // With Show Task Dates on, the dates follow the name, as Project
+        // writes them under it.
+        let name = if format.show_task_dates {
+            let start = entry.start.format(date_pattern).to_string();
+            if entry.marker {
+                format!("{}  {start}", entry.name)
+            } else {
+                format!("{}  {start} - {}", entry.name, entry.finish.format(date_pattern))
+            }
+        } else {
+            entry.name.clone()
+        };
+        let (label, span) = if entry.callout {
+            // A callout's name always sits over its span, never inside it.
+            let text = ellipsize(&name, width.max(1.0), measure);
+            let wide = measure(&text);
+            let at = bar.0.clamp(0.0, (width - wide).max(0.0));
+            (Label::Callout { x: at, width: wide, text }, (bar.0.min(at), bar.1.max(at + wide)))
+        } else {
+            place_label(&name, bar, entry.marker, width, measure)
+        };
         spans.push(span);
         items.push(Item {
             index: entry.index,
@@ -397,6 +484,7 @@ pub fn build(
             marker: entry.marker,
             critical: entry.critical,
             label,
+            callout: entry.callout,
         });
     }
     let (lane_of, lanes) = pack_lanes(&spans);
@@ -486,6 +574,30 @@ mod tests {
 
     fn day(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    #[test]
+    fn the_format_reaches_the_layout() {
+        let start = day(2026, 3, 2).and_hms_opt(8, 0, 0).unwrap();
+        let mut project = Project::blank(start);
+        let id = project.allocate_task_id();
+        let mut task = crate::model::Task::new(id, "Design", 5 * 480);
+        task.on_timeline = true;
+        task.timeline_callout = true;
+        project.tasks.push(task);
+        crate::schedule::schedule(&mut project).unwrap();
+        project.timeline_format.show_task_dates = true;
+        project.timeline_format.date_format = "%Y-%m-%d".into();
+        let (entries, first, last) = entries_of(&project, false);
+        let key = key_of(&entries, (first, last), &project, 800.0);
+        let layout = build(&project, entries, (first, last), key, 800.0, "%d %b", &mut mono);
+        assert!(layout.items[0].callout);
+        assert!(matches!(&layout.items[0].label, Label::Callout { text, .. } if text.contains("2026-03-02")), "{:?}", layout.items[0].label);
+        assert_eq!(layout.start, "2026-03-02", "the timeline's own date format");
+        let mut plain = project.clone();
+        plain.timeline_format = TimelineFormat::default();
+        let (entries, ..) = entries_of(&plain, false);
+        assert_ne!(key_of(&entries, (first, last), &plain, 800.0), key, "a format change lays out again");
     }
 
     #[test]

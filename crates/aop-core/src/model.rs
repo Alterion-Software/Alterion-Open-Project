@@ -708,6 +708,10 @@ pub struct Task {
     /// the timeline shows the plan as a whole, as it always has.
     #[serde(default, skip_serializing_if = "crate::parity::is_false")]
     pub on_timeline: bool,
+    /// Timeline Format's "Display as Callout": the task is drawn over the
+    /// timeline as a named bracket rather than as a bar in a lane.
+    #[serde(default, skip_serializing_if = "crate::parity::is_false")]
+    pub timeline_callout: bool,
     /// Task Information's "Mark task as milestone": a task with a duration
     /// that is still drawn and reported as a milestone. Off means a
     /// milestone is a task without duration, which is all there has been.
@@ -803,6 +807,7 @@ impl Task {
             hide_bar: false,
             rollup: false,
             on_timeline: false,
+            timeline_callout: false,
             marked_milestone: false,
             created: None,
             contact: String::new(),
@@ -1040,6 +1045,10 @@ pub struct Project {
     /// chart can draw them in the order it finds them.
     #[serde(default)]
     pub drawings: Vec<crate::draw::Drawing>,
+    /// How the Timeline is drawn: its Format tab's Show/Hide and date
+    /// format, and the bars' colour.
+    #[serde(default, skip_serializing_if = "crate::view::timeline::TimelineFormat::is_default")]
+    pub timeline_format: crate::view::timeline::TimelineFormat,
     pub currency_symbol: String,
     pub show_project_summary: bool,
     /// How little slack makes a task critical, in minutes. Zero is the usual
@@ -1185,6 +1194,7 @@ impl Project {
             custom_fields: Default::default(),
             resource_custom_fields: Default::default(),
             drawings: Vec::new(),
+            timeline_format: Default::default(),
             currency_symbol: "$".into(),
             show_project_summary: false,
             critical_slack_minutes: 0,

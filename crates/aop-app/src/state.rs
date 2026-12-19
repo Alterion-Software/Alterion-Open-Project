@@ -900,6 +900,8 @@ pub enum Dialog {
     ProtectPassword,
     /// Report > Best Practice Analyzer.
     BestPractice,
+    /// The Timeline's Format tab.
+    TimelineFormat,
     /// Task > Insert > Import Outlook Tasks.
     ImportOutlook,
 }

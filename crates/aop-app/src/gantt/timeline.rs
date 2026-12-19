@@ -57,6 +57,7 @@ use crate::workspace::Shared;
 // what is here is the band that paints it and drags the chart's window.
 use aop_core::view::timeline::*;
 
+
 type Layout = TimelineLayout;
 
 /// The tasks on the timeline, the days the strip covers.
@@ -209,6 +210,7 @@ impl Render for TimelineBand {
         // this only has to be close: it decides which names fit.
         let width = (f(window.viewport_size().width) - 22.0).max(100.0);
         let layout = self.layout(width, window, cx);
+        let format = self.shared.state.read(cx).project.timeline_format.clone();
 
         let (gantt, px_per_day) = {
             let pane = self.shared.chart_scroll.0.read(cx);
@@ -240,21 +242,37 @@ impl Render for TimelineBand {
                     .text_color(c.ink_faint)
                     .child(layout.caption.to_uppercase()),
             )
-            .child(div().text_color(c.ink_soft).child(layout.start.clone()))
+            .when(format.show_start_finish, |head| head.child(div().text_color(c.ink_soft).child(layout.start.clone())))
             .child(div().flex_1())
-            .child(div().text_color(c.ink_soft).child(layout.finish.clone()));
+            .child(
+                div()
+                    .id("timeline-format")
+                    .px(px(4.0))
+                    .rounded(px(3.0))
+                    .cursor_pointer()
+                    .text_size(px(9.0))
+                    .text_color(c.ink_faint)
+                    .hover(|d| d.bg(c.surface_2))
+                    .on_click({
+                        let state = self.shared.state.clone();
+                        move |_, _, cx| state.edit(cx, |s| s.dialog = Some(crate::state::Dialog::TimelineFormat))
+                    })
+                    .child("FORMAT"),
+            )
+            .when(format.show_start_finish, |head| head.child(div().text_color(c.ink_soft).child(layout.finish.clone())));
 
         let strip = {
             let shared = self.shared.clone();
             let view = cx.entity().downgrade();
             let drag = self.drag.clone();
             let layout = layout.clone();
+            let paint_format = format.clone();
             canvas(
                 |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
                 move |bounds, hitbox, window, cx| {
                     let scale = f(bounds.size.width) / layout.width.max(1.0);
                     let at_x = move |position: gpui::Point<Pixels>| (f(position.x) - f(bounds.origin.x)) / scale.max(1e-9);
-                    paint_strip(bounds, &layout, gantt_window, (lanes_h, scroll.get()), window, cx);
+                    paint_strip(bounds, &layout, &paint_format, gantt_window, (lanes_h, scroll.get()), window, cx);
 
                     // A press on a task selects it in the plan. Anywhere else
                     // it picks up the chart's window, and dragging that
@@ -357,15 +375,23 @@ fn caption_text(caption: &str, c: &Colours) -> gpui::Div {
 fn paint_strip(
     bounds: Bounds<Pixels>,
     layout: &Layout,
+    format: &TimelineFormat,
     gantt_window: Option<(f64, f64)>,
     (lanes_h, scroll): (f64, f64),
     window: &mut Window,
     cx: &mut App,
 ) {
     let c = *cx.colours();
-    let font = chart_font(cx);
+    let palette = cx.theme().palette;
+    let mut font = chart_font(cx);
     let mut bold = font.clone();
     bold.weight = FontWeight::SEMIBOLD;
+    if format.text_bold {
+        font.weight = FontWeight::SEMIBOLD;
+    }
+    // Text Styles: a size in points, as the other Text Styles take it.
+    let label_size = if format.text_size_pt > 0.0 { (format.text_size_pt * 4.0 / 3.0).clamp(7.0, 14.0) } else { LABEL_SIZE };
+    let bar_fill = (!format.bar_colour.trim().is_empty()).then(|| palette.resolve(&format.bar_colour)).flatten();
     let scale = f(bounds.size.width) / layout.width.max(1.0);
     let (ox, oy) = (f(bounds.origin.x), f(bounds.origin.y));
     let total_h = lanes_h + SCALE_H;
@@ -399,22 +425,31 @@ fn paint_strip(
         }
         let (left, right) = (item.left * scale, item.right * scale);
         let bar_top = top + BAR_TOP;
-        if item.marker {
+        if item.callout {
+            // A bracket over the span: a line with a tick at each end.
+            let y = bar_top + BAR_H / 2.0;
+            let ink = if item.critical { c.bar_critical } else { bar_fill.unwrap_or(c.bar) };
+            p.stroke(&[(left, bar_top), (left, y), (right.max(left + 1.0), y), (right.max(left + 1.0), bar_top)], 1.5, ink, None);
+        } else if item.marker {
             let x = (left + right) / 2.0;
             let (mid, half) = (bar_top + BAR_H / 2.0, BAR_H / 2.0);
             p.polygon(&[(x, mid - half), (x + DIAMOND, mid), (x, mid + half), (x - DIAMOND, mid)], c.bar_summary);
         } else {
-            let (fill, edge) = if item.critical { (c.bar_critical, c.bar_critical_edge) } else { (c.bar, c.bar_edge) };
+            let (fill, edge) = if item.critical {
+                (c.bar_critical, c.bar_critical_edge)
+            } else {
+                (bar_fill.unwrap_or(c.bar), bar_fill.unwrap_or(c.bar_edge))
+            };
             p.boxed((left, bar_top, right - left, BAR_H), 3.0, fill, 1.0, edge, BorderStyle::Solid);
         }
         match &item.label {
             Label::None => {}
             Label::Inside { text } => {
-                p.text(text.clone(), (left + INSIDE_PAD, bar_top, BAR_H), LABEL_SIZE, c.on_bar, &bold, None);
+                p.text(text.clone(), (left + INSIDE_PAD, bar_top, BAR_H), label_size, c.on_bar, &bold, None);
             }
             Label::Callout { x, text, .. } => {
                 let x = x * scale;
-                p.text(text.clone(), (x, top, BAR_TOP - 1.0), LABEL_SIZE, c.ink, &font, None);
+                p.text(text.clone(), (x, top, BAR_TOP - 1.0), label_size, c.ink, &font, None);
                 // A short stem from the name down to the start of its bar,
                 // when the name had to be pulled back from the strip's end.
                 if (x - left).abs() > 1.0 {
@@ -429,7 +464,7 @@ fn paint_strip(
     // The project bar with the date scale on it.
     let mut s = Painter::new(ox, oy + lanes_h);
     s.boxed((0.0, 2.0, width, SCALE_H - 3.0), 3.0, c.surface_3, 1.0, c.line, BorderStyle::Solid);
-    for ScaleTick { x, label } in &layout.ticks {
+    for ScaleTick { x, label } in layout.ticks.iter().filter(|_| format.show_timescale) {
         let x = x * scale;
         if x > 0.5 && x < width - 0.5 {
             s.stroke(&[(x, 2.0), (x, SCALE_H - 1.0)], 1.0, c.line, None);
@@ -445,7 +480,7 @@ fn paint_strip(
     }
     let today = Local::now().naive_local();
     let today_x = (today.date() - layout.first_day).num_days() as f64 / layout.total_days * width;
-    if (0.0..=width).contains(&today_x) {
+    if format.show_today && (0.0..=width).contains(&today_x) {
         over.stroke(&[(today_x, 0.0), (today_x, total_h)], 1.5, c.today, None);
     }
     paint_ops(over.ops, whole, window, cx);

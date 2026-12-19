@@ -1250,11 +1250,11 @@ mod tests {
         // older build would have, which is what lets an older build open it,
         // and an older file (which has none of the keys) must read as such a
         // plan.
-        const PROJECT: [&str; 13] = [
-            "resource_custom_fields", "subject", "manager", "keywords", "category", "comments", "hyperlink_base", "priority", "options", "tables", "bar_style_rows", "report_designs", "pool",
+        const PROJECT: [&str; 14] = [
+            "timeline_format", "resource_custom_fields", "subject", "manager", "keywords", "category", "comments", "hyperlink_base", "priority", "options", "tables", "bar_style_rows", "report_designs", "pool",
         ];
-        const TASK: [&str; 9] = [
-            "hyperlink", "hide_bar", "rollup", "on_timeline", "marked_milestone", "created", "contact",
+        const TASK: [&str; 10] = [
+            "hyperlink", "hide_bar", "rollup", "on_timeline", "timeline_callout", "marked_milestone", "created", "contact",
             "assignment_notes", "subproject",
         ];
         const RESOURCE: [&str; 7] = ["material_label", "generic", "active", "week", "custom", "hyperlink", "booking"];

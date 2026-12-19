@@ -47,6 +47,7 @@ const PROJECT_KEYS: &[&str] = &[
     "show_project_summary",
     "priority",
     "options",
+    "timeline_format",
 ];
 
 /// A task's own formatting and the fields the `.mpp` tables here leave out.
@@ -60,6 +61,7 @@ const TASK_KEYS: &[&str] = &[
     "font_size_pt",
     "collapsed",
     "on_timeline",
+    "timeline_callout",
     "hyperlink",
     "outline_codes",
     "wbs_code",
