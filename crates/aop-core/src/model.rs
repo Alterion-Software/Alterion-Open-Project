@@ -2484,4 +2484,21 @@ mod wbs_tests {
         let project = Project::default();
         assert_eq!(project.wbs(0), "");
     }
+
+    #[test]
+    fn task_and_resource_custom_fields_are_separate_fields() {
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap().and_hms_opt(8, 0, 0).unwrap();
+        let mut project = Project::blank(start);
+        let slot = crate::custom::Slot::new(crate::custom::CustomKind::Text, 1);
+        let mut task_field = crate::custom::CustomField::new(slot);
+        task_field.title = "Phase".into();
+        project.custom_defs_mut(false).insert(slot, task_field);
+        let mut resource_field = crate::custom::CustomField::new(slot);
+        resource_field.title = "Office".into();
+        project.custom_defs_mut(true).insert(slot, resource_field);
+        assert_eq!(project.custom_defs(false)[&slot].title, "Phase");
+        assert_eq!(project.custom_defs(true)[&slot].title, "Office");
+        let back = crate::persist::from_bytes(&crate::persist::to_bytes(&project).unwrap()).unwrap();
+        assert_eq!(back.resource_custom_fields[&slot].title, "Office");
+    }
 }

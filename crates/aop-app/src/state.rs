@@ -1693,6 +1693,8 @@ pub struct AppState {
     /// The table's Lock First Column: the first column stays in place while
     /// the table scrolls sideways. On by default, as in Project.
     pub lock_first_column: bool,
+    /// Custom Fields is showing the resources' fields rather than the tasks'.
+    pub custom_fields_resources: bool,
     pub pane_focus: PaneFocus,
 
     pub recent: Vec<RecentEntry>,
@@ -1871,6 +1873,7 @@ impl AppState {
             columns: default_columns(),
             table_pane_width: DEFAULT_COLUMNS_WIDTH,
             lock_first_column: true,
+            custom_fields_resources: false,
             pane_focus: PaneFocus::Both,
             recent: load_recent(),
             qat: load_qat(),

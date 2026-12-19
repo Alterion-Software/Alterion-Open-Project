@@ -553,7 +553,10 @@ impl DialogHost {
             // The plan's field definitions name a task's slots; a resource's
             // slots keep their own names, Text1 and so on, as Project shows
             // them until its resource fields are renamed.
-            custom: self.custom_rows(&resource.custom, &aop_core::custom::CustomFields::new(), cx),
+            custom: {
+                let fields = self.shared.state.read(cx).project.resource_custom_fields.clone();
+                self.custom_rows(&resource.custom, &fields, cx)
+            },
             adding: aop_core::custom::Slot::new(aop_core::custom::CustomKind::Text, 1),
         }))
     }
@@ -1075,6 +1078,28 @@ impl DialogHost {
                 for (slot, value) in new_custom {
                     put_custom_value(&mut target.custom, slot, value);
                 }
+            }
+            // A value outside a resource field's lookup list is taken back
+            // out and said, as the task side does.
+            let refused: Vec<(aop_core::custom::Slot, String)> = writer
+                .project
+                .resources
+                .get(row)
+                .map(|r| {
+                    r.custom
+                        .iter()
+                        .filter_map(|(slot, value)| {
+                            let field = writer.project.resource_custom_fields.get(slot)?;
+                            (!field.accepts(value)).then(|| (*slot, field.title()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (slot, title) in refused {
+                if let Some(target) = writer.project.resources.get_mut(row) {
+                    target.custom.remove(&slot);
+                }
+                writer.note(format!("{title} not changed: that value is not in its list."));
             }
             writer.reschedule();
             writer.dialog = None;
@@ -4395,10 +4420,9 @@ fn money(text: &str) -> Result<f64, std::num::ParseFloatError> {
 /// A custom field's name and lookup list, as the two text boxes show them.
 fn custom_field_text(state: &Entity<AppState>, kind: aop_core::custom::CustomKind, number: u8, cx: &App) -> (String, String) {
     let slot = aop_core::custom::Slot::new(kind, number);
-    state
-        .read(cx)
-        .project
-        .custom_fields
+    let s = state.read(cx);
+    s.project
+        .custom_defs(s.custom_fields_resources)
         .get(&slot)
         .map(|field| {
             (field.title.clone(), field.lookup.iter().map(|v| v.value.clone()).collect::<Vec<_>>().join("\n"))
@@ -4411,10 +4435,11 @@ fn custom_field_text(state: &Entity<AppState>, kind: aop_core::custom::CustomKin
 fn put_custom(state: &Entity<AppState>, slot: aop_core::custom::Slot, updated: aop_core::custom::CustomField, cx: &mut App) {
     state.edit(cx, |writer| {
         writer.checkpoint_unscripted();
+        let resources = writer.custom_fields_resources;
         if updated.is_in_use() {
-            writer.project.custom_fields.insert(slot, updated);
+            writer.project.custom_defs_mut(resources).insert(slot, updated);
         } else {
-            writer.project.custom_fields.remove(&slot);
+            writer.project.custom_defs_mut(resources).remove(&slot);
         }
         writer.dirty = true;
     });

@@ -80,7 +80,8 @@ pub(super) fn formula_problem(project: &aop_core::Project, text: &str) -> Option
 }
 
 fn field_of(state: &Entity<AppState>, slot: Slot, cx: &App) -> CustomField {
-    state.read(cx).project.custom_fields.get(&slot).cloned().unwrap_or_else(|| CustomField::new(slot))
+    let s = state.read(cx);
+    s.project.custom_defs(s.custom_fields_resources).get(&slot).cloned().unwrap_or_else(|| CustomField::new(slot))
 }
 
 impl DialogHost {
@@ -194,10 +195,9 @@ impl DialogHost {
         }
         let (field, in_use) = {
             let s = state.read(cx);
-            let field = s.project.custom_fields.get(&slot).cloned().unwrap_or_else(|| CustomField::new(slot));
-            let in_use: Vec<(Slot, String)> = s
-                .project
-                .custom_fields
+            let defs = s.project.custom_defs(s.custom_fields_resources);
+            let field = defs.get(&slot).cloned().unwrap_or_else(|| CustomField::new(slot));
+            let in_use: Vec<(Slot, String)> = defs
                 .iter()
                 .filter(|(_, field)| field.is_in_use())
                 .map(|(slot, field)| (*slot, field.title()))
@@ -212,10 +212,27 @@ impl DialogHost {
         }
         let kind = f.kind;
 
+        let resources = state.read(cx).custom_fields_resources;
+        let which = |label: &'static str, on: bool, cx: &mut Context<Self>| {
+            let state = state.clone();
+            let this = cx.entity().downgrade();
+            Button::new(SharedString::from(format!("cf-for-{label}")), label)
+                .when(on, |b| b.primary())
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |s, _| s.custom_fields_resources = label == "Resource");
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some((_, Form::Custom(f))) = &mut this.open {
+                            f.refresh = true;
+                        }
+                        cx.notify();
+                    });
+                })
+        };
         let pickers = div()
             .flex()
             .gap(px(14.0))
             .mb(px(6.0))
+            .child(div().flex().gap(px(4.0)).items_end().child(which("Task", !resources, cx)).child(which("Resource", resources, cx)))
             .child(
                 div().flex_1().child(labelled(
                     "Type",
