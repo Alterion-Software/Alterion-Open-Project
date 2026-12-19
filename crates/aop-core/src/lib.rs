@@ -56,6 +56,7 @@ pub mod textstyle;
 pub mod update;
 pub mod versions;
 pub mod view;
+pub mod visual_reports;
 
 pub use calendar::{CalendarException, DayShifts, Shift, WorkCalendar};
 pub use effective::{effective_calendar, resource_calendar, EffectiveCalendars};

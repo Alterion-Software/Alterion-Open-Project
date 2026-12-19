@@ -1339,6 +1339,9 @@ pub struct AppState {
     /// page to read it and show the mapping, as Project's Open runs the
     /// Import Wizard for those files.
     pub import_request: Option<PathBuf>,
+    /// Report > Visual Reports, waiting for the Export page to pick the
+    /// pivot-data workbook.
+    pub visual_reports_request: bool,
     /// View > Zoom > Entire Project or Selected Tasks, waiting for the
     /// window, which knows how wide the chart is, to carry it out.
     pub zoom_request: Option<ZoomRequest>,
@@ -1763,6 +1766,7 @@ impl AppState {
             autosave_minutes: 0,
             autosaved_at: None,
             import_request: None,
+            visual_reports_request: false,
             zoom_request: None,
             macro_depth: 0,
             reschedule_owed: false,

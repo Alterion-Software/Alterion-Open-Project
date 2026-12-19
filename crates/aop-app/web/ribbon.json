@@ -1503,6 +1503,17 @@
                 {
                   "type": "button",
                   "size": "small",
+                  "id": "rep-visual",
+                  "icon": "file-spreadsheet",
+                  "enabled": "true",
+                  "command": {
+                    "state": "visual_reports_request"
+                  },
+                  "label": "Visual Reports"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
                   "id": "rep-print",
                   "icon": "print",
                   "enabled": "true",

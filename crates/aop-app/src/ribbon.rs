@@ -1417,6 +1417,10 @@ fn report_tab(k: &Kit<Ribbon>, cx: &mut App) -> Vec<AnyElement> {
         ]),
         k.group_with("Export", false, vec![col(vec![
             k.small("rep-export", "export", "Export", true, run(Action::Export), cx),
+            k.small("rep-visual", "file-spreadsheet", "Visual Reports", true, act(|s| {
+                s.visual_reports_request = true;
+                s.backstage = Some(BackstagePage::Export);
+            }), cx),
             k.small("rep-print", "print", "Print", true, run(Action::Print), cx),
             k.small("rep-page-setup", "page-portrait", "Page Setup", true,
                 act(|s| s.dialog = Some(Dialog::PageSetup)), cx),

@@ -324,6 +324,9 @@ enum Format {
     Pdf,
     Html,
     Excel,
+    /// Report > Visual Reports: the timephased usage as flat Excel Tables,
+    /// ready for a PivotTable (`aop_core::visual_reports`).
+    VisualReports,
     Csv,
     ProjectXml,
     Mpp,
@@ -336,7 +339,7 @@ impl Format {
     /// In the order the page lists them, grouped by what they are for.
     const GROUPS: [(&'static str, &'static [Format]); 3] = [
         ("Documents", &[Format::Pdf, Format::Html]),
-        ("Spreadsheets", &[Format::Excel, Format::Csv]),
+        ("Spreadsheets", &[Format::Excel, Format::VisualReports, Format::Csv]),
         ("Microsoft Project", &[Format::ProjectXml, Format::Mpp, Format::Template]),
     ];
 
@@ -345,6 +348,7 @@ impl Format {
             Format::Pdf => "PDF document",
             Format::Html => "Web page",
             Format::Excel => "Excel workbook",
+            Format::VisualReports => "Visual Reports (pivot data)",
             Format::Csv => "CSV",
             Format::ProjectXml => "Project XML",
             Format::Mpp => "Project file (.mpp)",
@@ -356,7 +360,7 @@ impl Format {
         match self {
             Format::Pdf => "pdf",
             Format::Html => "html",
-            Format::Excel => "xlsx",
+            Format::Excel | Format::VisualReports => "xlsx",
             Format::Csv => "csv",
             Format::ProjectXml => "xml",
             Format::Mpp => "mpp",
@@ -369,6 +373,7 @@ impl Format {
             Format::Pdf => "file-pdf",
             Format::Html => "globe",
             Format::Excel => "file-spreadsheet",
+            Format::VisualReports => "file-spreadsheet",
             Format::Csv => "file-csv",
             Format::ProjectXml => "file-code",
             Format::Mpp => "gantt",
@@ -382,6 +387,7 @@ impl Format {
             Format::Pdf => "The printed document, to send or archive",
             Format::Html => "Chart and table, opens in any browser",
             Format::Excel => "Tasks and resources, reads back in",
+            Format::VisualReports => "Weekly usage for PivotTables and charts",
             Format::Csv => "The task table as plain rows",
             Format::ProjectXml => "The whole plan, for Microsoft Project",
             Format::Mpp => "A native Microsoft Project file",
@@ -408,6 +414,12 @@ impl Format {
                 "A Tasks sheet with the outline kept as indentation",
                 "A Resources sheet",
                 "Opens with File then Import here, so a workbook sent out for comment can come home",
+            ],
+            Format::VisualReports => &[
+                "Task Usage: work, actual and baseline work and cost per assignment per week",
+                "Resource Usage: work, availability and overallocation per resource per week",
+                "Tasks: the fields a pivot filters on, such as summary, critical and % complete",
+                "Each sheet is an Excel Table, so Insert then PivotTable picks it up by name",
             ],
             Format::Csv => &[
                 "Outline, dates, predecessors and resources",
@@ -439,10 +451,15 @@ impl Format {
                 "Microsoft Project opens it with File then Open, and can save it as .mpp itself. This is the most complete copy of a plan Microsoft Project can read.",
             ),
             Format::Mpp | Format::Template => Some(
-                "Views, hyperlinks and custom field names are not saved in .mpp. Use Project XML for a complete copy.",
+                "Views, formatting, hyperlinks and custom field names travel in a part Microsoft Project ignores: \
+                 they come back when the file is opened here, not in Microsoft Project. Use Project XML for the most \
+                 complete copy Microsoft Project reads.",
             ),
             Format::Csv => Some(
                 "Plain rows have no sheets or formatting. Use the Excel workbook to bring a plan back in.",
+            ),
+            Format::VisualReports => Some(
+                "Work is in hours and cost in the plan's currency, so a pivot's Sum needs no conversion.",
             ),
             Format::Pdf | Format::Html | Format::Excel => None,
         }
@@ -2680,6 +2697,10 @@ fn export(
         }
         Format::Html => state.edit(cx, |s| s.export_html_to(path)),
         Format::Excel => state.edit(cx, |s| s.export_excel_to(path)),
+        Format::VisualReports => {
+            let outcome = aop_core::visual_reports::save(&path, &state.read(cx).project).map(|()| path.clone());
+            saved_or_said(state, outcome.map_err(|e| e.to_string()), "Could not export", cx);
+        }
         Format::Csv => state.edit(cx, |s| s.export_csv_to(path)),
         Format::ProjectXml => export_project_xml(state, path, cx),
         Format::Mpp => export_mpp(state, path, None, cx),
@@ -5263,6 +5284,9 @@ impl Render for Backstage {
             && let Some(path) = self.state().update(cx, |s, _| s.import_request.take())
         {
             self.choose_spreadsheet(path);
+        }
+        if page == BackstagePage::Export && self.state().update(cx, |s, _| std::mem::take(&mut s.visual_reports_request)) {
+            self.choose_format(Format::VisualReports, cx);
         }
         if page == BackstagePage::Options && self.options_page != Some(options_page) {
             self.options_page = Some(options_page);
