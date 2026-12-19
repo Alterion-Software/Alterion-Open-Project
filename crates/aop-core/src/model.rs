@@ -1032,6 +1032,10 @@ pub struct Project {
     /// The spare fields this plan has put to use.
     #[serde(default)]
     pub custom_fields: crate::custom::CustomFields,
+    /// The resources' spare fields: Project keeps Text1 for tasks and Text1
+    /// for resources as two fields, each with its own name and lookup.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub resource_custom_fields: crate::custom::CustomFields,
     /// Annotation shapes marked on the chart, kept in ascending `z` so the
     /// chart can draw them in the order it finds them.
     #[serde(default)]
@@ -1179,6 +1183,7 @@ impl Project {
             resources: Vec::new(),
             external: Vec::new(),
             custom_fields: Default::default(),
+            resource_custom_fields: Default::default(),
             drawings: Vec::new(),
             currency_symbol: "$".into(),
             show_project_summary: false,
@@ -1289,6 +1294,15 @@ impl Project {
             .collect();
 
         field.roll_up(&children).unwrap_or(own)
+    }
+
+    /// The spare field definitions for tasks or for resources.
+    pub fn custom_defs(&self, resources: bool) -> &crate::custom::CustomFields {
+        if resources { &self.resource_custom_fields } else { &self.custom_fields }
+    }
+
+    pub fn custom_defs_mut(&mut self, resources: bool) -> &mut crate::custom::CustomFields {
+        if resources { &mut self.resource_custom_fields } else { &mut self.custom_fields }
     }
 
     /// Put a value into a custom field, if the field will take it.

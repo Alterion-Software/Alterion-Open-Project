@@ -82,6 +82,7 @@ pub fn extras(project: &Project, uid: impl Fn(u32) -> u32) -> Value {
     // have as a key; they travel as a list, each naming its own slot.
     let mut copy = project.clone();
     let fields: Vec<_> = std::mem::take(&mut copy.custom_fields).into_values().collect();
+    let resource_fields: Vec<_> = std::mem::take(&mut copy.resource_custom_fields).into_values().collect();
     let whole = serde_json::to_value(&copy).unwrap_or(Value::Null);
     let pick = |from: &Value, keys: &[&str]| -> Map<String, Value> {
         keys.iter().filter_map(|k| from.get(*k).map(|v| ((*k).to_string(), v.clone()))).collect()
@@ -106,6 +107,9 @@ pub fn extras(project: &Project, uid: impl Fn(u32) -> u32) -> Value {
     }
     if let Ok(fields) = serde_json::to_value(fields) {
         out.insert("custom_fields".into(), fields);
+    }
+    if let Ok(fields) = serde_json::to_value(resource_fields) {
+        out.insert("resource_custom_fields".into(), fields);
     }
     out.insert("version".into(), Value::from(1));
     Value::Object(out)
@@ -136,8 +140,10 @@ pub fn extract(bytes: &[u8]) -> Option<Value> {
 /// `tasks` and `resources` map the file's identifiers to the plan's.
 pub fn apply(project: &mut Project, extras: &Value, tasks: &HashMap<u32, u32>, resources: &HashMap<u32, u32>) {
     let fields = std::mem::take(&mut project.custom_fields);
+    let resource_fields = std::mem::take(&mut project.resource_custom_fields);
     let Ok(mut whole) = serde_json::to_value(&*project) else {
         project.custom_fields = fields;
+        project.resource_custom_fields = resource_fields;
         return;
     };
     let Some(target) = whole.as_object_mut() else { return };
@@ -176,13 +182,22 @@ pub fn apply(project: &mut Project, extras: &Value, tasks: &HashMap<u32, u32>, r
     }
     match serde_json::from_value::<Project>(whole) {
         Ok(restored) => *project = restored,
-        Err(_) => project.custom_fields = fields,
+        Err(_) => {
+            project.custom_fields = fields;
+            project.resource_custom_fields = resource_fields;
+        }
     }
-    if let Some(saved) = extras
-        .get("custom_fields")
-        .and_then(|v| serde_json::from_value::<Vec<crate::custom::CustomField>>(v.clone()).ok())
-    {
-        project.custom_fields = saved.into_iter().map(|field| (field.slot, field)).collect();
+    let list = |key: &str| {
+        extras
+            .get(key)
+            .and_then(|v| serde_json::from_value::<Vec<crate::custom::CustomField>>(v.clone()).ok())
+            .map(|saved| saved.into_iter().map(|field| (field.slot, field)).collect::<crate::custom::CustomFields>())
+    };
+    if let Some(saved) = list("custom_fields") {
+        project.custom_fields = saved;
+    }
+    if let Some(saved) = list("resource_custom_fields") {
+        project.resource_custom_fields = saved;
     }
 }
 
