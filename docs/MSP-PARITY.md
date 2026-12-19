@@ -42,7 +42,7 @@ Backstage pages: `aop-app/src/state.rs` `BackstagePage` = Home, Info, New, Open,
 | Save As .mpp | Done | `mpp_write.rs` writes work, costs, rates, baselines and custom field values; hyperlinks, custom field names and lookups, formatting and views go in the `/AlterionPlan` stream (`mpp_extras.rs embed`), which Microsoft Project ignores and this program reads back |
 | Save As .xml (MSPDI) | Done | `mspdi_write.rs` full schema order, TimephasedData now written |
 | Save As PDF | Done | `aop-core/src/pdf.rs`, Print page "Save PDF" (print/export package) |
-| Save As XPS | Missing | Needs an XPS page writer with an embedded font; not done |
+| Save As XPS | Done | Export card XPS document (`aop-core/src/xps.rs`): the PDF's own pages (`pdf::page_streams`) translated to fixed pages, text as selectable Glyphs runs, font embedded obfuscated per ECMA-388 |
 | Save As Excel / CSV / text | Done | `excel.rs`, Export page (xlsx, csv) |
 | Save to SharePoint / Project Online | N/A | Alterion has its own cloud sync instead (see section 15) |
 | Password protection / encryption on save | Done | File > Info > Protect with Password (`dialogs/password.rs`): AES-256-CTR under a PBKDF2-HMAC-SHA256 key with an HMAC-SHA256 tag over the whole file (`persist/protect.rs`); opening asks for it; no recovery snapshot of a protected plan |
@@ -53,7 +53,7 @@ Backstage pages: `aop-app/src/state.rs` `BackstagePage` = Home, Info, New, Open,
 | Print any view (usage, network, calendar, reports) | Done | `backstage.rs for_view` maps every printable view; Network Diagram, Descriptive Network, Calendar and reports print through `pdf/views.rs ViewPrint` |
 | Print preview | Done | Print page previews the document's own pages with Page, Width and Pages zooms (`backstage.rs Zoom`); covers what Print covers (see row above) |
 | Share: email, sync with SharePoint | N/A | |
-| Export: Create PDF/XPS, Save project as file | Partial | PDF, html, xlsx, Visual Reports xlsx, csv, xml, mpp, mpt (`backstage.rs Format`). No XPS |
+| Export: Create PDF/XPS, Save project as file | Done | PDF, XPS, html, xlsx, Visual Reports xlsx, csv, xml, mpp, mpt (`backstage.rs Format`) |
 | Close | Done | `Action::CloseProject` |
 | Account / Feedback | N/A | |
 | Options | Partial | see section 9 |
@@ -138,7 +138,7 @@ Reports engine: `aop-core/src/reports.rs`; pages: `aop-app/src/reporting.rs`, `v
 | In Progress: Slipping Tasks | Done | `ReportKind::SlippingTasks` |
 | Getting Started: Best Practice Analyzer, Getting Started | Done | Report > Best Practice Analyzer (`dialogs/best_practice.rs`, `aop-core/src/best_practice.rs`): twelve rules, worst first, click to go to the row |
 | Custom / Recent reports, Manage (Organizer) | Partial | Custom menu lists designed reports (`reporting.rs custom_menu`/`pick_custom`, Report tab entry added in the integration pass); Organizer Reports tab copies them. No Recent list |
-| Export: Visual Reports (Excel/Visio pivots) | Done | Report > Visual Reports and an Export card (`aop-core/src/visual_reports.rs`): Task Usage, Resource Usage and Tasks as Excel Tables, weekly, hours, for PivotTables. No Visio |
+| Export: Visual Reports (Excel/Visio pivots) | Done | Report > Visual Reports and Export card (`aop-core/src/visual_reports.rs`): Task Usage, Resource Usage, Tasks, Cash Flow and Resource Work Excel Tables by days, weeks, months or quarters, hours, for PivotTables, with Cash Flow and Work/Availability charts. No Visio |
 | Extra (beyond MSP): Burnup, Velocity, Critical Path page, Schedule Risk (Monte Carlo), PERT entry/weights | Done (extra) | `risk.rs`, `pert.rs`, `pert_risk.rs` |
 
 ## 5. Project tab
@@ -209,7 +209,7 @@ Alterion's `format_tab` (`aop-app/src/ribbon.rs`) shows the chart groups (Bar St
 | Calendar Format: Bar Styles, Layout, Timescale | Partial | `view_format.rs` Calendar rows: Month, Week, two-week range, summary tasks, bar text; week start from options. Missing: Bar Styles per task type, Timescale dialog |
 | Team Planner Format: Prevent Overallocations, Show unassigned, Task Path | Partial | Prevent Overallocations (`view_format.rs`, levels on turn-on); Unassigned band always shown (`views.rs team_layout`). Missing: Show Unassigned toggle, Task Path |
 | Resource Sheet Format: Text Styles, Gridlines, Insert Column | Partial | Columns from resource tables (`view_format.rs` Table rows, `dialogs/tables.rs applied_resource_table`, editable in Table Definition). Missing: Text Styles, Gridlines and Insert Column on the sheet |
-| Timeline Format: Text Styles, Insert Task/Callout/Milestone, Existing Tasks, Date Format, Pan and Zoom, Add Timeline Bar, Copy Timeline | Partial | Timeline Format dialog from the band's FORMAT corner (`dialogs/timeline_format.rs`, `Project.timeline_format`): Show/Hide, Date Format, Text Styles, bar colour, Display as Bar or Callout (`Task.timeline_callout`). Missing: several timeline bars, Copy Timeline |
+| Timeline Format: Text Styles, Insert Task/Callout/Milestone, Existing Tasks, Date Format, Pan and Zoom, Add Timeline Bar, Copy Timeline | Partial | Timeline Format dialog from the band's FORMAT corner (`dialogs/timeline_format.rs`, `Project.timeline_format`): Show/Hide, Date Format, Text Styles, bar colour, Display as Bar or Callout, Add Timeline Bar and Remove Last Bar, selection to a bar, Copy Timeline (SVG picture and text). Missing: Insert Task/Callout/Milestone, Existing Tasks picker, Pan and Zoom |
 | Report Design / Chart Tools / Table Tools | Partial | `dialogs/report_designer.rs`, `reports.rs ReportDesign/ReportElement` (charts, tables, text boxes, fields, filter, sort, chart type). Missing: images, free placement and styling, editing the built-in reports |
 
 ## 8. Dialogs
@@ -285,21 +285,21 @@ Dialog enum: `aop-app/src/state.rs:646`. Renderers: `dialogs.rs`, `dialogs/*.rs`
 | Display: show indicators, entry bar, scroll bars | N/A for native UI | |
 | Schedule: week starts on, fiscal year starts in, use starting year | Done | `project_options.rs schedule_page`; `ProjectOptions::{week_starts_on, fiscal_year_starts, fiscal_year_uses_starting_year}` read by the `gantt.rs` timescale and the Calendar view |
 | Schedule: default start time, default end time, hours per day/week, days per month | Done | All editable on Options > Schedule (`project_options.rs`), and typed dates take the default start and end time (`aop-core/src/command/arg.rs typed_start/typed_finish`) |
-| Schedule: show scheduling messages, show assignment units as percentage or decimal | Missing | |
+| Schedule: show scheduling messages, show assignment units as percentage or decimal | Done | `ProjectOptions::{show_scheduling_messages, units_as_decimal}`: a conflict message after an edit (`state.rs scheduling_message`), units shown and read through `ProjectOptions::{units_text, parse_units}` |
 | Schedule: new tasks created (manual/auto) | Done | "New tasks created as" |
-| Schedule: auto scheduled tasks scheduled on project start/current date | Missing | |
-| Schedule: duration entered in, work entered in (default units) | Missing | |
+| Schedule: auto scheduled tasks scheduled on project start/current date | Done | `ProjectOptions::new_tasks_on_current_date`, `schedule.rs apply_new_task_start` on insert and in replay |
+| Schedule: duration entered in, work entered in (default units) | Done | `ProjectOptions::{duration_entry_unit, work_entry_unit}`, read wherever a duration or work is typed |
 | Schedule: default task type, new tasks are effort driven | Done | `project_options.rs`; `schedule.rs apply_new_task_defaults` on insert (integration pass) |
 | Schedule: autolink inserted or moved tasks | Done | `ProjectOptions::autolink`; `schedule.rs autolink_into_chain/autolink_out_of_chain` on insert, delete and move (integration pass) |
 | Schedule: split in-progress tasks | Done | `ProjectOptions::split_in_progress`, read in `schedule.rs` |
 | Schedule: update manually scheduled tasks when editing links | Partial | "Manual tasks ignore their links" |
 | Schedule: tasks will always honor their constraint dates | Done | `ProjectOptions::honor_constraints`, read in `schedule.rs`, editable on Options > Schedule |
 | Schedule: show tasks have estimated durations, new tasks have estimated durations | Partial | `Task.estimated` exists, no options |
-| Schedule: keep task on nearest working day when changing to manual | Missing | |
+| Schedule: keep task on nearest working day when changing to manual | Done | `ProjectOptions::keep_manual_on_working_day`, `state.rs set_task_mode` via `schedule.rs next_working_moment` |
 | Schedule alerts / Task Inspector warnings toggle | Partial | `issues.rs` ignore per task |
 | Calculation: Calculate project after each edit (On/Off) | Done | `project_options.rs calculation_page`; `manual_calculation` honoured by every reschedule, Project > Calculate Project (integration pass) |
-| Calculation: updating task status updates resource status | Missing | |
-| Calculation: inserted projects are calculated like summary tasks | Missing | |
+| Calculation: updating task status updates resource status | Done | `ProjectOptions::task_status_updates_resources`, `schedule.rs spread_status_to_assignments` from `set_percent_complete` |
+| Calculation: inserted projects are calculated like summary tasks | Done | `ProjectOptions::inserted_projects_like_summary`; off, `schedule.rs inserted_project_finishes` gives each inserted project its own critical path |
 | Calculation: actual costs are always calculated by Project; edits to total actual cost spread to status date | Partial | `ProjectOptions::actual_costs_calculated` shown read-only on Options > Calculation and not read by the engine; no spread-to-status-date option |
 | Calculation: default fixed cost accrual | Done | `default_fixed_cost_accrual`, editable on Options > Calculation, applied to new tasks (`schedule.rs`) |
 | Calculation: move end of completed parts after status date back / move start of remaining parts before status date forward (and the reverse pair) | Done | All four on Options > Calculation (`project_options.rs`), read by `schedule.rs` |
@@ -308,12 +308,12 @@ Dialog enum: `aop-app/src/state.rs:646`. Renderers: `dialogs.rs`, `dialogs/*.rs`
 | Calculation: tasks are critical if slack is less than or equal to | Done | `critical_slack_minutes`, near-critical extra |
 | Proofing (AutoCorrect, spelling options) | Partial | Proofing page (`project_options.rs proofing_page`) opens AutoCorrect (`dialogs/autocorrect.rs`). No spelling options (ignore uppercase, words with numbers, and so on) |
 | Save: format, default location, auto-save, cache | Done | format, location and auto save every N minutes (`backstage.rs opt_save`) |
-| Language | Missing | |
+| Language | Done | Options > Language, editing language (`project_options.rs language_page`): the dictionaries spelling reads (`dictionary.rs in_language`), cached per language |
 | Advanced: general (undo levels, show Add New Column, auto add new resources and tasks, default standard/overtime rates) | Partial | Undo levels shown fixed at 60. Default rates applied to new resources (`schedule.rs apply_new_resource_defaults`) but shown read-only (`project_options.rs advanced_page`). No auto-add resources toggle |
 | Advanced: project web app, planning wizard | N/A | |
-| Advanced: display (recently used count, status bar, windows in taskbar, OLE, indicators) | Missing | mostly irrelevant |
+| Advanced: display (recently used count, status bar, windows in taskbar, OLE, indicators) | Done | `settings.rs AdvancedPrefs::{recent_count, show_status_bar, show_indicators}` on Options > Advanced, read by the recent list, `workspace.rs` and `grid.rs`. Windows in taskbar and OLE are N/A here |
 | Advanced: link options, cross project linking options (show external successors/predecessors, accept new external data) | Partial | external links shown; no options |
-| Advanced: edit options (drag and drop, move selection after enter, ask to update links, edit directly in cell) | Missing | |
+| Advanced: edit options (drag and drop, move selection after enter, ask to update links, edit directly in cell) | Done | `AdvancedPrefs::{drag_and_drop, move_after_enter, ask_update_links, edit_in_cell}`, read by `grid.rs` and the open path (`Dialog::UpdateLinks`) |
 | Customize Ribbon | Partial | Collapse the ribbon only; `backstage.rs` says adding and removing ribbon commands "is not available in this build" |
 | Quick Access Toolbar | Done | |
 | Add-ins, Trust Center (macro settings) | Partial | Macro security (Trust Center macro settings, trusted plans) in `aop-app/src/macros/security.rs`. No add-ins |
@@ -346,7 +346,7 @@ Dialog enum: `aop-app/src/state.rs:646`. Renderers: `dialogs.rs`, `dialogs/*.rs`
 | Resource Form, Resource Name Form | Done | `views/forms.rs` |
 | Resource Allocation (Resource Usage plus Leveling Gantt) | Done | `ViewKind::ResourceAllocation`; Leveling Gantt in the Details pane (integration pass) |
 | Team Planner | Partial | Drag to reassign or reschedule, drop on the unassigned band, Prevent Overallocations (`views.rs team_planner_drop`, `view_format.rs`). No timescale header, no Task Path |
-| Timeline (as its own view, multiple bars, callouts) | Partial | Band with per-task membership, callouts and its own format (`gantt/timeline.rs`, `dialogs/timeline_format.rs`). No multiple timeline bars or Copy Timeline |
+| Timeline (as its own view, multiple bars, callouts) | Partial | Band with per-task membership, callouts, up to five timeline bars (`Task.timeline_bar`) and its own format (`gantt/timeline.rs`, `view/timeline.rs`, `dialogs/timeline_format.rs`). Not a view of its own |
 | Task Board / Backlog / Sprint views | N/A | subscription-only agile |
 | Reports (dashboard host) | Done | `ViewKind::Report` |
 | Extra: Burndown, Burnup, Velocity, Critical Path page | Done (extra) | |
@@ -462,10 +462,10 @@ Engine: `aop-core/src/schedule.rs`, `effective.rs`, `assignment.rs`, `calendar.r
 | Excel .xlsx/.xls/.ods | Done (File > Open runs the mapping wizard) | Done (.xlsx) |
 | CSV / TXT | Done (sheet wizard, `persist.rs`) | Done (CSV) |
 | PDF | n/a | Done |
-| XPS | n/a | Missing |
+| XPS | n/a | Done (`xps.rs`, from the PDF's pages) |
 | HTML web page | n/a | Done (extra; MSP dropped HTML) |
 | Outlook tasks | Done (`outlook.rs`: .ics, .vcs, Outlook CSV) | n/a |
-| Visio / Excel visual reports | n/a | Partial (Excel pivot-ready tables, `visual_reports.rs`; no Visio) |
+| Visio / Excel visual reports | n/a | Partial (Excel pivot-ready tables and charts, any period, `visual_reports.rs`; no Visio) |
 | Copy Picture to clipboard/image | n/a | Partial (`dialogs/clipboard_special.rs`: table rows as SVG, no chart) |
 
 ## 15. Collaboration
@@ -492,9 +492,9 @@ Engine: `aop-core/src/schedule.rs`, `effective.rs`, `assignment.rs`, `calendar.r
 
 Counted over the status cells of every table above (rows marked N/A, "Done (extra)" items beyond MSP, and the import/export grid in section 14 are excluded; section 14 duplicates rows from section 1):
 
-- **Done: 277** (258 on 2026-12-18, 258 on 2026-12-15, 135 in the first audit)
-- **Partial: 57** (69 on 2026-12-18, 68 on 2026-12-15, 84 in the first audit)
-- **Missing: 10** (17 on 2026-12-18, 18 on 2026-12-15, 125 in the first audit)
+- **Done: 288** (277 earlier on 2026-12-19, 258 on 2026-12-18, 258 on 2026-12-15, 135 in the first audit)
+- **Partial: 56** (57 earlier on 2026-12-19, 69 on 2026-12-18, 68 on 2026-12-15, 84 in the first audit)
+- **Missing: 0** (10 earlier on 2026-12-19, 17 on 2026-12-18, 18 on 2026-12-15, 125 in the first audit)
 - Not counted: 6 "Done (extra)" features MSP lacks, 11 N/A rows.
 
 Recounted 2026-12-15 after packages P1 to P12 and the integration pass. Of the 344 counted rows, 150 changed status: 84 Missing to Done, 41 Partial to Done, 23 Missing to Partial, and 2 Done to Partial. Those two were downgraded because a closer read found a gap: Customize Ribbon cannot add or remove commands. Reading: the user-facing surface the first audit flagged has largely landed. Named tables, view and table definitions, Bar Styles, Timescale, Gridlines and Progress Lines, the Gantt variants, forms and the Details pane, Organizer, resource pool and linked subprojects, the report designer and compare, tracking dialogs, and the options pages that drive the engine are all in place. What remains Partial is mostly depth inside surfaces that exist: the bottom pane cannot hold any view, the Network Diagram has no Box Styles, the Calendar and Timeline have little formatting, Print does not cover every view, and .mpp formatting does not round-trip. The 18 Missing rows are low-value Options switches, XPS, password-protected save, New from existing project, Outlook import, Visual Reports, the Best Practice Analyzer, proposed-booking leveling and screen reader support.
@@ -502,6 +502,8 @@ Recounted 2026-12-15 after packages P1 to P12 and the integration pass. Of the 3
 Recounted 2026-12-18 after the re-audit. The totals hide movement in both directions: nine rows that said Done were found to be Partial (see the corrections below), while seven Partial rows became Done and one Missing row became Partial through the fixes of the same pass.
 
 Recounted 2026-12-19 after the second pass. Nineteen rows moved to Done and seven Missing rows left Missing: .mpp read and write now carry views, formatting, field definitions and hyperlinks in a stream of their own (`mpp_extras.rs`); File > Open of a workbook runs the mapping wizard; Print covers the Network Diagram, Calendar and reports; the Details pane holds any single-pane view; Add Details, lock first column, the Custom Fields Task/Resource switch and Text Styles on headings and bar text are drawn; New from existing project, password-protected save, Import Outlook Tasks, Visual Reports, the Best Practice Analyzer and proposed-booking leveling exist; the Timeline has a Format dialog with callouts; and the parts the app draws itself carry screen reader roles. The ten Missing rows left are XPS and Options switches. The Format tab now shows Bar Styles, Gantt Chart Style and Drawings only on views with a chart (`ribbon.rs format_tab`, with `web_export.rs` marking those groups `"when": "chart"` in `web/ribbon.json`).
+
+Recounted 2026-12-19 after the third pass. Eleven rows moved to Done and none is left Missing: Save As XPS writes the PDF's own pages as XPS with the font embedded (`xps.rs`), which also completes the Export row; the nine Options rows and Language now have switches that change what the application does (`ProjectOptions` for the plan's, `settings.rs AdvancedPrefs` for the application's). Timeline gained several bars and Copy Timeline, and Visual Reports gained any period plus Cash Flow and Resource Work charts, but the Timeline rows stay Partial for what is still missing (Timeline as its own view; Insert Task, Existing Tasks and Pan and Zoom on the format tab), and Visio stays out of reach. New from existing project on a protected plan now opens the copy after the password.
 
 ## Re-audit 2026-12-18
 
