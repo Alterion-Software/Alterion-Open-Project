@@ -873,6 +873,11 @@ impl Render for GanttChart {
 
         let mut body_box = div()
             .id(ElementId::named_usize("gantt-body", key))
+            // The chart is painted, so a screen reader is told what it is and
+            // pointed at the table beside it, which holds the same rows.
+            .role(gpui::Role::Image)
+            .aria_label("Gantt chart")
+            .aria_description("The bars of the tasks in the table beside it, against the timescale.")
             .relative()
             .overflow_hidden()
             .flex_1()

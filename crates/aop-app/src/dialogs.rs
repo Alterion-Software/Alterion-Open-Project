@@ -1313,6 +1313,8 @@ impl Render for DialogHost {
         let Shape { title, width, tabs, body, foot } = shape;
         let content = div()
             .id("dialog-content")
+            .role(gpui::Role::Dialog)
+            .aria_label(title.clone())
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &crate::workspace::Cancel, _, cx| this.dismiss(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

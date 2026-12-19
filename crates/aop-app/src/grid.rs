@@ -1385,7 +1385,31 @@ impl TaskGrid {
             cell.child(body).into_any_element()
         });
 
+        // What a screen reader says for the row: its ID, name and dates, and
+        // whether it is a summary, selected or critical.
+        let spoken = {
+            let task = &project.tasks[index];
+            let mut said = format!(
+                "Task {}, {}, {} to {}",
+                task.id,
+                task.name,
+                crate::state::format_date(task.scheduled.start),
+                crate::state::format_date(task.scheduled.finish)
+            );
+            if summary {
+                said.push_str(", summary");
+            }
+            if task.scheduled.critical {
+                said.push_str(", critical");
+            }
+            said
+        };
         let mut row = div()
+            .id(("task-row", index))
+            .role(gpui::Role::Row)
+            .aria_label(spoken)
+            .aria_row_index(index + 1)
+            .aria_selected(selected)
             .relative()
             .size_full()
             .flex()
@@ -1592,7 +1616,7 @@ fn task_field_cell(
         let on = value.eq_ignore_ascii_case("yes");
         return cell.child(div().when(on, |tick| tick.text_color(c.accent).child("\u{2713}")));
     }
-    cell.child(div().min_w_0().overflow_hidden().text_ellipsis().child(value))
+    cell.role(gpui::Role::Cell).aria_label(value.clone()).child(div().min_w_0().overflow_hidden().text_ellipsis().child(value))
 }
 
 /// A grouping band: a heading line with the group's totals.

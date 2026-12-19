@@ -178,6 +178,9 @@ impl Render for TimelineBand {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = *cx.colours();
         let shell = div()
+            .id("timeline-band")
+            .role(gpui::Role::Group)
+            .aria_label("Timeline")
             .flex()
             .flex_col()
             .flex_none()

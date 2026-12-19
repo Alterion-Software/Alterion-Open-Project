@@ -161,8 +161,11 @@ pub fn frame(
     cx: &App,
 ) -> AnyElement {
     let c = *cx.colours();
+    let title: SharedString = title.into();
     let content = div()
         .id("extra-dialog-content")
+        .role(gpui::Role::Dialog)
+        .aria_label(title.clone())
         .track_focus(focus)
         .m(px(-16.0))
         .flex()
