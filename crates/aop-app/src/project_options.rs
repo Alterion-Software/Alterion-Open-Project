@@ -11,12 +11,13 @@
 //! touches `backstage`.
 
 use aop_core::earned_value::EarnedValueMethod;
-use aop_core::{AccrueAt, ProjectOptions, TaskType, MINUTES_PER_DAY};
+use aop_core::{AccrueAt, DurationUnit, ProjectOptions, TaskType, MINUTES_PER_DAY};
 use chrono::NaiveTime;
 use gpui::{AnyElement, App, Entity, div, prelude::*, px};
 
 use alterion_shell::backstage::{opt_check, opt_head, setting};
 use crate::controls::{Button, Choice, Select};
+use crate::settings::AdvancedPrefs;
 use crate::state::{AppState, Dialog, Edit};
 
 /// The near-critical thresholds the Options page offers, in working days.
@@ -69,7 +70,23 @@ impl AppState {
         self.status = said.to_string();
     }
 
-    /// Project's Calculate Project (F9): schedule now, whatever the
+/// Change the application's own preferences (Options > Advanced and
+    /// Language). Remembered between sessions, not kept in the plan, so
+    /// no undo step.
+    pub fn set_advanced(&mut self, change: impl FnOnce(&mut AdvancedPrefs)) {
+        change(&mut self.advanced);
+        self.advanced.recent_count = self.advanced.recent_count.min(AdvancedPrefs::MOST_RECENT);
+        self.recent.truncate(self.advanced.recent_count);
+    }
+
+    /// Options > Language: spelling reads this language's dictionaries.
+    pub fn set_editing_language(&mut self, code: &str) {
+        self.set_advanced(|p| p.editing_language = code.to_string());
+        crate::dictionary::set_editing_language(code);
+        self.status = "Editing language changed; the next spelling check uses it".into();
+    }
+
+        /// Project's Calculate Project (F9): schedule now, whatever the
     /// calculation mode, leveling as well when the plan levels automatically.
     pub fn calculate_project(&mut self) {
         self.report = aop_core::schedule::calculate(&mut self.project, &self.leveling).map_err(|e| e.to_string());
@@ -331,6 +348,63 @@ pub fn schedule_page(state: &Entity<AppState>, cx: &App) -> AnyElement {
             |o, on| o.honor_constraints = on,
             cx,
         ))
+        .child(opt_head("Messages and units", false, cx))
+        .child(option_check(
+            state,
+            "opt-sched-messages",
+            "Show scheduling messages",
+            o.show_scheduling_messages,
+            |o, on| o.show_scheduling_messages = on,
+            cx,
+        ))
+        .child(option_select(
+            state,
+            ("opt-units-as", "Show assignment units as a", "How units are shown, and what a bare number typed means"),
+            if o.units_as_decimal { "Decimal" } else { "Percentage" }.to_string(),
+            vec![Choice::plain("Percentage"), Choice::plain("Decimal")],
+            |o, v| o.units_as_decimal = v == "Decimal",
+            cx,
+        ))
+        .child(option_select(
+            state,
+            ("opt-auto-on", "Auto scheduled tasks scheduled on", "Current Date holds a new task to start no earlier than the current date"),
+            if o.new_tasks_on_current_date { "Current Date" } else { "Project Start Date" }.to_string(),
+            vec![Choice::plain("Project Start Date"), Choice::plain("Current Date")],
+            |o, v| o.new_tasks_on_current_date = v == "Current Date",
+            cx,
+        ))
+        .child(option_select(
+            state,
+            ("opt-duration-in", "Duration is entered in", "What a bare number typed as a duration means"),
+            o.duration_entry_unit.plural().to_string(),
+            DurationUnit::ALL.iter().map(|u| Choice::plain(u.plural())).collect(),
+            |o, v| {
+                if let Some(unit) = DurationUnit::from_plural(v) {
+                    o.duration_entry_unit = unit;
+                }
+            },
+            cx,
+        ))
+        .child(option_select(
+            state,
+            ("opt-work-in", "Work is entered in", "What a bare number typed as work means"),
+            o.work_entry_unit.plural().to_string(),
+            DurationUnit::ALL.iter().map(|u| Choice::plain(u.plural())).collect(),
+            |o, v| {
+                if let Some(unit) = DurationUnit::from_plural(v) {
+                    o.work_entry_unit = unit;
+                }
+            },
+            cx,
+        ))
+        .child(option_check(
+            state,
+            "opt-keep-working-day",
+            "Keep task on nearest working day when changing to Manually Scheduled",
+            o.keep_manual_on_working_day,
+            |o, on| o.keep_manual_on_working_day = on,
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -457,19 +531,112 @@ pub fn calculation_page(state: &Entity<AppState>, cx: &App) -> AnyElement {
                 cx,
             )))
         })
+        .child(option_check(
+            state,
+            "opt-status-resources",
+            "Updating task status updates resource status",
+            o.task_status_updates_resources,
+            |o, on| o.task_status_updates_resources = on,
+            cx,
+        ))
+        .child(option_check(
+            state,
+            "opt-inserted-summary",
+            "Inserted projects are calculated like summary tasks",
+            o.inserted_projects_like_summary,
+            |o, on| o.inserted_projects_like_summary = on,
+            cx,
+        ))
         .into_any_element()
 }
 
 /// The Advanced page's options beyond the ones it has always had.
 pub fn advanced_page(state: &Entity<AppState>, cx: &App) -> AnyElement {
-    let (o, currency) = {
-        let project = &state.read(cx).project;
-        (project.options.clone(), project.currency_symbol.clone())
+    let (o, currency, prefs) = {
+        let s = state.read(cx);
+        (s.project.options.clone(), s.project.currency_symbol.clone(), s.advanced.clone())
     };
     div()
         .child(opt_head("New resources", false, cx))
         .child(shown("Default standard rate", "", format!("{currency}{:.2}/h", o.default_standard_rate), cx))
         .child(shown("Default overtime rate", "", format!("{currency}{:.2}/h", o.default_overtime_rate), cx))
+        .child(opt_head("Display", false, cx))
+        .child(setting(
+            "Show this number of Recent Projects",
+            "On the Open page",
+            Select::new(
+                "opt-recent-count",
+                prefs.recent_count.to_string(),
+                [0usize, 4, 8, 12, 17, 25, 50].iter().map(|n| Choice::plain(n.to_string())).collect(),
+            )
+            .width(120.0)
+            .on_change({
+                let state = state.clone();
+                move |value, _, cx| {
+                    if let Ok(count) = value.parse::<usize>() {
+                        state.edit(cx, |s| s.set_advanced(|p| p.recent_count = count.min(AdvancedPrefs::MOST_RECENT)));
+                    }
+                }
+            }),
+            cx,
+        ))
+        .child(pref_check(state, "opt-status-bar", "Show status bar", prefs.show_status_bar, |p, on| p.show_status_bar = on, cx))
+        .child(pref_check(state, "opt-indicators", "Show indicators", prefs.show_indicators, |p, on| p.show_indicators = on, cx))
+        .child(opt_head("Edit options", false, cx))
+        .child(pref_check(state, "opt-drag-drop", "Allow cell drag and drop", prefs.drag_and_drop, |p, on| p.drag_and_drop = on, cx))
+        .child(pref_check(state, "opt-move-enter", "Move selection after enter", prefs.move_after_enter, |p, on| p.move_after_enter = on, cx))
+        .child(pref_check(
+            state,
+            "opt-ask-links",
+            "Ask to update automatic links",
+            prefs.ask_update_links,
+            |p, on| p.ask_update_links = on,
+            cx,
+        ))
+        .child(pref_check(state, "opt-edit-in-cell", "Edit directly in cell", prefs.edit_in_cell, |p, on| p.edit_in_cell = on, cx))
+        .into_any_element()
+}
+
+/// A tick box that flips one of the application's own preferences.
+fn pref_check(
+    state: &Entity<AppState>,
+    id: &'static str,
+    label: &'static str,
+    on: bool,
+    flip: fn(&mut AdvancedPrefs, bool),
+    cx: &App,
+) -> AnyElement {
+    let state = state.clone();
+    opt_check(id, label, on, move |_, cx| state.edit(cx, |s| s.set_advanced(|p| flip(p, !on))), cx).into_any_element()
+}
+
+/// The Language page: which dictionaries spelling reads.
+pub fn language_page(state: &Entity<AppState>, cx: &App) -> AnyElement {
+    let current = state.read(cx).advanced.editing_language.clone();
+    let shown = crate::dictionary::LANGUAGES
+        .iter()
+        .find(|(code, _)| *code == current)
+        .map_or(current.clone(), |(_, name)| name.to_string());
+    let choosing = state.clone();
+    div()
+        .child(opt_head("Office authoring languages and proofing", true, cx))
+        .child(setting(
+            "Editing language",
+            "The dictionaries Spelling reads; the next check rebuilds the word list for it",
+            Select::new(
+                "opt-editing-language",
+                shown,
+                crate::dictionary::LANGUAGES.iter().map(|(_, name)| Choice::plain(*name)).collect(),
+            )
+            .width(220.0)
+            .on_change(move |value, _, cx| {
+                if let Some((code, _)) = crate::dictionary::LANGUAGES.iter().find(|(_, name)| *name == value) {
+                    let code = code.to_string();
+                    choosing.edit(cx, |s| s.set_editing_language(&code));
+                }
+            }),
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -543,6 +710,62 @@ mod tests {
 
         state.calculate_project();
         assert!(state.project.tasks[row].scheduled.finish > finish);
+    }
+
+    #[test]
+    fn the_new_schedule_options_change_what_edits_do() {
+        let mut state = AppState::new();
+        state.append_task("Dig");
+        // Duration entered in weeks: a bare 2 is two weeks.
+        state.set_project_options("Duration is entered in", |o| o.duration_entry_unit = aop_core::DurationUnit::Weeks);
+        state.commit_duration(0, "2");
+        assert_eq!(state.project.tasks[0].duration_minutes, 2 * state.project.options.minutes_per_week);
+
+        // Scheduling messages: a deadline the task can no longer meet.
+        state.set_project_options("Show scheduling messages", |o| o.show_scheduling_messages = true);
+        let deadline = state.project.tasks[0].scheduled.start + chrono::Duration::days(3);
+        state.project.tasks[0].deadline = Some(deadline);
+        state.reschedule();
+        match &state.dialog {
+            Some(Dialog::Message { title, body }) => {
+                assert_eq!(title, "Scheduling conflict");
+                assert!(body.contains("Dig"), "{body}");
+            }
+            other => panic!("expected a scheduling message, got {other:?}"),
+        }
+        state.dialog = None;
+        state.reschedule();
+        assert!(state.dialog.is_none(), "said once, not after every edit");
+
+        // Assignment units as decimals.
+        state.set_project_options("Units", |o| o.units_as_decimal = true);
+        assert_eq!(state.project.options.units_text(0.5), "0.5");
+    }
+
+    #[test]
+    fn a_task_made_manual_on_a_weekend_moves_to_a_working_day() {
+        let mut state = AppState::new();
+        state.append_task("Pour");
+        state.select(0);
+        // Saturday, as Project leaves a start typed on a day off.
+        let saturday = chrono::NaiveDate::from_ymd_opt(2026, 3, 7).unwrap().and_hms_opt(9, 0, 0).unwrap();
+        state.project.tasks[0].scheduled.start = saturday;
+        state.set_project_options("Keep task on nearest working day", |o| o.keep_manual_on_working_day = true);
+        state.project.tasks[0].scheduled.start = saturday;
+        state.set_task_mode(aop_core::TaskMode::Manual);
+        let pinned = state.project.tasks[0].manual_start.expect("pinned");
+        assert!(pinned > saturday && chrono::Datelike::weekday(&pinned) == chrono::Weekday::Mon, "{pinned}");
+    }
+
+    #[test]
+    fn the_advanced_preferences_trim_the_recent_list() {
+        let mut state = AppState::new();
+        for n in 0..6 {
+            state.recent.push(crate::state::RecentEntry { name: format!("p{n}"), path: format!("/p{n}.aprj").into() });
+        }
+        state.set_advanced(|p| p.recent_count = 2);
+        assert_eq!(state.recent.len(), 2);
+        assert_eq!(state.settings().advanced.recent_count, 2);
     }
 
     #[test]

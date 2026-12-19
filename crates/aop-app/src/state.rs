@@ -286,15 +286,17 @@ pub enum OptionsPage {
     /// added after the Options page was ported.
     Calculation,
     Proofing,
+    Language,
 }
 
 impl OptionsPage {
-    pub const ORDER: [OptionsPage; 11] = [
+    pub const ORDER: [OptionsPage; 12] = [
         OptionsPage::General,
         OptionsPage::Display,
         OptionsPage::Schedule,
         OptionsPage::Calculation,
         OptionsPage::Proofing,
+        OptionsPage::Language,
         OptionsPage::Save,
         OptionsPage::Advanced,
         OptionsPage::Collaborate,
@@ -316,6 +318,7 @@ impl OptionsPage {
             OptionsPage::QuickAccess => "Quick Access Toolbar",
             OptionsPage::Calculation => "Calculation",
             OptionsPage::Proofing => "Proofing",
+            OptionsPage::Language => "Language",
         }
     }
 }
@@ -898,6 +901,9 @@ pub enum Dialog {
     /// `copy` when it was asked for by New from existing project, so the
     /// plan opens as an untitled copy once the password is right.
     FilePassword { path: PathBuf, wrong: bool, copy: bool },
+    /// "Ask to update automatic links": a master just opened whose linked
+    /// inserted projects have not been read again yet.
+    UpdateLinks,
     /// File > Info > Protect with Password: set, change or remove it.
     ProtectPassword,
     /// Report > Best Practice Analyzer.
@@ -1348,6 +1354,8 @@ pub struct AppState {
     pub task_info_tab: Option<usize>,
     /// Options > Save > Auto save every N minutes; zero is off.
     pub autosave_minutes: u32,
+    /// Options > Advanced display and editing, and Options > Language.
+    pub advanced: crate::settings::AdvancedPrefs,
     /// When auto-save last wrote, or when it was last armed.
     pub autosaved_at: Option<web_time::Instant>,
     /// A workbook or delimited file picked from Open, waiting for the Import
@@ -1780,6 +1788,7 @@ impl AppState {
             fill_field: None,
             task_info_tab: None,
             autosave_minutes: 0,
+            advanced: crate::settings::AdvancedPrefs::default(),
             autosaved_at: None,
             import_request: None,
             visual_reports_request: false,
@@ -1942,7 +1951,62 @@ impl AppState {
         if self.project.options.manual_calculation {
             return;
         }
+        let behind = self.tasks_behind_their_dates();
         self.calculate_project();
+        self.scheduling_message(&behind);
+    }
+
+    /// The tasks that cannot meet a constraint or deadline as scheduled:
+    /// those with negative total slack.
+    fn tasks_behind_their_dates(&self) -> Vec<aop_core::TaskId> {
+        if !self.project.options.show_scheduling_messages {
+            return Vec::new();
+        }
+        self.project
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(row, t)| !self.project.is_summary(*row) && t.scheduled.total_slack_minutes < 0)
+            .map(|(_, t)| t.id)
+            .collect()
+    }
+
+    /// Options > Schedule, "Show scheduling messages": an edit that has just
+    /// left a task unable to meet its constraint or deadline says so, as
+    /// Project's Planning Wizard does.
+    fn scheduling_message(&mut self, before: &[aop_core::TaskId]) {
+        if !self.project.options.show_scheduling_messages || self.dialog.is_some() || self.report.is_err() {
+            return;
+        }
+        let units = self.project.duration_units();
+        let fresh: Vec<String> = self
+            .project
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(row, t)| {
+                !self.project.is_summary(*row) && t.scheduled.total_slack_minutes < 0 && !before.contains(&t.id)
+            })
+            .map(|(row, t)| {
+                format!(
+                    "{} (ID {}) misses its date by {}.",
+                    t.name,
+                    row + 1,
+                    aop_core::format_duration_with(-t.scheduled.total_slack_minutes, false, units)
+                )
+            })
+            .collect();
+        if fresh.is_empty() {
+            return;
+        }
+        self.dialog = Some(Dialog::Message {
+            title: "Scheduling conflict".into(),
+            body: format!(
+                "This change leaves {} unable to meet a constraint or deadline:\n{}\n\nUndo the change, or move the constraint or deadline. Options > Schedule turns these messages off.",
+                if fresh.len() == 1 { "a task" } else { "tasks" },
+                fresh.join("\n")
+            ),
+        });
     }
 
     pub fn schedule_error(&self) -> Option<String> {
@@ -2487,6 +2551,34 @@ impl AppState {
         self.open_path_with(path, None);
     }
 
+    /// Read every linked inserted project again, giving the ones that could
+    /// not be read.
+    fn refresh_linked_projects(&mut self) -> Vec<String> {
+        aop_core::subproject::refresh_all(&mut self.project)
+            .into_iter()
+            .filter_map(|(path, outcome)| outcome.err().map(|e| format!("{path}: {e}")))
+            .collect()
+    }
+
+    /// The answer to "Ask to update automatic links": yes reads the linked
+    /// inserted projects again now.
+    pub fn update_links_now(&mut self) {
+        self.dialog = None;
+        let unreadable = self.refresh_linked_projects();
+        self.calculate_project();
+        if unreadable.is_empty() {
+            self.status = "Inserted projects updated".into();
+        } else {
+            self.dialog = Some(Dialog::Message {
+                title: "Inserted projects".into(),
+                body: format!(
+                    "These inserted projects could not be read again and show what was last saved:\n{}",
+                    unreadable.join("\n")
+                ),
+            });
+        }
+    }
+
     /// Open a `.aprj`, with the password a protected one needs. Without it,
     /// or with a wrong one, the password box comes up.
     pub fn open_path_with(&mut self, path: PathBuf, password: Option<String>) {
@@ -2516,10 +2608,15 @@ impl AppState {
                 self.plan_changed();
                 // Project re-reads every linked inserted project when a
                 // master opens, so the rows show what those files hold now.
-                let unreadable: Vec<String> = aop_core::subproject::refresh_all(&mut self.project)
-                    .into_iter()
-                    .filter_map(|(path, outcome)| outcome.err().map(|e| format!("{path}: {e}")))
-                    .collect();
+                // "Ask to update automatic links" asks first, and the plan
+                // opens with what was last saved until the answer is yes.
+                let linked = self.project.tasks.iter().any(|t| t.subproject.as_ref().is_some_and(|l| l.linked));
+                let ask = self.advanced.ask_update_links && linked;
+                let unreadable: Vec<String> = if ask {
+                    Vec::new()
+                } else {
+                    self.refresh_linked_projects()
+                };
                 // An opened plan is calculated once whatever its Calculation
                 // option says: what it shows has to be consistent with what
                 // it holds before anyone edits it.
@@ -2527,7 +2624,9 @@ impl AppState {
                 if aop_core::pool::pool_of(&self.project).is_some() {
                     self.refresh_resource_pool();
                 }
-                if !unreadable.is_empty() {
+                if ask && self.dialog.is_none() {
+                    self.dialog = Some(Dialog::UpdateLinks);
+                } else if !unreadable.is_empty() {
                     self.dialog = Some(Dialog::Message {
                         title: "Inserted projects".into(),
                         body: format!(
@@ -2794,6 +2893,9 @@ impl AppState {
         self.ai_always_allow = settings.ai_always_allow;
         self.keys = settings.keys;
         self.autosave_minutes = settings.autosave_minutes;
+        crate::dictionary::set_editing_language(&settings.advanced.editing_language);
+        self.advanced = settings.advanced.clone();
+        self.recent.truncate(self.advanced.recent_count);
     }
 
     /// What to remember for next time.
@@ -2833,6 +2935,7 @@ impl AppState {
             ai_always_allow: self.ai_always_allow,
             keys: self.keys.clone(),
             autosave_minutes: self.autosave_minutes,
+            advanced: self.advanced.clone(),
         }
     }
 
@@ -5806,7 +5909,7 @@ impl AppState {
                 path: path.clone(),
             },
         );
-        self.recent.truncate(12);
+        self.recent.truncate(self.advanced.recent_count);
         save_recent(&self.recent);
     }
 
@@ -5918,6 +6021,10 @@ impl AppState {
         let options = self.project.options.clone();
         if let Some(task) = self.project.tasks.get_mut(row) {
             aop_core::schedule::apply_new_task_defaults(&options, task);
+        }
+        let current = self.project.current_date;
+        if let Some(task) = self.project.tasks.get_mut(row) {
+            aop_core::schedule::apply_new_task_start(&options, current, task);
         }
         aop_core::schedule::autolink_into_chain(&mut self.project, row);
         self.stamp_created(row);
@@ -6163,8 +6270,12 @@ impl AppState {
             if self.project.is_summary(row) {
                 continue;
             }
+            let spread = self.project.options.task_status_updates_resources;
             if let Some(task) = self.project.tasks.get_mut(row) {
                 task.percent_complete = percent.min(100);
+                if spread {
+                    aop_core::schedule::spread_status_to_assignments(task);
+                }
             }
         }
         self.reschedule();
@@ -6177,8 +6288,17 @@ impl AppState {
         }
         self.record(Cmd::SetTaskMode { mode });
         self.checkpoint();
+        let keep_working = self.project.options.keep_manual_on_working_day;
         for row in self.ordered_selection() {
-            let start = self.project.tasks.get(row).map(|t| t.scheduled.start);
+            let mut start = self.project.tasks.get(row).map(|t| t.scheduled.start);
+            // "Keep task on nearest working day when changing to Manually
+            // Scheduled": a start in non-working time moves on to the next
+            // working moment of the task's calendar.
+            if keep_working && mode == TaskMode::Manual
+                && let Some(at) = start
+            {
+                start = Some(aop_core::schedule::next_working_moment(&self.project, row, at));
+            }
             if let Some(task) = self.project.tasks.get_mut(row) {
                 task.mode = mode;
                 match mode {
@@ -6422,7 +6542,7 @@ impl AppState {
             }
             Column::Duration => {
                 let units = self.project.duration_units();
-                if let Some((minutes, estimated)) = aop_core::parse_duration_with(&value, aop_core::DurationUnit::Days, units)
+                if let Some((minutes, estimated)) = aop_core::parse_duration_with(&value, self.project.options.duration_entry_unit, units)
                     && let Some(task) = self.project.tasks.get_mut(row) {
                         task.duration_minutes = minutes;
                         task.estimated = estimated;
@@ -6609,15 +6729,15 @@ impl AppState {
         }
         self.checkpoint();
         let value = value.trim().to_string();
+        let options = self.project.options.clone();
         let resource = &mut self.project.resources[index];
         match field {
             "name" => resource.name = value,
             "initials" => resource.initials = value,
             "group" => resource.group = value,
             "max" => {
-                let cleaned = value.trim_end_matches('%').trim().to_string();
-                if let Ok(units) = cleaned.parse::<f64>() {
-                    resource.max_units = (units / 100.0).max(0.0);
+                if let Some(units) = options.parse_units(&value) {
+                    resource.max_units = units;
                 }
             }
             "rate" => {

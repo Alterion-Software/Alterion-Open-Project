@@ -325,7 +325,7 @@ impl RecurringTask {
         if name.is_empty() {
             return Err("Give the series a name".into());
         }
-        let (minutes, _) = aop_core::parse_duration_with(&text(&self.duration), aop_core::DurationUnit::Days, self.shared.state.read(cx).project.duration_units())
+        let (minutes, _) = aop_core::parse_duration_with(&text(&self.duration), self.shared.state.read(cx).project.options.duration_entry_unit, self.shared.state.read(cx).project.duration_units())
             .filter(|(minutes, _)| *minutes > 0)
             .ok_or("Duration is how long each occurrence lasts, such as 1h or 2d")?;
         let every = text(&self.every_n).parse::<u16>().ok().filter(|n| (1..=999).contains(n)).ok_or("Every is a whole number from 1")?;

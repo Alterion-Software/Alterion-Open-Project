@@ -187,7 +187,7 @@ impl AppState {
                     Some(Field::Name) => self.project.tasks[at].name = cell.to_string(),
                     Some(Field::Notes) => self.project.tasks[at].notes = cell.to_string(),
                     Some(Field::Contact) => self.project.tasks[at].contact = cell.to_string(),
-                    Some(Field::Duration) => match aop_core::parse_duration_with(cell, aop_core::DurationUnit::Days, self.project.duration_units()) {
+                    Some(Field::Duration) => match aop_core::parse_duration_with(cell, self.project.options.duration_entry_unit, self.project.duration_units()) {
                         Some((minutes, estimated)) => {
                             aop_core::assignment::set_duration(&mut self.project, at, minutes);
                             self.project.tasks[at].estimated = estimated;

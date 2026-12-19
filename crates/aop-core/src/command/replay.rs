@@ -401,6 +401,10 @@ impl<'a> Session<'a> {
         if let Some(task) = self.project.tasks.get_mut(row) {
             crate::schedule::apply_new_task_defaults(&options, task);
         }
+        let current = self.project.current_date;
+        if let Some(task) = self.project.tasks.get_mut(row) {
+            crate::schedule::apply_new_task_start(&options, current, task);
+        }
         crate::schedule::autolink_into_chain(self.project, row);
     }
 

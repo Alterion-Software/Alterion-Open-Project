@@ -14,7 +14,7 @@
 //! older cell edits in `state.rs` are.
 
 use aop_core::custom::{CustomKind, Slot};
-use aop_core::duration::{format_elapsed_duration, parse_duration_any_with, DurationUnit, DurationUnits};
+use aop_core::duration::{format_elapsed_duration, parse_duration_any_with, DurationUnits};
 use aop_core::{
     Align, Assignment, Field, LagFormat, Project, ResourceId, Task, TaskId, TaskSegment,
     TaskType, format_duration_with,
@@ -390,7 +390,7 @@ fn parse_task_type(text: &str) -> Option<TaskType> {
 }
 
 /// A percentage typed as `50`, `50%` or `0.5`.
-fn parse_percent(text: &str) -> Option<f64> {
+pub(crate) fn parse_percent(text: &str) -> Option<f64> {
     let cleaned = text.trim().trim_end_matches('%').trim();
     cleaned.parse::<f64>().ok().filter(|value| value.is_finite() && *value >= 0.0)
 }
@@ -411,7 +411,7 @@ impl AppState {
         if text.trim() == duration_text(units, task).trim() {
             return;
         }
-        let Some(parsed) = parse_duration_any_with(text, DurationUnit::Days, units) else {
+        let Some(parsed) = parse_duration_any_with(text, self.project.options.duration_entry_unit, units) else {
             self.note(format!("\u{201c}{}\u{201d} is not a duration", text.trim()));
             return;
         };
@@ -510,7 +510,7 @@ impl AppState {
         match target {
             CellTarget::Work => {
                 let units = self.project.duration_units();
-                let Some(parsed) = parse_duration_any_with(text, DurationUnit::Hours, units).filter(|p| !p.elapsed) else {
+                let Some(parsed) = parse_duration_any_with(text, self.project.options.work_entry_unit, units).filter(|p| !p.elapsed) else {
                     self.note(format!("\u{201c}{text}\u{201d} is not an amount of work"));
                     return;
                 };
@@ -638,7 +638,7 @@ impl AppState {
                 }
             }
             TaskField::ActualDuration | TaskField::RemainingDuration => {
-                let Some((minutes, _)) = aop_core::parse_duration_with(text, DurationUnit::Days, self.project.duration_units()) else {
+                let Some((minutes, _)) = aop_core::parse_duration_with(text, self.project.options.duration_entry_unit, self.project.duration_units()) else {
                     self.note(format!("\u{201c}{text}\u{201d} is not a duration"));
                     return false;
                 };

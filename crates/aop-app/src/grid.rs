@@ -395,7 +395,18 @@ impl TaskGrid {
                 let text = input.read(cx).text().to_string();
                 self.shared.drafting.0.update(cx, |draft, _| *draft = Some(text));
             }
-            TextInputEvent::Submit => self.finish_editor(true, cx),
+            TextInputEvent::Submit => {
+                let row = self.editor.as_ref().map(|editor| editor.row);
+                self.finish_editor(true, cx);
+                // "Move selection after enter": on to the row below.
+                if let Some(row) = row {
+                    self.state().edit(cx, |s| {
+                        if s.advanced.move_after_enter && row + 1 < s.project.tasks.len() {
+                            s.select(row + 1);
+                        }
+                    });
+                }
+            }
             TextInputEvent::Cancel => self.finish_editor(false, cx),
             TextInputEvent::Leave(direction @ (Direction::Up | Direction::Down)) => {
                 let row = self.editor.as_ref().map(|editor| editor.row);
@@ -632,6 +643,9 @@ impl TaskGrid {
                             s.set_task_mode(next);
                         }),
                         field => state.edit(cx, |s| match editor_for(field) {
+                            // "Edit directly in cell" off: the task's own
+                            // form, rather than a text box in the cell.
+                            Some(_) if !s.advanced.edit_in_cell => s.dialog = Some(Dialog::TaskInformation(index)),
                             Some(column) => s.editing = Some((index, column)),
                             // A recurring task opens the series, as it does in
                             // Project, rather than the summary row's own form.
@@ -666,9 +680,12 @@ impl TaskGrid {
                     } else if extend {
                         s.extend_selection(index);
                     } else if field == Some(Field::Id) {
-                        // The ID cell doubles as the drag handle.
+                        // The ID cell doubles as the drag handle, unless
+                        // Options > Advanced turns cell drag and drop off.
                         s.select(index);
-                        s.begin_drag(index);
+                        if s.advanced.drag_and_drop {
+                            s.begin_drag(index);
+                        }
                     } else {
                         s.select(index);
                     }
@@ -1303,6 +1320,11 @@ impl TaskGrid {
                         })
                         .child(SharedString::from(format!("{}", index + 1)))
                         .into_any_element();
+                }
+                // Options > Advanced, "Show indicators" off: the column
+                // stays, empty.
+                Field::Indicators if !s.advanced.show_indicators => {
+                    return cell.into_any_element();
                 }
                 Field::Indicators => {
                     let tip = indicator_tooltip(project, index, task.scheduled.cost, &look.currency);

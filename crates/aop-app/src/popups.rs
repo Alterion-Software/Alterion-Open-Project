@@ -542,13 +542,15 @@ impl ResourcePicker {
     /// A units field for every assigned resource, and none for any other.
     fn keep_unit_fields(&mut self, assigned: &[(ResourceId, f64)], cx: &mut Context<Self>) {
         self.units.retain(|id, _| assigned.iter().any(|(a, _)| a == id));
+        let options = self.shared.state.read(cx).project.options.clone();
         for &(id, units) in assigned {
             if self.units.contains_key(&id) {
                 continue;
             }
+            let shown = options.units_text(units);
             let input = cx.new(|cx| {
                 let mut input = TextInput::new("100%", cx);
-                input.set_text(format!("{:.0}%", units * 100.0), cx);
+                input.set_text(shown, cx);
                 input
             });
             let (state, row) = (self.shared.state.clone(), self.row);
@@ -558,10 +560,11 @@ impl ResourcePicker {
                 if *event != TextInputEvent::Changed {
                     return;
                 }
-                let cleaned = input.read(cx).text().trim().trim_end_matches('%').trim().to_string();
-                if let Ok(percent) = cleaned.parse::<f64>() {
+                let typed = input.read(cx).text().to_string();
+                let parsed = state.read(cx).project.options.parse_units(&typed);
+                if let Some(units) = parsed {
                     state.edit(cx, |w| {
-                        w.assign_resource(row, id, Some((percent / 100.0).max(0.0)));
+                        w.assign_resource(row, id, Some(units));
                         w.refresh_cell_draft();
                     });
                 }

@@ -877,6 +877,7 @@ fn backward_pass(
     spans: &[i64],
 ) {
     let multiple = project.options.multiple_critical_paths;
+    let own_finish = inserted_project_finishes(project);
     for &index in graph.order.iter().rev() {
         let calendar = calendars.for_row(index);
         let clock = Clock::of(calendar, &project.tasks[index]);
@@ -887,6 +888,8 @@ fn backward_pass(
         // of the task still overrides this below.
         let mut late_finish = if multiple {
             project.tasks[index].scheduled.finish
+        } else if let Some(own) = own_finish.get(index).copied().flatten() {
+            own
         } else {
             project_finish
         };
@@ -959,6 +962,32 @@ fn backward_pass(
         slot.late_finish = late_finish;
         slot.late_start = late_start;
     }
+}
+
+/// "Inserted projects are calculated like summary tasks", switched off: each
+/// task inside an inserted project, against the latest finish of that
+/// project's own tasks, so it has a critical path of its own. Empty when the
+/// option is on or nothing is inserted.
+fn inserted_project_finishes(project: &Project) -> Vec<Option<NaiveDateTime>> {
+    if project.options.inserted_projects_like_summary || project.tasks.iter().all(|t| t.subproject.is_none()) {
+        return Vec::new();
+    }
+    let mut own = vec![None; project.tasks.len()];
+    for (row, task) in project.tasks.iter().enumerate() {
+        if task.subproject.is_none() {
+            continue;
+        }
+        let inside = project.descendants(row);
+        let finish = inside
+            .clone()
+            .filter(|&i| !project.is_summary(i) && project.tasks[i].active)
+            .map(|i| project.tasks[i].scheduled.finish)
+            .max();
+        for i in inside {
+            own[i] = finish;
+        }
+    }
+    own
 }
 
 /// How much total slack a task is allowed and still counts as critical.
@@ -3918,6 +3947,40 @@ pub fn apply_new_task_defaults(options: &crate::parity::ProjectOptions, task: &m
     task.earned_value_method = options.default_earned_value_method;
 }
 
+/// Options > Schedule, "Auto scheduled tasks scheduled on: Current Date": a
+/// new automatically scheduled task is held to start no earlier than
+/// `current`, unless it already carries a constraint of its own.
+pub fn apply_new_task_start(options: &crate::parity::ProjectOptions, current: NaiveDateTime, task: &mut Task) {
+    if !options.new_tasks_on_current_date || task.mode != crate::model::TaskMode::Auto {
+        return;
+    }
+    if task.constraint == ConstraintType::AsSoonAsPossible {
+        task.constraint = ConstraintType::StartNoEarlierThan;
+        task.constraint_date = Some(current);
+    }
+}
+
+/// The first working moment at or after `at` on the calendar task `row`
+/// works to.
+pub fn next_working_moment(project: &Project, row: usize, at: NaiveDateTime) -> NaiveDateTime {
+    crate::effective::effective_calendar(project, row).next_working_instant(at)
+}
+
+/// Options > Calculation, "Updating task status updates resource status":
+/// the task's % Complete spread over its assignments as actual work, each
+/// its share of the task's work.
+pub fn spread_status_to_assignments(task: &mut Task) {
+    let total = task.scheduled.work_minutes.max(0);
+    let units: f64 = task.assignments.iter().map(|a| a.units.max(0.0)).sum();
+    let percent = i64::from(task.percent_complete.min(100));
+    for assignment in &mut task.assignments {
+        let work = assignment.work_minutes.unwrap_or_else(|| {
+            if units > 0.0 { (total as f64 * assignment.units.max(0.0) / units).round() as i64 } else { 0 }
+        });
+        assignment.actual_work_minutes = work * percent / 100;
+    }
+}
+
 /// Project Information's Finish date, for a plan scheduled from its finish:
 /// the plan is set to end on `finish` and its start becomes whatever that
 /// requires, as Project computes Start date in that mode.
@@ -4474,5 +4537,78 @@ mod option_tests {
         schedule(&mut without).unwrap();
         assert_eq!(with.tasks[0].scheduled.finish, at(6, 17));
         assert_eq!(with.tasks[1].scheduled.start, without.tasks[1].scheduled.start);
+    }
+}
+
+#[cfg(test)]
+mod more_option_tests {
+    use super::*;
+    use crate::model::{Assignment, Project, Task};
+
+    fn start() -> NaiveDateTime {
+        chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap().and_hms_opt(8, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn an_inserted_project_can_have_a_critical_path_of_its_own() {
+        let mut project = Project::blank(start());
+        project.tasks.clear();
+        let summary = project.allocate_task_id();
+        let mut inserted = Task::new(summary, "Inserted plan", 0);
+        inserted.subproject = Some(crate::subproject::SubprojectLink {
+            tasks: Vec::new(),
+            path: "other.aprj".into(),
+            linked: false,
+            read_only: false,
+        });
+        project.tasks.push(inserted);
+        let short = project.allocate_task_id();
+        let mut task = Task::new(short, "Short", crate::MINUTES_PER_DAY);
+        task.outline_level = 1;
+        project.tasks.push(task);
+        let long = project.allocate_task_id();
+        project.tasks.push(Task::new(long, "Long", 10 * crate::MINUTES_PER_DAY));
+        schedule(&mut project).unwrap();
+        assert!(!project.tasks[1].scheduled.critical, "like a summary: the master's finish leaves it slack");
+        project.options.inserted_projects_like_summary = false;
+        schedule(&mut project).unwrap();
+        assert!(project.tasks[1].scheduled.critical, "on its own: it ends its own plan");
+        assert!(project.tasks[2].scheduled.critical);
+    }
+
+    #[test]
+    fn task_status_spreads_to_assignments_and_new_tasks_can_wait_for_today() {
+        let mut project = Project::blank(start());
+        project.tasks.clear();
+        let id = project.allocate_task_id();
+        let mut task = Task::new(id, "Dig", 2 * crate::MINUTES_PER_DAY);
+        task.assignments.push(Assignment::new(1, 1.0));
+        task.assignments.push(Assignment::new(2, 1.0));
+        task.scheduled.work_minutes = 4 * crate::MINUTES_PER_DAY;
+        task.percent_complete = 50;
+        spread_status_to_assignments(&mut task);
+        assert_eq!(task.assignments[0].actual_work_minutes, crate::MINUTES_PER_DAY);
+        assert_eq!(task.assignments[1].actual_work_minutes, crate::MINUTES_PER_DAY);
+
+        let mut fresh = Task::new(project.allocate_task_id(), "New", 480);
+        let today = start() + chrono::Duration::days(9);
+        apply_new_task_start(&project.options, today, &mut fresh);
+        assert_eq!(fresh.constraint, ConstraintType::AsSoonAsPossible, "off by default");
+        project.options.new_tasks_on_current_date = true;
+        apply_new_task_start(&project.options, today, &mut fresh);
+        assert_eq!((fresh.constraint, fresh.constraint_date), (ConstraintType::StartNoEarlierThan, Some(today)));
+    }
+
+    #[test]
+    fn units_show_and_read_as_the_options_say() {
+        let mut options = crate::parity::ProjectOptions::default();
+        assert_eq!(options.units_text(1.5), "150%");
+        assert_eq!(options.parse_units("50"), Some(0.5));
+        options.units_as_decimal = true;
+        assert_eq!(options.units_text(1.5), "1.5");
+        assert_eq!(options.units_text(1.0), "1");
+        assert_eq!(options.parse_units("0.5"), Some(0.5));
+        assert_eq!(options.parse_units("50%"), Some(0.5), "a percent sign still means percent");
+        assert_eq!(options.parse_units("-1"), None);
     }
 }

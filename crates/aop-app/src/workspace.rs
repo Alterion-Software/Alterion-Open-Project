@@ -802,7 +802,7 @@ impl Render for Workspace {
                                 own
                             }),
                     )
-                    .child(self.status_bar(cx))
+                    .when(self.state().read(cx).advanced.show_status_bar, |root| root.child(self.status_bar(cx)))
             })
             .when(backstage, |root| root.child(self.backstage.clone()))
             .when(editing, |root| root.child(self.popups.clone()))

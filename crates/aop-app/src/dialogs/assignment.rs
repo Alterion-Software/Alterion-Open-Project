@@ -102,7 +102,7 @@ impl DialogHost {
             resource,
             tab: 0,
             work: self.input("", format_work(work), cx),
-            units: self.input("", format!("{:.0}%", current.units * 100.0), cx),
+            units: self.input("", self.shared.state.read(cx).project.options.units_text(current.units), cx),
             overtime: self.input("", format_work(current.overtime_work_minutes), cx),
             delay: self.input("", aop_core::format_duration_with(current.delay_minutes, false, units), cx),
             actual_work: self.input("", tracking_was[0].clone(), cx),
@@ -260,15 +260,19 @@ impl DialogHost {
         let read = |input: &Entity<TextInput>| input.read(cx).text().trim().to_string();
         let typed = |at: usize, input: &Entity<TextInput>| Some(read(input)).filter(|text| *text != f.tracking_was[at]);
         // Typed amounts in the plan's own day and week lengths.
-        let units = self.shared.state.read(cx).project.duration_units();
-        let parse_duration = |text: &str| aop_core::parse_duration_with(text, aop_core::DurationUnit::Days, units);
+        let (units, options) = {
+            let project = &self.shared.state.read(cx).project;
+            (project.duration_units(), project.options.clone())
+        };
+        // Work in the unit Options > Schedule says work is entered in.
+        let parse_duration = |text: &str| aop_core::parse_duration_with(text, options.work_entry_unit, units);
         let edit = AssignmentEdit {
             work_minutes: parse_duration(&read(&f.work)).map(|(minutes, _)| minutes),
-            units: read(&f.units).trim_end_matches('%').trim().parse::<f64>().ok().map(|p| p / 100.0),
+            units: options.parse_units(&read(&f.units)),
             overtime_minutes: parse_duration(&read(&f.overtime)).map(|(minutes, _)| minutes),
             contour: f.contour,
             rate_table: f.rate_table,
-            delay_minutes: aop_core::parse_duration_with(&read(&f.delay), aop_core::DurationUnit::Days, units).map(|(minutes, _)| minutes),
+            delay_minutes: aop_core::parse_duration_with(&read(&f.delay), options.duration_entry_unit, units).map(|(minutes, _)| minutes),
             actual_work_minutes: typed(0, &f.actual_work)
                 .and_then(|text| parse_duration(&text))
                 .map(|(minutes, _)| minutes),

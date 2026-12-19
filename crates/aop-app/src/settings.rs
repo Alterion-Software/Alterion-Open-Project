@@ -16,6 +16,54 @@ use std::ops::{Deref, DerefMut};
 use alterion_shell::settings::{CoreSettings, Values};
 pub use alterion_shell::settings::{config_root, is_skipped};
 
+/// Options > Advanced (display and editing) and Options > Language: how the
+/// application behaves rather than what a plan holds, so remembered here
+/// and not saved in plans.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdvancedPrefs {
+    /// "Show this number of Recent Projects".
+    pub recent_count: usize,
+    /// "Show status bar".
+    pub show_status_bar: bool,
+    /// "Show indicators and option buttons": the table's Indicators column.
+    pub show_indicators: bool,
+    /// "Allow cell drag and drop": rows move by dragging their ID cell.
+    pub drag_and_drop: bool,
+    /// "Move selection after enter": Enter in a cell goes on to the row below.
+    pub move_after_enter: bool,
+    /// "Ask to update automatic links": opening a master asks before its
+    /// linked inserted projects are read again, rather than just doing it.
+    pub ask_update_links: bool,
+    /// "Edit directly in cell": off, a double click opens the task's
+    /// information instead of a text box in the cell.
+    pub edit_in_cell: bool,
+    /// Options > Language, "Editing language": which installed dictionaries
+    /// spelling reads, by language code (`en`, `de`, `es`). Empty reads
+    /// every one installed.
+    pub editing_language: String,
+}
+
+impl Default for AdvancedPrefs {
+    fn default() -> Self {
+        AdvancedPrefs {
+            recent_count: 12,
+            show_status_bar: true,
+            show_indicators: true,
+            drag_and_drop: true,
+            // Off, as this application always was; Project ships it on.
+            move_after_enter: false,
+            ask_update_links: false,
+            edit_in_cell: true,
+            editing_language: String::new(),
+        }
+    }
+}
+
+impl AdvancedPrefs {
+    /// The longest the recent list may be made.
+    pub const MOST_RECENT: usize = 50;
+}
+
 /// Everything remembered between sessions: the shared settings, and the
 /// scheduler's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +107,7 @@ pub struct Settings {
     /// Options > Save: save a plan that has a file every this many minutes
     /// while it has unsaved changes. Zero is off, as Project ships.
     pub autosave_minutes: u32,
+    pub advanced: AdvancedPrefs,
 }
 
 impl Default for Settings {
@@ -86,6 +135,7 @@ impl Default for Settings {
             ai_always_allow: false,
             keys: crate::keymap::Keymap::default(),
             autosave_minutes: 0,
+            advanced: AdvancedPrefs::default(),
         }
     }
 }
@@ -144,7 +194,19 @@ impl Settings {
              [save]\n\
              # Save a plan that has a file every this many minutes while it has\n\
              # unsaved changes. 0 turns auto-save off.\n\
-             autosave_minutes = {}\n",
+             autosave_minutes = {}\n\
+             \n\
+             [advanced]\n\
+             recent_count = {}\n\
+             status_bar = {}\n\
+             indicators = {}\n\
+             drag_and_drop = {}\n\
+             move_after_enter = {}\n\
+             ask_update_links = {}\n\
+             edit_in_cell = {}\n\
+             # A language code such as en, de or es; empty uses every\n\
+             # dictionary installed.\n\
+             editing_language = {}\n",
             self.date_format,
             self.show_timeline,
             self.show_outline_number,
@@ -160,6 +222,14 @@ impl Settings {
             self.ai_access,
             self.ai_always_allow,
             self.autosave_minutes,
+            self.advanced.recent_count,
+            self.advanced.show_status_bar,
+            self.advanced.show_indicators,
+            self.advanced.drag_and_drop,
+            self.advanced.move_after_enter,
+            self.advanced.ask_update_links,
+            self.advanced.edit_in_cell,
+            self.advanced.editing_language,
         );
         self.core.to_text(&own, &self.keyboard_section())
     }
@@ -223,6 +293,19 @@ impl Settings {
         settings.ai_always_allow = values.flag("ai_always_allow", settings.ai_always_allow);
         if let Some(value) = values.text("autosave_minutes").and_then(|v| v.trim().parse().ok()) {
             settings.autosave_minutes = value;
+        }
+        let advanced = &mut settings.advanced;
+        if let Some(value) = values.text("recent_count").and_then(|v| v.trim().parse::<usize>().ok()) {
+            advanced.recent_count = value.min(AdvancedPrefs::MOST_RECENT);
+        }
+        advanced.show_status_bar = values.flag("status_bar", advanced.show_status_bar);
+        advanced.show_indicators = values.flag("indicators", advanced.show_indicators);
+        advanced.drag_and_drop = values.flag("drag_and_drop", advanced.drag_and_drop);
+        advanced.move_after_enter = values.flag("move_after_enter", advanced.move_after_enter);
+        advanced.ask_update_links = values.flag("ask_update_links", advanced.ask_update_links);
+        advanced.edit_in_cell = values.flag("edit_in_cell", advanced.edit_in_cell);
+        if let Some(value) = values.text("editing_language") {
+            advanced.editing_language = value.trim().to_string();
         }
         settings
     }
@@ -302,6 +385,16 @@ mod tests {
                 keys
             },
             autosave_minutes: 10,
+            advanced: AdvancedPrefs {
+                recent_count: 4,
+                show_status_bar: false,
+                show_indicators: false,
+                drag_and_drop: false,
+                move_after_enter: true,
+                ask_update_links: true,
+                edit_in_cell: false,
+                editing_language: "de".into(),
+            },
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }

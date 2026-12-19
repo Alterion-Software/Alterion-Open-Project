@@ -546,6 +546,36 @@ pub struct ProjectOptions {
     /// applies with `Project::move_remaining_to_status_date`, the one of the
     /// four that existed before these.
     pub and_move_completed_forward: bool,
+    /// "Show scheduling messages": say so when an edit leaves a task unable
+    /// to meet its constraint or deadline. Project ships it on; this
+    /// application never said, so it starts off.
+    pub show_scheduling_messages: bool,
+    /// "Show assignment units as a": decimal (`1.5`) rather than percentage
+    /// (`150%`), for showing and for reading what is typed.
+    pub units_as_decimal: bool,
+    /// "Auto scheduled tasks scheduled on: Current Date": a new automatically
+    /// scheduled task starts no earlier than the plan's current date rather
+    /// than wherever its links put it from the project start.
+    pub new_tasks_on_current_date: bool,
+    /// "Duration is entered in": the unit a bare number typed as a duration
+    /// means.
+    pub duration_entry_unit: crate::duration::DurationUnit,
+    /// "Work is entered in": the unit a bare number typed as work means.
+    pub work_entry_unit: crate::duration::DurationUnit,
+    /// "Keep task on nearest working day when changing to Manually Scheduled":
+    /// a task switched to manual whose start falls in non-working time is
+    /// pinned to the next working moment instead.
+    pub keep_manual_on_working_day: bool,
+    /// "Updating task status updates resource status": % Complete typed on a
+    /// task spreads to its assignments' actual work. Project ships it on;
+    /// assignments here only ever had the actual work typed on them, so it
+    /// starts off.
+    pub task_status_updates_resources: bool,
+    /// "Inserted projects are calculated like summary tasks": off gives every
+    /// inserted project a critical path of its own, measured against its own
+    /// finish rather than the master's.
+    #[serde(default = "default_true")]
+    pub inserted_projects_like_summary: bool,
 }
 
 impl Default for ProjectOptions {
@@ -576,6 +606,14 @@ impl Default for ProjectOptions {
             move_completed_back: false,
             and_move_remaining_back: false,
             and_move_completed_forward: false,
+            show_scheduling_messages: false,
+            units_as_decimal: false,
+            new_tasks_on_current_date: false,
+            duration_entry_unit: crate::duration::DurationUnit::Days,
+            work_entry_unit: crate::duration::DurationUnit::Hours,
+            keep_manual_on_working_day: false,
+            task_status_updates_resources: false,
+            inserted_projects_like_summary: true,
         }
     }
 }
@@ -584,6 +622,28 @@ impl ProjectOptions {
     /// Whether nothing has been changed, so a saved plan need not carry them.
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Assignment units as the options say to show them: `150%`, or `1.5`.
+    pub fn units_text(&self, units: f64) -> String {
+        if self.units_as_decimal {
+            let text = format!("{units:.2}");
+            text.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            format!("{:.0}%", units * 100.0)
+        }
+    }
+
+    /// Assignment units read back from what was typed. A `%` always means a
+    /// percentage; a bare number is read as the options show units.
+    pub fn parse_units(&self, text: &str) -> Option<f64> {
+        let text = text.trim();
+        let (number, percent) = match text.strip_suffix('%') {
+            Some(rest) => (rest.trim(), true),
+            None => (text, !self.units_as_decimal),
+        };
+        let value = number.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)?;
+        Some(if percent { value / 100.0 } else { value })
     }
 }
 

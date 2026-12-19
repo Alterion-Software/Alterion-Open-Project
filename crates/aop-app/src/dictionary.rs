@@ -15,16 +15,56 @@ use std::path::PathBuf;
 
 use aop_core::spelling::Dictionary;
 
-/// Where the assembled copy is kept.
+static EDITING_LANGUAGE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Options > Language, "Editing language": which dictionaries spelling
+/// reads, by language code. Empty reads every one installed.
+pub fn set_editing_language(code: &str) {
+    if let Ok(mut language) = EDITING_LANGUAGE.lock() {
+        *language = code.trim().to_ascii_lowercase();
+    }
+}
+
+fn editing_language() -> String {
+    EDITING_LANGUAGE.lock().map(|l| l.clone()).unwrap_or_default()
+}
+
+/// The editing languages Options > Language offers: a code and its name.
+pub const LANGUAGES: [(&str, &str); 4] =
+    [("", "Every installed dictionary"), ("en", "English"), ("de", "German"), ("es", "Spanish")];
+
+/// Whether a word list belongs to `language`. A hunspell or downloaded
+/// `.dic` file is named for its language (`en_GB.dic`, `de_DE_frami.dic`);
+/// the plain lists under /usr/share/dict are English.
+fn in_language(path: &std::path::Path, language: &str) -> bool {
+    if language.is_empty() {
+        return true;
+    }
+    let dic = path.extension().and_then(|e| e.to_str()) == Some("dic");
+    if !dic {
+        return language == "en";
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    stem == language || stem.starts_with(&format!("{language}_")) || stem.starts_with(&format!("{language}-"))
+}
+
+/// Where the assembled copy is kept: one per editing language, so changing
+/// the language never reads a list built for another.
 fn cache_path() -> Option<PathBuf> {
     let base = crate::settings::config_root()?;
-    Some(base.join("dictionary.txt"))
+    let language = editing_language();
+    Some(base.join(if language.is_empty() { "dictionary.txt".to_string() } else { format!("dictionary-{language}.txt") }))
+}
+
+/// Where words added and lists fetched are kept, whatever the language.
+fn shared_path(name: &str) -> Option<PathBuf> {
+    crate::settings::config_root().map(|base| base.join(name))
 }
 
 /// Where the user's own additions live, kept apart from the assembled copy so
 /// that rebuilding the latter never discards the former.
 fn additions_path() -> Option<PathBuf> {
-    cache_path().map(|path| path.with_file_name("dictionary-added.txt"))
+    shared_path("dictionary-added.txt")
 }
 
 /// Word lists this platform is likely to have.
@@ -115,7 +155,8 @@ fn words_from(path: &std::path::Path) -> Vec<String> {
 fn assemble() -> Vec<String> {
     let mut words: HashSet<String> = HashSet::new();
     // Whatever the machine already had, plus anything fetched on request.
-    for source in sources().into_iter().chain(downloaded()) {
+    let language = editing_language();
+    for source in sources().into_iter().chain(downloaded()).filter(|path| in_language(path, &language)) {
         words.extend(words_from(&source));
     }
 
@@ -285,7 +326,7 @@ impl Available {
 
     /// Where a fetched copy is kept.
     pub fn local_path(&self) -> Option<PathBuf> {
-        cache_path().map(|path| path.with_file_name(format!("{}.dic", self.code)))
+        shared_path(&format!("{}.dic", self.code))
     }
 
     pub fn is_installed(&self) -> bool {
@@ -368,6 +409,23 @@ pub fn describe_sources() -> Vec<String> {
         .chain(downloaded())
         .map(|path| path.display().to_string())
         .collect()
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::in_language;
+    use std::path::Path;
+
+    #[test]
+    fn the_editing_language_picks_the_word_lists() {
+        assert!(in_language(Path::new("/usr/share/hunspell/de_DE.dic"), ""));
+        assert!(in_language(Path::new("/usr/share/hunspell/de_DE.dic"), "de"));
+        assert!(in_language(Path::new("/cache/de_DE_frami.dic"), "de"));
+        assert!(!in_language(Path::new("/usr/share/hunspell/de_DE.dic"), "en"));
+        assert!(in_language(Path::new("/usr/share/dict/words"), "en"));
+        assert!(!in_language(Path::new("/usr/share/dict/words"), "es"));
+        assert!(!in_language(Path::new("/usr/share/hunspell/en_GB.dic"), "es"));
+    }
 }
 
 #[cfg(test)]

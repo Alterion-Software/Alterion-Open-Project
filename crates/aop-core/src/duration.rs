@@ -4,7 +4,7 @@ use crate::parity::LagFormat;
 use crate::{MINUTES_PER_DAY, MINUTES_PER_MONTH, MINUTES_PER_WEEK};
 
 /// The duration unit a value is entered and displayed in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DurationUnit {
     Minutes,
     Hours,

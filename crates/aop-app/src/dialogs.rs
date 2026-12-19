@@ -886,7 +886,7 @@ impl DialogHost {
             Dialog::SyncBehind { head, differences, changes, replayed, asked, .. } => {
                 crate::collaborate::accept_incoming(&state, cx, head, differences, changes, replayed, asked);
             }
-            Dialog::ConfirmOverwrite { .. } | Dialog::RestoreVersion(_) | Dialog::UpdateAvailable => {}
+            Dialog::ConfirmOverwrite { .. } | Dialog::RestoreVersion(_) | Dialog::UpdateAvailable | Dialog::UpdateLinks => {}
             Dialog::ChangeWorkingTime => {
                 let importing = matches!(&self.open, Some((_, Form::Calendar(f))) if f.importing);
                 if !importing {
@@ -936,7 +936,7 @@ impl DialogHost {
             if let Some(target) = writer.project.tasks.get_mut(row) {
                 target.name = new_name;
                 if let Some((minutes, estimated)) =
-                    aop_core::parse_duration_with(&new_duration, aop_core::DurationUnit::Days, units)
+                    aop_core::parse_duration_with(&new_duration, writer.project.options.duration_entry_unit, units)
                 {
                     target.duration_minutes = minutes;
                     target.estimated = estimated || new_estimated;
@@ -1433,6 +1433,7 @@ impl DialogHost {
             Dialog::HealthCheck => self.health_check(cx),
             Dialog::UpdateAvailable => self.update_available(cx),
             Dialog::ConfirmOverwrite { path, beside } => self.confirm_overwrite(path, beside, cx),
+            Dialog::UpdateLinks => self.update_links(cx),
             Dialog::Message { title, body } => self.message_box(title, body, cx),
             // Drawn by `extra_dialogs`, which `render` hands them to first.
             Dialog::PertEntry
@@ -1678,6 +1679,21 @@ impl DialogHost {
     /// reading the question. The suggested name is worked out before the
     /// question is asked, so the button can say exactly what it will do
     /// rather than promising to pick something.
+    fn update_links(&mut self, cx: &mut Context<Self>) -> Shape {
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .line_height(px(18.0))
+            .child("This plan has linked inserted projects. Read them again now, so their rows show what the files hold today?")
+            .child("Not now keeps what was saved with this plan; Project > Refresh reads them later.");
+        let state = self.state();
+        Shape::new("Update links", 460.0, body)
+            .foot(Button::new("dlg-cancel", "Not now").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx))))
+            .spacer()
+            .foot(Button::new("update-links", "Update").on_click(move |_, _, cx| state.edit(cx, |s| s.update_links_now())))
+    }
+
     fn confirm_overwrite(&mut self, path: &std::path::Path, beside: &std::path::Path, cx: &mut Context<Self>) -> Shape {
         let c = *cx.colours();
         let name_of = |p: &std::path::Path| {

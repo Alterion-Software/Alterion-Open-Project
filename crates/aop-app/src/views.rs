@@ -800,7 +800,7 @@ fn resource_edit_text(project: &aop_core::Project, resource: &Resource, key: &st
         "material" => resource.material_label.clone(),
         "initials" => resource.initials.clone(),
         "group" => resource.group.clone(),
-        "max" => format!("{:.0}%", resource.max_units * 100.0),
+        "max" => project.options.units_text(resource.max_units),
         "rate" => format!("{:.2}", resource.standard_rate),
         "ovt" => format!("{:.2}", resource.overtime_rate),
         "per_use" => format!("{:.2}", resource.cost_per_use),
@@ -1373,7 +1373,7 @@ fn task_usage_row(state: &Entity<AppState>, line: TaskLine, at: usize, height: f
                 .child(sheet_cell(w[0], c))
                 .child(sheet_cell(w[1], c).pl(px(indent + 28.0)).italic().child(name))
                 .child(sheet_cell(w[2], c).child(work))
-                .child(sheet_cell(w[3], c).child(format!("{:.0}%", assignment.units * 100.0)))
+                .child(sheet_cell(w[3], c).child(project.options.units_text(assignment.units)))
                 .child(sheet_cell(w[4], c).child(format_date(task.scheduled.start)))
                 .child(sheet_cell(w[5], c).child(format_date(task.scheduled.finish)))
                 .into_any_element()

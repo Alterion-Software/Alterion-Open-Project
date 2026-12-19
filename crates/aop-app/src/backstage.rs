@@ -3737,6 +3737,7 @@ impl Backstage {
                 .into_any_element(),
             OptionsPage::Calculation => crate::project_options::calculation_page(self.state(), cx),
             OptionsPage::Proofing => crate::project_options::proofing_page(self.state(), cx),
+            OptionsPage::Language => crate::project_options::language_page(self.state(), cx),
             OptionsPage::Save => self.opt_save(cx),
             OptionsPage::Advanced => div()
                 .child(self.opt_advanced(cx))
