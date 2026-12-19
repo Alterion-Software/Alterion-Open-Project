@@ -96,6 +96,8 @@ pub struct Panes {
     /// the frame with, because both can be on screen in turn with their own
     /// drafts.
     lower_form: Entity<forms::FormsView>,
+    /// A view chosen for the Details pane, drawn by a host of its own.
+    lower_view: Option<(ViewKind, Entity<crate::views::ViewHost>)>,
     /// The bar between the view and the Details pane being dragged: where
     /// the pointer started and the top view's share of the height then.
     share_drag: Option<(f32, f32)>,
@@ -130,6 +132,7 @@ impl Panes {
             chart_strip: Rc::new(StdCell::new(None)),
             bar: Rc::new(StdCell::new(None)),
             lower_form: cx.new(|cx| forms::FormsView::below(shared, window, cx)),
+            lower_view: None,
             share_drag: None,
             column: Rc::new(StdCell::new(None)),
             _observers: observers,
@@ -687,10 +690,12 @@ impl Panes {
     /// The Details pane's own tab: what is below, chosen from Project's
     /// Details list, and a button that gives the view the frame back.
     fn lower_tab(&self, view: ViewKind, lower: Lower, c: Colours, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let mut options = vec![Choice::new(Lower::TaskForm.value(), "Task Form"), Choice::new(Lower::ResourceForm.value(), "Resource Form")];
-        if forms::gantt_fits_below(view) {
-            options.push(Choice::new(Lower::LevelingGantt.value(), "Leveling Gantt"));
-        }
+        let options: Vec<Choice> = Lower::ALL
+            .into_iter()
+            .filter(|lower| *lower != Lower::LevelingGantt || forms::gantt_fits_below(view))
+            .filter(|lower| lower.shown_view() != Some(view))
+            .map(|lower| Choice::new(lower.value(), lower.label()))
+            .collect();
         let picking = self.state().clone();
         let closing = self.state().clone();
         div()
@@ -700,9 +705,7 @@ impl Panes {
             .gap(px(6.0))
             .child(
                 Select::new("details-view", lower.value(), options).width(150.0).on_change(move |value, _, cx| {
-                    let lower = [Lower::TaskForm, Lower::ResourceForm, Lower::LevelingGantt]
-                        .into_iter()
-                        .find(|lower| lower.value() == value);
+                    let lower = Lower::ALL.into_iter().find(|lower| lower.value() == value);
                     forms::choose_lower(&picking, lower, cx);
                 }),
             )
@@ -786,7 +789,31 @@ impl Render for Panes {
 
         let (mut lower_tabs, lower_body) = match lower {
             Lower::LevelingGantt => self.layout(ViewKind::LevelingGantt, window, cx),
-            Lower::TaskForm | Lower::ResourceForm => {
+            other if other.shown_view().is_some() => {
+                let kind = other.shown_view().unwrap_or(ViewKind::TaskUsage);
+                let host = match &self.lower_view {
+                    Some((shown, host)) if *shown == kind => host.clone(),
+                    _ => {
+                        let shared = self.shared.clone();
+                        let host = cx.new(|cx| crate::views::ViewHost::pinned(&shared, kind, window, cx));
+                        self.lower_view = Some((kind, host.clone()));
+                        host
+                    }
+                };
+                let tab = PaneTab {
+                    id: "max-details",
+                    name: kind.label().into(),
+                    subtitle: String::new(),
+                    maximised: false,
+                    fills: "layout-split",
+                    splittable: false,
+                    on_toggle: None,
+                }
+                .render(c, cx)
+                .flex_1();
+                (vec![tab.into_any_element()], frame(c).child(host).into_any_element())
+            }
+            _ => {
                 let name = match lower {
                     Lower::ResourceForm => details.resource_form.label(),
                     _ => details.task_form.label(),

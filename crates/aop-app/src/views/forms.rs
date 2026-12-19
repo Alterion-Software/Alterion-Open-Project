@@ -198,6 +198,15 @@ pub enum Lower {
     /// The table and chart of the Leveling Gantt, the bottom half of Resource
     /// Allocation. Only under a view that is not itself the table and chart.
     LevelingGantt,
+    /// One of the single-pane views, drawn under the view as Project lets
+    /// any view take the bottom pane.
+    TaskUsage,
+    ResourceUsage,
+    ResourceSheet,
+    ResourceGraph,
+    NetworkDiagram,
+    CalendarView,
+    TeamPlanner,
 }
 
 impl Lower {
@@ -207,6 +216,52 @@ impl Lower {
             Lower::TaskForm => "task",
             Lower::ResourceForm => "resource",
             Lower::LevelingGantt => "gantt",
+            Lower::TaskUsage => "task-usage",
+            Lower::ResourceUsage => "resource-usage",
+            Lower::ResourceSheet => "resource-sheet",
+            Lower::ResourceGraph => "resource-graph",
+            Lower::NetworkDiagram => "network",
+            Lower::CalendarView => "calendar",
+            Lower::TeamPlanner => "team-planner",
+        }
+    }
+
+    /// Every choice, in the order the Details list offers them.
+    pub const ALL: [Lower; 10] = [
+        Lower::TaskForm,
+        Lower::ResourceForm,
+        Lower::LevelingGantt,
+        Lower::TaskUsage,
+        Lower::ResourceUsage,
+        Lower::ResourceSheet,
+        Lower::ResourceGraph,
+        Lower::NetworkDiagram,
+        Lower::CalendarView,
+        Lower::TeamPlanner,
+    ];
+
+    /// The view a view choice draws below, `None` for a form or the
+    /// Leveling Gantt, which the pane draws its own way.
+    pub fn shown_view(self) -> Option<ViewKind> {
+        match self {
+            Lower::TaskForm | Lower::ResourceForm | Lower::LevelingGantt => None,
+            Lower::TaskUsage => Some(ViewKind::TaskUsage),
+            Lower::ResourceUsage => Some(ViewKind::ResourceUsage),
+            Lower::ResourceSheet => Some(ViewKind::ResourceSheet),
+            Lower::ResourceGraph => Some(ViewKind::ResourceGraph),
+            Lower::NetworkDiagram => Some(ViewKind::NetworkDiagram),
+            Lower::CalendarView => Some(ViewKind::CalendarView),
+            Lower::TeamPlanner => Some(ViewKind::TeamPlanner),
+        }
+    }
+
+    /// What the Details list calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Lower::TaskForm => "Task Form",
+            Lower::ResourceForm => "Resource Form",
+            Lower::LevelingGantt => "Leveling Gantt",
+            other => other.shown_view().map_or("", |view| view.label()),
         }
     }
 }
@@ -323,6 +378,8 @@ fn choose(state: &Entity<AppState>, change: impl FnOnce(&mut Details), cx: &mut 
 pub fn choose_lower(state: &Entity<AppState>, lower: Option<Lower>, cx: &mut gpui::App) {
     let view = state.read(cx).view;
     let lower = lower.filter(|lower| *lower != Lower::LevelingGantt || gantt_fits_below(view));
+    // A view is not put under itself.
+    let lower = lower.filter(|lower| lower.shown_view() != Some(view));
     choose(state, |d| d.lower = lower, cx);
 }
 
@@ -379,6 +436,10 @@ pub fn settled(view: ViewKind, mut details: Details) -> (ViewKind, Details) {
     };
     if is_form(view) {
         details.lower = None;
+    }
+    // A view is not shown under itself: the form its kind takes instead.
+    if details.lower.and_then(Lower::shown_view) == Some(view) {
+        details.lower = Some(if is_resource_view(view) { Lower::ResourceForm } else { Lower::TaskForm });
     }
     if details.lower == Some(Lower::LevelingGantt) && !gantt_fits_below(view) {
         details.lower = Some(if is_resource_view(view) { Lower::ResourceForm } else { Lower::TaskForm });
@@ -1153,7 +1214,7 @@ impl FormsView {
             match details().lower? {
                 Lower::TaskForm => Some(false),
                 Lower::ResourceForm => Some(true),
-                Lower::LevelingGantt => None,
+                _ => None,
             }
         } else {
             Some(matches!(view, ViewKind::ResourceForm | ViewKind::ResourceAllocation))
@@ -2122,6 +2183,19 @@ mod tests {
         // A form filling the frame has nothing below it.
         let open = Details { lower: Some(Lower::TaskForm), ..Details::DEFAULT };
         assert_eq!(settled(ViewKind::TaskForm, open).1.lower, None);
+    }
+
+    #[test]
+    fn any_single_pane_view_can_sit_below_but_not_under_itself() {
+        let values: std::collections::HashSet<&str> = Lower::ALL.iter().map(|l| l.value()).collect();
+        assert_eq!(values.len(), Lower::ALL.len(), "each choice has its own value");
+        let below = Details { lower: Some(Lower::TaskUsage), ..Details::DEFAULT };
+        assert_eq!(settled(ViewKind::GanttChart, below).1.lower, Some(Lower::TaskUsage));
+        let (_, moved) = settled(ViewKind::TaskUsage, below);
+        assert_eq!(moved.lower, Some(Lower::TaskForm), "not the same view twice");
+        let graph = Details { lower: Some(Lower::ResourceGraph), ..Details::DEFAULT };
+        assert_eq!(settled(ViewKind::ResourceSheet, graph).1.lower, Some(Lower::ResourceGraph));
+        assert_eq!(Lower::ResourceGraph.label(), ViewKind::ResourceGraph.label());
     }
 
     #[test]

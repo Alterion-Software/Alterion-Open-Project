@@ -120,6 +120,9 @@ pub struct ViewHost {
     relationship: Entity<relationship::RelationshipView>,
     /// Which detail rows the usage views show under each line.
     details: Rc<Vec<Detail>>,
+    /// The view this host always draws, for one in the Details pane;
+    /// `None` draws whichever view the state names.
+    pinned: Option<ViewKind>,
     /// The Add Details panel, when open, and the detail picked in it.
     add_details: Option<Option<Detail>>,
     /// The usage views' sideways scroll, read to draw only the timescale
@@ -152,10 +155,24 @@ impl ViewHost {
             resource_graph: cx.new(|cx| resource_graph::ResourceGraphView::new(shared, window, cx)),
             relationship: cx.new(|cx| relationship::RelationshipView::new(shared, window, cx)),
             details: Rc::new(vec![Detail::Work]),
+            pinned: None,
             add_details: None,
             usage_x: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// A host that always draws `view`, whatever the state names: the
+    /// Details pane's when a view is chosen for it.
+    pub fn pinned(shared: &Shared, view: ViewKind, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut host = Self::new(shared, window, cx);
+        host.pinned = Some(view);
+        host
+    }
+
+    /// The view drawn: the pinned one, or the state's.
+    fn shown(&self, cx: &App) -> ViewKind {
+        self.pinned.unwrap_or(self.shared.state.read(cx).view)
     }
 
     /// Work out what the current view is drawn from, if the plan or the view
@@ -345,7 +362,7 @@ fn editable_field(field: &str) -> Option<&'static str> {
 
 impl Render for ViewHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = self.shared.state.read(cx).view;
+        let view = self.shown(cx);
         let owned: Option<gpui::AnyView> = match view {
             ViewKind::Report => Some(self.report.clone().into()),
             ViewKind::ResourceGraph => Some(self.resource_graph.clone().into()),
@@ -1771,7 +1788,7 @@ impl ViewHost {
         }
         let s = self.shared.state.read(cx);
         let project = &s.project;
-        let descriptive = s.view == ViewKind::DescriptiveNetwork;
+        let descriptive = self.pinned.unwrap_or(s.view) == ViewKind::DescriptiveNetwork;
         let options = layout.options;
         let (node_w, node_h) = box_size(descriptive, options.collapsed);
         let place = move |column: usize, row: usize| aop_core::view::network::place(column, row, (node_w, node_h));
