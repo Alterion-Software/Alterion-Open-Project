@@ -12,14 +12,21 @@
 //!                    on them get a row with an empty Resource)
 //!   Resource Usage   one row per resource per week, with capacity
 //!   Tasks            one row per task: the fields a pivot filters on
+//!   Cash Flow        cost per period across the plan, with running
+//!                    totals against the baseline, and its chart
+//!   Resource Work    work against availability per period, all work
+//!                    resources together, and its chart
 //! ```
+//!
+//! The period is a choice (days, weeks, months or quarters), as Project's
+//! Visual Reports dialog lets the usage data be summarised by.
 //!
 //! Work is in hours and cost in the plan's currency, so a pivot's Sum needs
 //! no conversion. Year, Quarter and Month columns sit beside each period's
 //! start so the pivot can roll the weeks up without a date grouping.
 
 use chrono::{Datelike, NaiveDate};
-use rust_xlsxwriter::{Format, Table, Workbook, Worksheet};
+use rust_xlsxwriter::{Chart, ChartType, Format, Table, Workbook, Worksheet};
 
 use crate::availability::LevelBasis;
 use crate::earned_value::Period;
@@ -143,20 +150,112 @@ pub fn save(path: &std::path::Path, project: &Project) -> Result<(), ExcelError>
     Ok(())
 }
 
-/// The workbook as bytes.
+/// How the usage data is summarised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisualOptions {
+    /// The width of one row's period.
+    pub period: Period,
+}
+
+impl Default for VisualOptions {
+    fn default() -> Self {
+        VisualOptions { period: Period::Week }
+    }
+}
+
+/// The headings of the Cash Flow table.
+pub const CASH_FLOW: [&str; 6] =
+    ["Period Starting", "Cost", "Cumulative Cost", "Baseline Cost", "Cumulative Baseline Cost", "Actual Cost"];
+
+/// The headings of the Resource Work table.
+pub const RESOURCE_WORK: [&str; 4] = ["Period Starting", "Work (h)", "Available (h)", "Overallocation (h)"];
+
+/// What the period column of the usage tables is called.
+fn period_heading(period: Period) -> &'static str {
+    match period {
+        Period::Day => "Day",
+        Period::Week => "Week Starting",
+        Period::Month => "Month Starting",
+        Period::Quarter => "Quarter Starting",
+    }
+}
+
+/// Write the workbook, summarised by `options`.
+pub fn save_with(path: &std::path::Path, project: &Project, options: &VisualOptions) -> Result<(), ExcelError> {
+    let bytes = to_bytes_with(project, options)?;
+    alterion_fs::write(path, bytes)?;
+    Ok(())
+}
+
+/// The Cash Flow rows: per period, the plan's cost, its running total, the
+/// baseline's and its running total, and what has actually been spent.
+pub fn cash_flow(project: &Project, phasing: &Phasing) -> Vec<(NaiveDate, [f64; 5])> {
+    let roots: Vec<usize> = (0..project.tasks.len()).filter(|&i| project.parent_index(i).is_none()).collect();
+    let sum = |detail: Detail| -> Vec<f64> {
+        let mut total = vec![0.0; phasing.periods.len()];
+        for &row in &roots {
+            for (slot, value) in total.iter_mut().zip(phasing.values(project, Key::Task(row), detail).iter()) {
+                *slot += value;
+            }
+        }
+        total
+    };
+    let (cost, baseline, actual) = (sum(Detail::Cost), sum(Detail::BaselineCost), sum(Detail::ActualCost));
+    let (mut running, mut running_baseline) = (0.0, 0.0);
+    phasing
+        .periods
+        .iter()
+        .enumerate()
+        .map(|(n, &start)| {
+            running += cost[n];
+            running_baseline += baseline[n];
+            (start, [cost[n], running, baseline[n], running_baseline, actual[n]])
+        })
+        .collect()
+}
+
+/// The Resource Work rows: per period, the work booked on every work
+/// resource, what they have to give, and how far past it they are, in hours.
+pub fn resource_work(project: &Project, phasing: &Phasing) -> Vec<(NaiveDate, [f64; 3])> {
+    let mut totals = vec![[0.0f64; 3]; phasing.periods.len()];
+    for resource in project.resources.iter().filter(|r| r.kind == crate::model::ResourceKind::Work) {
+        let key = Key::Resource(resource.id);
+        let work = phasing.values(project, key, Detail::Work);
+        let capacity = phasing.capacity(project, resource.id);
+        let over = phasing.values(project, key, Detail::Overallocation);
+        for (n, slot) in totals.iter_mut().enumerate() {
+            let at = |curve: &[f64]| curve.get(n).copied().unwrap_or(0.0) / 60.0;
+            slot[0] += at(&work);
+            slot[1] += at(&capacity);
+            slot[2] += at(&over);
+        }
+    }
+    phasing.periods.iter().copied().zip(totals).collect()
+}
+
+/// The workbook as bytes, by the week.
 pub fn to_bytes(project: &Project) -> Result<Vec<u8>, ExcelError> {
-    let phasing = Phasing::build(project, Period::Week, LevelBasis::Day);
+    to_bytes_with(project, &VisualOptions::default())
+}
+
+/// The workbook as bytes, summarised by `options`.
+pub fn to_bytes_with(project: &Project, options: &VisualOptions) -> Result<Vec<u8>, ExcelError> {
+    let phasing = Phasing::build(project, options.period, LevelBasis::Day);
+    let heading = period_heading(options.period);
+    let with_period = |headings: &[&'static str]| -> Vec<&'static str> {
+        headings.iter().map(|h| if *h == "Week Starting" { heading } else { *h }).collect()
+    };
     let mut book = Workbook::new();
     let date = Format::new().set_num_format("yyyy-mm-dd");
     let hours = Format::new().set_num_format("#,##0.00");
 
     let sheet = book.add_worksheet().set_name("Task Usage").map_err(wrote)?;
     let rows = task_usage(project, &phasing);
-    write_usage(sheet, &TASK_USAGE, &rows, &date, &hours, "TaskUsage")?;
+    write_usage(sheet, &with_period(&TASK_USAGE), &rows, &date, &hours, "TaskUsage")?;
 
     let sheet = book.add_worksheet().set_name("Resource Usage").map_err(wrote)?;
     let rows = resource_usage(project, &phasing);
-    write_usage(sheet, &RESOURCE_USAGE, &rows, &date, &hours, "ResourceUsage")?;
+    write_usage(sheet, &with_period(&RESOURCE_USAGE), &rows, &date, &hours, "ResourceUsage")?;
 
     let sheet = book.add_worksheet().set_name("Tasks").map_err(wrote)?;
     for (index, task) in project.tasks.iter().enumerate() {
@@ -173,6 +272,66 @@ pub fn to_bytes(project: &Project) -> Result<Vec<u8>, ExcelError> {
         sheet.write_number_with_format(row, 9, task.scheduled.cost, &hours).map_err(wrote)?;
     }
     table(sheet, &TASKS, project.tasks.len(), "Tasks")?;
+
+    // Cash Flow: Project's Cash Flow Report, a column a period with the
+    // running totals drawn over it.
+    let flow = cash_flow(project, &phasing);
+    let sheet = book.add_worksheet().set_name("Cash Flow").map_err(wrote)?;
+    for (n, (start, values)) in flow.iter().enumerate() {
+        let row = n as u32 + 1;
+        sheet.write_date_with_format(row, 0, excel_date(*start), &date).map_err(wrote)?;
+        for (k, value) in values.iter().enumerate() {
+            sheet.write_number_with_format(row, k as u16 + 1, *value, &hours).map_err(wrote)?;
+        }
+    }
+    table(sheet, &CASH_FLOW, flow.len(), "CashFlow")?;
+    if !flow.is_empty() {
+        let last = flow.len() as u32;
+        let mut chart = Chart::new(ChartType::Column);
+        chart.title().set_name("Cash Flow");
+        chart.add_series().set_name("Cost").set_categories(("Cash Flow", 1, 0, last, 0)).set_values(("Cash Flow", 1, 1, last, 1));
+        let mut line = Chart::new(ChartType::Line);
+        line.add_series()
+            .set_name("Cumulative Cost")
+            .set_categories(("Cash Flow", 1, 0, last, 0))
+            .set_values(("Cash Flow", 1, 2, last, 2));
+        line.add_series()
+            .set_name("Cumulative Baseline Cost")
+            .set_categories(("Cash Flow", 1, 0, last, 0))
+            .set_values(("Cash Flow", 1, 4, last, 4));
+        chart.combine(&line);
+        sheet.insert_chart(1, CASH_FLOW.len() as u16 + 1, &chart).map_err(wrote)?;
+    }
+
+    // Resource Work: Project's Resource Availability Report, work booked
+    // against what the people have to give.
+    let work = resource_work(project, &phasing);
+    let sheet = book.add_worksheet().set_name("Resource Work").map_err(wrote)?;
+    for (n, (start, values)) in work.iter().enumerate() {
+        let row = n as u32 + 1;
+        sheet.write_date_with_format(row, 0, excel_date(*start), &date).map_err(wrote)?;
+        for (k, value) in values.iter().enumerate() {
+            sheet.write_number_with_format(row, k as u16 + 1, *value, &hours).map_err(wrote)?;
+        }
+    }
+    table(sheet, &RESOURCE_WORK, work.len(), "ResourceWork")?;
+    if !work.is_empty() {
+        let last = work.len() as u32;
+        let mut chart = Chart::new(ChartType::Column);
+        chart.title().set_name("Work and Availability");
+        chart
+            .add_series()
+            .set_name("Work (h)")
+            .set_categories(("Resource Work", 1, 0, last, 0))
+            .set_values(("Resource Work", 1, 1, last, 1));
+        let mut line = Chart::new(ChartType::Line);
+        line.add_series()
+            .set_name("Available (h)")
+            .set_categories(("Resource Work", 1, 0, last, 0))
+            .set_values(("Resource Work", 1, 2, last, 2));
+        chart.combine(&line);
+        sheet.insert_chart(1, RESOURCE_WORK.len() as u16 + 1, &chart).map_err(wrote)?;
+    }
 
     book.save_to_buffer().map_err(wrote)
 }
@@ -276,6 +435,26 @@ mod tests {
         let needle = b"xl/tables/table";
         let found = bytes.windows(needle.len()).filter(|w| w == needle).count();
         let tables = found / 2;
-        assert_eq!(tables, 3);
+        assert_eq!(tables, 5);
+        let charts = bytes.windows(b"xl/charts/chart".len()).filter(|w| w == b"xl/charts/chart").count() / 2;
+        assert_eq!(charts, 2, "Cash Flow and Resource Work each have a chart");
+    }
+
+    #[test]
+    fn cash_flow_runs_up_to_the_plans_cost_by_any_period() {
+        let mut project = plan();
+        project.resources[0].standard_rate = 10.0;
+        crate::schedule::schedule(&mut project).unwrap();
+        let total: f64 = project.tasks.iter().filter(|t| t.outline_level <= 1).map(|t| t.scheduled.cost).sum();
+        for period in Period::ALL {
+            let phasing = Phasing::build(&project, period, LevelBasis::Day);
+            let flow = cash_flow(&project, &phasing);
+            let last = flow.last().expect("periods").1[1];
+            assert!((last - total).abs() < 0.01, "{period:?}: {last} against {total}");
+            let work: f64 = resource_work(&project, &phasing).iter().map(|(_, v)| v[0]).sum();
+            assert!((work - 80.0).abs() < 1e-6, "{period:?}: {work}");
+        }
+        let monthly = to_bytes_with(&project, &VisualOptions { period: Period::Month }).expect("written");
+        assert!(monthly.starts_with(b"PK"), "a workbook by the month too");
     }
 }

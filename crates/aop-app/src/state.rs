@@ -1365,6 +1365,8 @@ pub struct AppState {
     /// Report > Visual Reports, waiting for the Export page to pick the
     /// pivot-data workbook.
     pub visual_reports_request: bool,
+    /// The period Visual Reports summarises the usage by.
+    pub visual_reports_period: aop_core::earned_value::Period,
     /// View > Zoom > Entire Project or Selected Tasks, waiting for the
     /// window, which knows how wide the chart is, to carry it out.
     pub zoom_request: Option<ZoomRequest>,
@@ -1792,6 +1794,7 @@ impl AppState {
             autosaved_at: None,
             import_request: None,
             visual_reports_request: false,
+            visual_reports_period: aop_core::earned_value::Period::Week,
             zoom_request: None,
             macro_depth: 0,
             reschedule_owed: false,

@@ -427,10 +427,12 @@ impl Format {
                 "Opens with File then Import here, so a workbook sent out for comment can come home",
             ],
             Format::VisualReports => &[
-                "Task Usage: work, actual and baseline work and cost per assignment per week",
-                "Resource Usage: work, availability and overallocation per resource per week",
+                "Task Usage: work, actual and baseline work and cost per assignment per period",
+                "Resource Usage: work, availability and overallocation per resource per period",
                 "Tasks: the fields a pivot filters on, such as summary, critical and % complete",
+                "Cash Flow and Resource Work, each with its chart, as Project's own reports draw them",
                 "Each sheet is an Excel Table, so Insert then PivotTable picks it up by name",
+                "Summarised by days, weeks, months or quarters, chosen below",
             ],
             Format::Csv => &[
                 "Outline, dates, predecessors and resources",
@@ -2477,6 +2479,25 @@ impl Backstage {
             .when(chosen == Format::Template, |panel| {
                 panel.child(section_head("Choose the data you do not want saved in the template", cx)).child(self.scrub_checks(cx))
             })
+            .when(chosen == Format::VisualReports, |panel| {
+                let state = self.state().clone();
+                let period = state.read(cx).visual_reports_period;
+                panel.child(section_head("Summarise", cx)).child(labelled(
+                    "Time period",
+                    Select::new(
+                        "visual-period",
+                        period.label(),
+                        aop_core::earned_value::Period::ALL.iter().map(|p| Choice::plain(p.label())).collect(),
+                    )
+                    .width(160.0)
+                    .on_change(move |value, _, cx| {
+                        if let Some(period) = aop_core::earned_value::Period::ALL.into_iter().find(|p| p.label() == value) {
+                            state.edit(cx, |s| s.visual_reports_period = period);
+                        }
+                    }),
+                    cx,
+                ))
+            })
             .when(matches!(chosen, Format::Pdf | Format::Xps), |panel| {
                 panel
                     .child(section_head("Layout", cx))
@@ -2735,7 +2756,8 @@ fn export(
         Format::Html => state.edit(cx, |s| s.export_html_to(path)),
         Format::Excel => state.edit(cx, |s| s.export_excel_to(path)),
         Format::VisualReports => {
-            let outcome = aop_core::visual_reports::save(&path, &state.read(cx).project).map(|()| path.clone());
+            let options = aop_core::visual_reports::VisualOptions { period: state.read(cx).visual_reports_period };
+            let outcome = aop_core::visual_reports::save_with(&path, &state.read(cx).project, &options).map(|()| path.clone());
             saved_or_said(state, outcome.map_err(|e| e.to_string()), "Could not export", cx);
         }
         Format::Csv => state.edit(cx, |s| s.export_csv_to(path)),
