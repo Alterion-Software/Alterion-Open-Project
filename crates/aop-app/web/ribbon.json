@@ -2465,8 +2465,65 @@
           "launcher": false,
           "items": [
             {
-              "type": "custom",
-              "expr": "if let Some(why) = cannot_sync { items.push( div() .max_w(px(176.0)) .flex() .items_center() .px(px(6.0)) .text_size(px(text::TINY)) .line_height(relative(1.4)) .text_color(c.ink_faint) .child(div().min_w_0().child(why)) .into_any_element(), ); } items"
+              "type": "button",
+              "size": "large",
+              "id": "view-history",
+              "icon": "history",
+              "enabled": "true",
+              "command": {
+                "state": "sync_open"
+              },
+              "label": "History and Sync"
+            },
+            {
+              "type": "column",
+              "items": [
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "view-sync",
+                  "icon": "sync",
+                  "enabled": "cannot_sync.is_none()",
+                  "command": {
+                    "call": "sync"
+                  },
+                  "label": "Sync Now"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "view-pull",
+                  "icon": "file-input",
+                  "enabled": "cannot_sync.is_none()",
+                  "command": {
+                    "call": "pull"
+                  },
+                  "label": "Pull Changes"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "view-check",
+                  "icon": "compare",
+                  "enabled": "cannot_sync.is_none()",
+                  "command": {
+                    "call": "check"
+                  },
+                  "label": "Check Server"
+                },
+                {
+                  "type": "button",
+                  "size": "small",
+                  "id": "view-live",
+                  "icon": "team-planner",
+                  "enabled": "cannot_sync.is_none() || live_on",
+                  "command": {
+                    "call": "live"
+                  },
+                  "label": "Live Editing: On",
+                  "labelExpr": "if live_on { \"Live Editing: On\" } else { \"Live Editing: Off\" }"
+                }
+              ]
             }
           ]
         },
@@ -2914,7 +2971,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "when": "chart"
         },
         {
           "group": "Gantt Chart Style",
@@ -2933,7 +2991,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "when": "chart"
         },
         {
           "group": "Show/Hide",
@@ -3039,7 +3098,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "when": "chart"
         }
       ]
     }

@@ -379,6 +379,14 @@ impl Reader<'_> {
         if let Some(text) = unquote(t) {
             return Value::String(text);
         }
+        // A body's last line after an `if` block with no semicolon: the
+        // block has been read with the statements, the value is what follows.
+        if t.starts_with("if ") {
+            let rest = after_conditionals(t);
+            if !rest.is_empty() && rest.len() < t.len() {
+                return self.read(rest, body, depth + 1);
+            }
+        }
         if let Some(inner) = t.strip_prefix("vec![").and_then(|r| r.strip_suffix(']')) {
             let mut items = Vec::new();
             for part in split_top(inner, b',') {
@@ -405,15 +413,29 @@ impl Reader<'_> {
                 };
                 for statement in split_top(body, b';') {
                     let s = strip_comments(statement);
-                    let s = after_conditionals(s.trim());
-                    for (verb, list) in [(".extend(", true), (".push(", false)] {
-                        let Some(rest) = s.strip_prefix(t).and_then(|r| r.strip_prefix(verb)) else { continue };
-                        let inner = rest.strip_suffix(')').unwrap_or(rest).to_string();
-                        match (self.read(&inner, body, depth + 1), list) {
-                            (Value::Array(more), true) => items.extend(more),
-                            (other, _) => items.push(other),
+                    // What `if flag { list.push(..); }` adds, with `"when":
+                    // "flag"` on each, so the page shows it on the same
+                    // condition. Only a bare flag is read; anything more is
+                    // left to the page, as before.
+                    // Only a flag the body itself binds (`let chart = ..`),
+                    // which names a state the page can tell; a parameter
+                    // such as `highlight` means two menus, and is left out.
+                    for (flag, inner) in flag_blocks(s.trim()).into_iter().filter(|(flag, _)| binding(&strip_comments(body), flag).is_some()) {
+                        for inside in split_top(&inner, b';') {
+                            let inside = strip_comments(inside);
+                            for added in self.added(t, inside.trim(), body, depth) {
+                                items.push(match added {
+                                    Value::Object(mut group) => {
+                                        group.insert("when".into(), Value::String(flag.clone()));
+                                        Value::Object(group)
+                                    }
+                                    other => other,
+                                });
+                            }
                         }
                     }
+                    let s = after_conditionals(s.trim());
+                    items.extend(self.added(t, s, body, depth));
                 }
                 return Value::Array(items);
             }
@@ -550,6 +572,20 @@ impl Reader<'_> {
         }
     }
 
+    /// What one `list.push(..)` or `list.extend(..)` statement adds to
+    /// `list`.
+    fn added(&mut self, list: &str, statement: &str, body: &str, depth: usize) -> Vec<Value> {
+        for (verb, many) in [(".extend(", true), (".push(", false)] {
+            let Some(rest) = statement.strip_prefix(list).and_then(|r| r.strip_prefix(verb)) else { continue };
+            let inner = rest.strip_suffix(')').unwrap_or(rest).to_string();
+            return match (self.read(&inner, body, depth + 1), many) {
+                (Value::Array(more), true) => more,
+                (other, _) => vec![other],
+            };
+        }
+        Vec::new()
+    }
+
     fn icon(&mut self, text: &str) -> Value {
         match unquote(text) {
             Some(name) => {
@@ -579,6 +615,22 @@ fn after_conditionals(mut text: &str) -> &str {
         text = text[close + 1..].trim_start();
     }
     text
+}
+
+/// The `if flag { ... }` blocks in front of a statement whose condition is
+/// one bare name, with what is inside each.
+fn flag_blocks(mut text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    while text.starts_with("if ") || text.starts_with("else") {
+        let Some(open) = text.find('{') else { break };
+        let Some(close) = matching(text.as_bytes(), open) else { break };
+        let condition = text[..open].trim().strip_prefix("if ").map(str::trim);
+        if let Some(flag) = condition.filter(|c| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')) {
+            out.push((flag.to_string(), text[open + 1..close].to_string()));
+        }
+        text = text[close + 1..].trim_start();
+    }
+    out
 }
 
 /// `text` with every whole-word `word` replaced.
@@ -872,6 +924,18 @@ mod tests {
         assert_eq!(link["label"], "Link");
         assert_eq!(link["enabled"], "multi");
         assert_eq!(link["command"]["action"], "Link");
+    }
+
+    #[test]
+    fn the_format_tab_marks_the_chart_groups_with_their_condition() {
+        let doc = document();
+        let format = doc["tabs"].as_array().unwrap().iter().find(|t| t["label"] == "Format").expect("the Format tab");
+        let groups = format["groups"].as_array().unwrap();
+        let when = |name: &str| groups.iter().find(|g| g["group"] == name).map(|g| g["when"].clone());
+        assert_eq!(when("Bar Styles"), Some(json!("chart")));
+        assert_eq!(when("Drawings"), Some(json!("chart")));
+        assert_eq!(when("Show/Hide"), Some(Value::Null), "shown on every view");
+        assert!(flag_blocks("if a.b() { x }").is_empty(), "only a bare flag is read");
     }
 
     #[test]

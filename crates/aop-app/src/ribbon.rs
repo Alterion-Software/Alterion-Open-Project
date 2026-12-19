@@ -1174,6 +1174,13 @@ impl Ribbon {
                         act(|s| s.dialog = Some(Dialog::CustomFields)), cx),
                 ]),
             ]),
+        ]);
+        // The chart's own groups only on a view with a chart, as Project
+        // gives each view its own Format tab. `web_export` reads the `if` and
+        // marks these groups with the condition for the page.
+        let chart = view.has_chart();
+        if chart {
+            groups.extend(vec![
             k.group_with("Bar Styles", true, vec![
                 k.menu(
                     ("format-bars", "gantt"), "Format", LARGE,
@@ -1192,6 +1199,9 @@ impl Ribbon {
                 div().flex().items_center().gap(px(5.0)).py(px(2.0)).children(gallery).into_any_element(),
                 col(vec![bar_colours]),
             ]),
+            ]);
+        }
+        groups.push(
             k.group_with("Show/Hide", false, vec![col(vec![
                 k.check("format-outline-number", "Outline Number", outline_number,
                     run(Action::ToggleOutlineNumber), cx),
@@ -1201,6 +1211,9 @@ impl Ribbon {
                     act(|s| s.toggle_summary_tasks()), cx),
                 k.check("format-timeline", "Timeline", timeline, run(Action::ToggleTimeline), cx),
             ])]),
+        );
+        if chart {
+            groups.push(
             k.group_with("Drawings", false, vec![
                 k.menu(
                     ("format-drawing", "drawing"),
@@ -1229,7 +1242,8 @@ impl Ribbon {
                 col(vec![k.check("format-show-drawings", "Show Drawings", drawings,
                     act(|s| s.show_drawings = !s.show_drawings), cx)]),
             ]),
-        ]);
+            );
+        }
         groups
     }
 }
