@@ -1726,9 +1726,16 @@ fn build_body(
             p.polygon(&[(x - 4.0, y + 7.0), (x + 4.0, y + 7.0), (x, y + 12.0)], colour);
         }
 
-        // The text goes on last, so no bar of the task is drawn over it.
+        // The text goes on last, so no bar of the task is drawn over it. It
+        // takes the row's Text Styles (colour, bold, italic, size, family),
+        // as Project's bar text follows the category's style.
+        let style = s.text_styles.style_for(&s.project, index);
+        let face = styled_font(font, &style);
+        let ink = (!style.colour.trim().is_empty()).then(|| palette.resolve(&style.colour)).flatten();
+        let scale_to = (style.size_pt > 0.0).then(|| style.size_pt * 4.0 / 3.0 * 0.85);
         for label in labels {
-            p.text(label.text, label.at, label.size, label.colour, font, label.centre);
+            let size = scale_to.map_or(label.size, |size| size.clamp(6.0, 18.0));
+            p.text(label.text, label.at, size, ink.unwrap_or(label.colour), &face, label.centre);
         }
     }
 
@@ -1914,6 +1921,21 @@ impl<'a> StyleContext<'a> {
             measure: &Estimate::CHART,
         }
     }
+}
+
+/// The chart's font with a Text Styles family, weight and slant laid over it.
+fn styled_font(base: &Font, style: &aop_core::textstyle::TextStyle) -> Font {
+    let mut font = base.clone();
+    if !style.family.trim().is_empty() {
+        font.family = SharedString::from(style.family.trim().to_string());
+    }
+    if style.bold {
+        font.weight = gpui::FontWeight::BOLD;
+    }
+    if style.italic {
+        font.style = gpui::FontStyle::Italic;
+    }
+    font
 }
 
 /// A piece of text a styled bar wants written, kept until every row of the
@@ -2403,6 +2425,18 @@ mod tests {
     use crate::state::AppState;
     use aop_core::{MINUTES_PER_DAY, WorkCalendar};
     use chrono::NaiveDate;
+
+    #[test]
+    fn bar_text_takes_the_text_style_font() {
+        let base = gpui::font("Test");
+        let plain = styled_font(&base, &aop_core::textstyle::TextStyle::default());
+        assert_eq!(plain, base, "an unset style changes nothing");
+        let style = aop_core::textstyle::TextStyle { bold: true, italic: true, family: "Serif".into(), ..Default::default() };
+        let face = styled_font(&base, &style);
+        assert_eq!(face.weight, gpui::FontWeight::BOLD);
+        assert_eq!(face.style, gpui::FontStyle::Italic);
+        assert_eq!(face.family.as_ref(), "Serif");
+    }
 
     /// The render body used to build its own scale from the whole plan while
     /// the layout positioned bars from the range it actually chose. For a

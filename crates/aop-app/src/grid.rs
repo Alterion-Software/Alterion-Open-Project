@@ -884,6 +884,10 @@ impl TaskGrid {
             .filter(|field| !s.autofilter_ticked(*field).is_empty())
             .collect();
         let frozen = self.frozen(s);
+        let heading = s.text_styles.style_of(aop_core::textstyle::StyleTarget::ColumnHeader);
+        let palette = cx.theme().palette;
+        let heading_bg = palette.resolve(&heading.background).filter(|_| !heading.background.trim().is_empty());
+        let heading_ink = palette.resolve(&heading.colour).filter(|_| !heading.colour.trim().is_empty());
         let titles = columns.iter().zip(looks).enumerate().map(|(index, (column, look))| {
             let field = column.field();
             let state = self.state().clone();
@@ -907,7 +911,9 @@ impl TaskGrid {
                 })
                 .overflow_hidden()
                 .when(!look.wrap, |th| th.whitespace_nowrap())
-                .bg(if landing { c.accent_dim } else { c.grid_header })
+                .bg(if landing { c.accent_dim } else { heading_bg.unwrap_or(c.grid_header) })
+                .when_some(heading_ink, |th, ink| th.text_color(ink))
+                .map(|th| styled_text(th, &heading))
                 .when(moving, |th| th.opacity(0.5))
                 .border_r_1()
                 .border_b_1()
@@ -1277,12 +1283,15 @@ impl TaskGrid {
             let plain = |text: String| div().min_w_0().overflow_hidden().text_ellipsis().child(text).into_any_element();
             let body: AnyElement = match field {
                 Field::Id => {
-                    return cell
+                    let heading = s.text_styles.style_of(aop_core::textstyle::StyleTarget::RowHeader);
+                    let header_bg = palette.resolve(&heading.background).filter(|_| !heading.background.trim().is_empty());
+                    let header_ink = palette.resolve(&heading.colour).filter(|_| !heading.colour.trim().is_empty());
+                    return styled_text(cell, &heading)
                         .id(("rownum", index))
                         .justify_center()
-                        .bg(if selected { c.accent_dim } else { c.grid_header })
-                        .text_color(if selected { c.accent_bright } else { c.ink_faint })
-                        .text_size(px(text::SMALL))
+                        .bg(if selected { c.accent_dim } else { header_bg.unwrap_or(c.grid_header) })
+                        .text_color(if selected { c.accent_bright } else { header_ink.unwrap_or(c.ink_faint) })
+                        .when(heading.size_pt <= 0.0, |cell| cell.text_size(px(text::SMALL)))
                         .cursor(CursorStyle::OpenHand)
                         .hover(move |cell| cell.bg(c.surface_4).text_color(c.accent_bright))
                         // A critical row is marked on its number, down the
@@ -1830,4 +1839,25 @@ mod tests {
         assert_eq!(target_for(&ColumnSpec::of_task_field(TaskField::LevelingDelay), project), None);
         assert_eq!(target_for(&ColumnSpec::new(Field::Duration), project), Some(EditTarget::Core(Column::Duration)));
     }
+}
+
+/// Bold, italic, underline, family and size from a Text Style, only where
+/// set: an unset part leaves the theme's.
+fn styled_text<E: Styled>(mut element: E, style: &aop_core::textstyle::TextStyle) -> E {
+    if style.bold {
+        element = element.font_weight(FontWeight::BOLD);
+    }
+    if style.italic {
+        element = element.italic();
+    }
+    if style.underline {
+        element = element.underline();
+    }
+    if !style.family.trim().is_empty() {
+        element = element.font_family(SharedString::from(style.family.trim().to_string()));
+    }
+    if style.size_pt > 0.0 {
+        element = element.text_size(px(style.size_pt * 4.0 / 3.0));
+    }
+    element
 }
